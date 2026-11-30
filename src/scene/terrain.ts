@@ -5,6 +5,7 @@ import { plateTopHeightAt } from './plateAndTable';
 import type { ProceduralTextureSet } from './textures';
 import { HEADRACE, HEADRACE_HALF_WIDTH, LAYOUT, MILL_POND, TAILRACE, TAILRACE_HALF_WIDTH } from './layout';
 import { setGlobalTerrainGroundMap } from './triplanarPBR';
+import { WATER_ENV_UNIFORMS } from './water';
 
 // S-curve river centerline aligned from iter15 silhouette_iou (lower reach +0.28 right to fix lower_river dxPx=-13.7!)
 export const RIVER_CENTERLINE: ReadonlyArray<[number, number]> = [
@@ -714,8 +715,10 @@ export function buildTerrain(
     roughness: 0.92,
     metalness: 0.0,
   }));
-  // Infinite-zoom procedural micro-turf, sandy path grit, wet glossy shoreline margins & fine pebbles!
+  // Infinite-zoom procedural micro-turf, sandy path grit, wet glossy shoreline margins & prismatic riverbed caustics!
   topMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uWaterTime = WATER_ENV_UNIFORMS.uWaterTime;
+    shader.uniforms.uWaterNight = WATER_ENV_UNIFORMS.uWaterNight;
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>\nattribute float aWetness;\nvarying vec3 vTerWp;\nvarying float vWet;`)
       .replace(
@@ -728,10 +731,23 @@ export function buildTerrain(
       .replace(
         '#include <common>',
         `#include <common>
+        uniform float uWaterTime;
+        uniform float uWaterNight;
         varying vec3 vTerWp;
         varying float vWet;
         float tHash(vec2 p){ p=fract(p*vec2(127.1,311.7)); p+=dot(p,p+34.53); return fract(p.x*p.y); }
         float tNoise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f); return mix(mix(tHash(i),tHash(i+vec2(1,0)),f.x),mix(tHash(i+vec2(0,1)),tHash(i+vec2(1,1)),f.x),f.y); }
+        vec3 bedCausticPrism(vec2 p, float t){
+          vec2 p1 = p + vec2(t * 0.22, -t * 0.42);
+          vec2 p2 = mat2(0.80, -0.60, 0.60, 0.80) * p * 1.38 + vec2(-t * 0.28, t * 0.20);
+          float s1 = sin(p1.x + sin(p1.y * 1.15 + t * 0.65)) + cos(p1.y + cos(p1.x * 1.12 - t * 0.58));
+          float s2 = sin(p2.x - cos(p2.y * 1.22 - t * 0.72)) + cos(p2.y + sin(p2.x * 1.08 + t * 0.52));
+          vec3 w1 = abs(vec3(s1 + 0.13, s1, s1 - 0.13));
+          vec3 w2 = abs(vec3(s2 - 0.11, s2, s2 + 0.11));
+          vec3 a1 = clamp(1.0 - w1 * 0.56, 0.0, 1.0); a1 *= a1; a1 *= a1;
+          vec3 a2 = clamp(1.0 - w2 * 0.56, 0.0, 1.0); a2 *= a2; a2 *= a2;
+          return clamp((a1 + a2) * 0.72 + a1 * a2 * 1.55, vec3(0.0), vec3(1.4));
+        }
         vec3 tPerturb(vec3 sp, vec3 sn, float h, float sc){
           vec3 sx=dFdx(sp), sy=dFdy(sp);
           vec3 r1=cross(sy,sn), r2=cross(sn,sx);
@@ -783,6 +799,12 @@ export function buildTerrain(
             vec3 cobCol2 = mix(vec3(0.14, 0.19, 0.18), vec3(0.48, 0.46, 0.38), cH2);
             vec3 riverBed = mix(bedSand, cobCol1, cob1 * 0.74 * cobW1);
             riverBed = mix(riverBed, cobCol2, cob2 * 0.56 * cobW2);
+            // Animated single-pass chromatic R/G/B prismatic sunlight caustics on submerged riverbed cobbles & cove floor!
+            float cFade = 1.0 - smoothstep(0.06, 0.22, tPix * 9.0);
+            if (cFade > 0.01) {
+              vec3 bedPrism = bedCausticPrism(vTerWp.xz * 4.8, uWaterTime) * vec3(0.92, 1.08, 1.15);
+              riverBed += bedPrism * (0.48 * bedMask * cFade * mix(1.0, 0.22, uWaterNight));
+            }
             wetFinal = mix(wetEdgeCol, riverBed, bedMask * 0.86);
           }
           diffuseColor.rgb = mix(diffuseColor.rgb, wetFinal, wetMask);

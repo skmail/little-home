@@ -186,6 +186,7 @@ export function buildScene(aspect: number, renderer: THREE.WebGLRenderer): Built
   buildTerrain(scene, textures, track);
   // One water material for the river, the side pool and the mill race.
   const water = createWaterMaterial(SCENE_PARAMS.island.radius - 0.02);
+  water.setLighting(0, key.position);
   track(water.material);
   // One particle layer for the whole scene; the river and the mill add their splash and mist emitters to it.
   const particles = createParticleField();
@@ -310,7 +311,8 @@ export function buildScene(aspect: number, renderer: THREE.WebGLRenderer): Built
     frontLantern.intensity = warmEase * 2.35 * (1.0 + f3);
     millLantern.intensity = warmEase * 1.85 * (1.0 + f1);
 
-    // 5. Windows, Forest Moonbeams & Fireflies
+    // 5. Windows, Water Optics, Forest Moonbeams & Fireflies
+    water.setLighting(e, key.position);
     arch.setNight(e);
     particles.setNight(e);
     life.setNight(e);
