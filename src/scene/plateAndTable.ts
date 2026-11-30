@@ -23,23 +23,37 @@ export function plateTopHeightAt(r: number): number {
   return PLATE_TOP_PROFILE[PLATE_TOP_PROFILE.length - 1][1];
 }
 
+export interface PlateAndTableRefs {
+  setNight: (nightE: number) => void;
+}
+
 export function buildPlateAndTable(
   scene: THREE.Scene,
   textures: ProceduralTextureSet,
   track: <T extends { dispose: () => void }>(obj: T) => T
-): void {
+): PlateAndTableRefs {
   // Studio tabletop. The reference backdrop is one flat colour with one large soft shadow, so the
   // table is an unlit shader: an analytic disc shadow (fit to the reference shadow edge) plus
   // occlusion that deepens toward the plate. This costs one cheap full-screen-ish quad and no shadow map.
   const exposure = SCENE_PARAMS.tone.exposure;
   const P = SCENE_PARAMS.tableShadow;
+  const dayLit = linearForDisplay(193, 180, 164, exposure);
+  const dayShade = linearForDisplay(112, 113, 113, exposure);
+  const dayDeep = linearForDisplay(44, 43, 38, exposure);
+  const duskLit = linearForDisplay(86, 68, 80, exposure);
+  const duskShade = linearForDisplay(42, 36, 48, exposure);
+  const duskDeep = linearForDisplay(18, 16, 22, exposure);
+  const nightLit = linearForDisplay(16, 23, 38, exposure);
+  const nightShade = linearForDisplay(8, 12, 22, exposure);
+  const nightDeep = linearForDisplay(3, 5, 10, exposure);
+
   const tableGeo = track(new THREE.PlaneGeometry(160, 160));
   tableGeo.rotateX(-Math.PI / 2);
   const tableMat = track(new THREE.ShaderMaterial({
     uniforms: {
-      uLit: { value: linearForDisplay(193, 180, 164, exposure) },
-      uShade: { value: linearForDisplay(112, 113, 113, exposure) },
-      uDeep: { value: linearForDisplay(44, 43, 38, exposure) },
+      uLit: { value: dayLit.clone() },
+      uShade: { value: dayShade.clone() },
+      uDeep: { value: dayDeep.clone() },
       uCenter: { value: new THREE.Vector2(P.center[0], P.center[1]) },
       uRadius: { value: P.radius },
       uSoft: { value: P.softness },
@@ -105,4 +119,26 @@ export function buildPlateAndTable(
   plateMesh.castShadow = false; // the table shadow is analytic
   plateMesh.receiveShadow = true;
   scene.add(plateMesh);
+
+  return {
+    setNight: (e: number) => {
+      // Smooth 2-stage Day -> Dusk -> Midnight studio tabletop color & shadow shift
+      if (e <= 0.5) {
+        const k = e * 2.0;
+        tableMat.uniforms.uLit.value.copy(dayLit).lerp(duskLit, k);
+        tableMat.uniforms.uShade.value.copy(dayShade).lerp(duskShade, k);
+        tableMat.uniforms.uDeep.value.copy(dayDeep).lerp(duskDeep, k);
+      } else {
+        const k = (e - 0.5) * 2.0;
+        tableMat.uniforms.uLit.value.copy(duskLit).lerp(nightLit, k);
+        tableMat.uniforms.uShade.value.copy(duskShade).lerp(nightShade, k);
+        tableMat.uniforms.uDeep.value.copy(duskDeep).lerp(nightDeep, k);
+      }
+      // Shift tabletop disc shadow smoothly as sun arcs into moonlight
+      tableMat.uniforms.uCenter.value.set(
+        P.center[0] + (1.45 - P.center[0]) * e,
+        P.center[1] + (2.15 - P.center[1]) * e
+      );
+    },
+  };
 }

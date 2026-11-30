@@ -15,6 +15,7 @@ const DROPLET = 0;
 const MIST = 1;
 const MOTE = 2;
 const LEAF = 3;
+const FIREFLY = 4;
 const GRAVITY = 2.6; // world units / s^2, tuned to the diorama scale: a splash goes up about 0.1-0.2 units
 const SHUTTER = 1 / 20; // seconds of motion a droplet is drawn out over
 
@@ -27,8 +28,15 @@ export interface ParticleField {
   addMotes: (count: number, radius: number, heightAt: (x: number, z: number) => number) => void;
   /** Leaves that fall from canopy height inside a rectangle of ground. */
   addLeaves: (count: number, x0: number, x1: number, z0: number, z1: number, heightAt: (x: number, z: number) => number) => void;
+  /** Bioluminescent night fireflies weaving gently between forest trees (visible only at dusk/night!). */
+  addFireflies: (
+    zones: ReadonlyArray<{ x0: number; x1: number; z0: number; z1: number; yMin: number; yMax: number; count: number }>,
+    maxRadius: number,
+    heightAt: (x: number, z: number) => number
+  ) => void;
   build: (scene: THREE.Scene, track: <T extends { dispose: () => void }>(obj: T) => T) => void;
   setTime: (t: number) => void;
+  setNight: (nightE: number) => void;
 }
 
 export function createParticleField(): ParticleField {
@@ -37,7 +45,7 @@ export function createParticleField(): ParticleField {
   const vel: number[] = [];
   const lifeData: number[] = []; // phase, life (s), size (world units), kind
   const tint: number[] = []; // linear rgb, alpha
-  const uniforms = { uTime: { value: 0 }, uView: { value: new THREE.Vector2(1376, 768) } };
+  const uniforms = { uTime: { value: 0 }, uNight: { value: 0 }, uView: { value: new THREE.Vector2(1376, 768) } };
 
   const push = (
     x: number, y: number, z: number,
@@ -106,6 +114,38 @@ export function createParticleField(): ParticleField {
         );
       }
     },
+    addFireflies: (zones, maxRadius, heightAt) => {
+      for (const zDef of zones) {
+        let placed = 0;
+        let attempts = 0;
+        while (placed < zDef.count && attempts < zDef.count * 6) {
+          attempts++;
+          const x = zDef.x0 + rng() * (zDef.x1 - zDef.x0);
+          const z = zDef.z0 + rng() * (zDef.z1 - zDef.z0);
+          if (Math.hypot(x, z) > maxRadius) continue;
+          const ground = heightAt(x, z);
+          const y = ground + zDef.yMin + rng() * (zDef.yMax - zDef.yMin);
+          // aVel encodes smooth 3D Lissajous wandering radii (rx, ry, rz) inside the forest grove!
+          const rx = 0.22 + rng() * 0.42;
+          const ry = 0.14 + rng() * 0.28;
+          const rz = 0.22 + rng() * 0.42;
+          const blinkPeriod = 3.0 + rng() * 3.8; // slow asynchronous organic blink rhythm
+          const size = 0.082 + rng() * 0.045;    // delicate tiny firefly ember size
+          // Subtle warm firefly bioluminescence (honey-gold to chartreuse-lime)
+          const lime = rng();
+          push(
+            x, y, z,
+            rx, ry, rz,
+            blinkPeriod, size, FIREFLY,
+            1.45 + (1 - lime) * 0.45,
+            1.55 + lime * 0.35,
+            0.24 + (1 - lime) * 0.14,
+            0.90
+          );
+          placed++;
+        }
+      }
+    },
     build: (scene, track) => {
       const geo = track(new THREE.BufferGeometry());
       geo.setAttribute('position', new THREE.Float32BufferAttribute(origin, 3));
@@ -121,6 +161,7 @@ export function createParticleField(): ParticleField {
         depthWrite: false,
         vertexShader: /* glsl */ `
           uniform float uTime;
+          uniform float uNight;
           uniform vec2 uView;
           attribute vec3 aVel;
           attribute vec4 aLife;
@@ -130,7 +171,7 @@ export function createParticleField(): ParticleField {
           varying float vSpin;
           varying vec2 vDir;   // droplet: screen direction of travel
           varying vec3 vShape; // sprite size, droplet radius, droplet half streak length (all in px)
-          varying vec2 vSeed;  // per-particle noise offset, and age
+          varying vec2 vSeed;  // per-particle noise offset, and age/blink
           void main() {
             float life = aLife.y;
             float age = fract(uTime / life + aLife.x); // 0..1 through the loop
@@ -139,12 +180,26 @@ export function createParticleField(): ParticleField {
             float ph = aLife.x * 41.0;
             vec3 p = position + aVel * tau;
             vec3 v = aVel;
-            float fade;
+            float fade = 1.0;
             float grow = 1.0;
             if (kind < 0.5) {
               p.y -= 0.5 * ${GRAVITY.toFixed(2)} * tau * tau;
               v.y -= ${GRAVITY.toFixed(2)} * tau;
               fade = smoothstep(0.0, 0.1, age) * (1.0 - smoothstep(0.7, 1.0, age));
+            } else if (kind > 3.5) {
+              // Bioluminescent night firefly: bounded lazy 3D curl-wandering between forest tree trunks!
+              float nightVis = smoothstep(0.28, 0.88, uNight);
+              float tF = uTime * (0.48 + 0.28 * fract(ph * 0.37)) + ph;
+              p = position + vec3(
+                sin(tF * 0.83) * aVel.x + cos(tF * 0.41 + ph * 0.5) * aVel.x * 0.45,
+                sin(tF * 1.13 + ph * 0.7) * aVel.y + cos(tF * 0.51) * aVel.y * 0.35,
+                cos(tF * 0.71 + ph * 0.9) * aVel.z + sin(tF * 0.37 + ph * 0.3) * aVel.z * 0.45
+              );
+              // Asynchronous natural bioluminescent firefly pulse (rests dark most of the cycle, flashes briefly!)
+              float blinkWave = 0.5 + 0.5 * sin(uTime * (6.283185 / life) + ph * 1.37);
+              float pulse = 0.06 + 0.94 * pow(blinkWave, 3.0);
+              fade = nightVis * pulse;
+              grow = 0.72 + 0.38 * pulse;
             } else {
               // Mist, dust and leaves sway slowly about their path.
               float sway = kind < 1.5 ? 0.05 : (kind < 2.5 ? 0.12 : 0.2);
@@ -158,10 +213,19 @@ export function createParticleField(): ParticleField {
             vec4 mv = modelViewMatrix * vec4(p, 1.0);
             gl_Position = projectionMatrix * mv;
             float px = aLife.z * grow * projectionMatrix[1][1] * uView.y * 0.5 / max(0.1, -mv.z);
-            // A point under 2 px flickers as it moves: hold 2 px and fade it instead. The fade is linear in
-            // size, not in area: with the full area correction the spray is invisible from the hero camera.
-            float held = max(px, 2.0);
-            float alpha = aTint.a * fade * px / held;
+            if (kind > 3.5 && fade < 0.004) {
+              gl_PointSize = 0.0;
+              vTint = vec4(0.0);
+              vKind = kind;
+              vSpin = 0.0;
+              vDir = vec2(0.0, 1.0);
+              vShape = vec3(1.0);
+              vSeed = vec2(ph, age);
+              return;
+            }
+            // A point under 2 px flickers as it moves: hold 2 px and fade it instead.
+            float held = kind > 3.5 ? clamp(px, 2.5, 16.0) : max(px, 2.0);
+            float alpha = kind > 3.5 ? (aTint.a * fade) : (aTint.a * fade * px / held);
             vec2 dir = vec2(0.0, 1.0);
             float streak = 0.0;
             if (kind < 0.5) {
@@ -183,6 +247,7 @@ export function createParticleField(): ParticleField {
           }
         `,
         fragmentShader: /* glsl */ `
+          uniform float uNight;
           varying vec4 vTint;
           varying float vKind;
           varying float vSpin;
@@ -231,12 +296,14 @@ export function createParticleField(): ParticleField {
               float wisp = pNoise(n) * 0.6 + pNoise(n * 2.3 + 3.1) * 0.4;
               a = body * body * smoothstep(0.3, 0.72, wisp + body * 0.35);
             } else if (vKind < 2.5) {
-              // Dust: a flake or a fibre (its own aspect, 1.5:1 to 4:1), with a ragged edge.
+              // Subtle sunlit dust mote in daylight; quietly fades down at night so only forest fireflies glow!
               float ang = vSpin * 0.25;
               vec2 q = vec2(c.x * cos(ang) - c.y * sin(ang), c.x * sin(ang) + c.y * cos(ang));
               q.y *= 1.5 + 2.5 * fract(vSeed.x * 0.37);
-              a = 1.0 - smoothstep(0.15, 0.9, length(q) * 2.0 + (pNoise(q * 7.0 + seed) - 0.5) * 0.7);
-            } else {
+              float dustA = 1.0 - smoothstep(0.15, 0.9, length(q) * 2.0 + (pNoise(q * 7.0 + seed) - 0.5) * 0.7);
+              a = dustA * (1.0 - uNight * 0.88);
+              col = mix(col, vec3(0.42, 0.55, 0.78), uNight);
+            } else if (vKind < 3.5) {
               // Leaf: a blade with pointed tips that turns as it falls, lighter on the side that faces up.
               float cs = cos(vSpin);
               float sn = sin(vSpin);
@@ -247,6 +314,18 @@ export function createParticleField(): ParticleField {
               float face = 0.5 + 0.5 * sin(vSpin * 0.83);
               // darker along the midrib
               col *= mix(0.55, 1.25, face) * (0.7 + 0.3 * smoothstep(0.0, 0.035, abs(q.y)));
+            } else {
+              // Delicate bioluminescent night firefly: tiny butter-yellow core + soft chartreuse-gold aura
+              float r2 = dot(c, c);
+              if (r2 > 0.25) discard;
+              float core = exp(-r2 * 64.0);
+              float halo = exp(-r2 * 18.0) * 0.52;
+              a = clamp(core + halo, 0.0, 1.0);
+              col = mix(col * 0.75, vec3(2.25, 2.05, 0.92), smoothstep(0.22, 0.85, core));
+            }
+            // Gently dim daytime water mist/droplets/leaves into moonlit cool tone at night (fireflies stay bright!)
+            if (vKind < 1.5 || (vKind > 2.5 && vKind < 3.5)) {
+              col *= mix(vec3(1.0), vec3(0.42, 0.54, 0.76), uNight * 0.75);
             }
             gl_FragColor = vec4(col, vTint.a * a);
           }
@@ -266,6 +345,9 @@ export function createParticleField(): ParticleField {
     },
     setTime: (t) => {
       uniforms.uTime.value = t;
+    },
+    setNight: (nightE) => {
+      uniforms.uNight.value = nightE;
     },
   };
 }

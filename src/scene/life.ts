@@ -6,12 +6,15 @@ import {
   buildSDFSurfaceNetsGeometry,
   sdCapsule,
   sdEllipsoid,
+  sdRoundBox,
+  smax,
   smin,
 } from './sdfSculpt';
 import type { ProceduralTextureSet } from './textures';
 
 export interface LifeSystem {
   update: (time: number, dt: number) => void;
+  setNight: (nightE: number) => void;
 }
 
 function hexToLinearRGB(hex: number): [number, number, number] {
@@ -20,206 +23,747 @@ function hexToLinearRGB(hex: number): [number, number, number] {
 }
 
 /**
- * Sculpts ONE continuous, anatomically blended organic woolly sheep mesh via 3D SDF + Surface Nets.
- * Zero assembled primitives: curly SDF fleece, neck ruff, grazing head, drooping ears, tail & 4 legs
- * form one seamless miniature animal!
+ * Sculpts ONE continuous, high-detail storybook Suffolk sheep via high-res 3D SDF + Surface Nets!
+ * Zero primitive spheres:
+ *   - Plush multi-lobe cloud-curly wool fleece (warm cream highlights + toasted oatmeal crevices)
+ *   - Proud woolly neck ruff, fluffy forehead topknot, wagging wool tail
+ *   - Expressive dark-espresso Suffolk face with sculpted orbital hollows, golden-amber eyes with
+ *     dark pupils, soft grey-pink nose bridge & nostrils, hollow drooping tulip ears
+ *   - Slender anatomical legs with woolly upper breeches, knee joints & glossy cloven hooves!
  */
-function buildSculptedSheepGeometry(headTilt = -0.35, headTurn = 0.08, seed = 212): THREE.BufferGeometry {
+function buildSculptedSheepGeometry(headTilt = 0.28, headTurn = 0.08, seed = 212): THREE.BufferGeometry {
   const ct = Math.cos(headTilt), st = Math.sin(headTilt);
   const cy = Math.cos(headTurn), sy = Math.sin(headTurn);
 
+  // Soft evenly-contoured fleece cloud puffs (plush rounded sheep back — ZERO camel humps!)
+  const fleecePuffs: Array<[number, number, number, number]> = [
+    [-0.086, 0.214,  0.044, 0.046],
+    [-0.086, 0.214, -0.044, 0.046],
+    [-0.022, 0.224,  0.052, 0.048],
+    [-0.022, 0.224, -0.052, 0.048],
+    [ 0.046, 0.222,  0.046, 0.046],
+    [ 0.046, 0.222, -0.046, 0.046],
+    [-0.068, 0.238,  0.000, 0.048],
+    [ 0.002, 0.242,  0.000, 0.050],
+    [ 0.068, 0.236,  0.000, 0.046],
+    [-0.106, 0.204,  0.000, 0.048],
+    [-0.010, 0.176,  0.054, 0.044],
+    [-0.010, 0.176, -0.054, 0.044],
+    [ 0.064, 0.184,  0.044, 0.042],
+    [ 0.064, 0.184, -0.044, 0.042],
+    // Woolly upper leg breeches
+    [ 0.064, 0.142,  0.042, 0.030],
+    [ 0.064, 0.142, -0.042, 0.030],
+    [-0.072, 0.142,  0.044, 0.032],
+    [-0.072, 0.142, -0.044, 0.032],
+  ];
+
   const evalParts = (x: number, y: number, z: number) => {
-    const barrel = sdEllipsoid(x, y, z, 0.00, 0.155, 0.00, 0.135, 0.086, 0.082);
-    const rump = sdEllipsoid(x, y, z, -0.078, 0.152, 0.00, 0.074, 0.072, 0.072);
-    const chest = sdEllipsoid(x, y, z, 0.078, 0.160, 0.00, 0.074, 0.074, 0.068);
-    const neckRuff = sdCapsule(x, y, z, 0.095, 0.165, 0.0, 0.132, 0.172, headTurn * 0.05, 0.050, 0.038);
-    const tail = sdCapsule(x, y, z, -0.125, 0.152, 0.0, -0.148, 0.118, 0.0, 0.022, 0.015);
-    let dWool = smin(smin(barrel, rump, 0.045), chest, 0.045);
-    dWool = smin(dWool, neckRuff, 0.032);
-    dWool = smin(dWool, tail, 0.020);
-    // Deep curly miniature wool fleece relief
-    const curl = (fbm2D(x * 26.0 + seed * 0.1, z * 26.0 + y * 22.0, 3, seed) - 0.48) * 0.026
-      + Math.sin(x * 68.0 + y * 54.0) * Math.cos(z * 64.0) * 0.005;
+    const barrel = sdEllipsoid(x, y, z, -0.006, 0.204, 0.00, 0.130, 0.074, 0.074);
+    const rump = sdEllipsoid(x, y, z, -0.082, 0.200, 0.00, 0.072, 0.066, 0.068);
+    const chest = sdEllipsoid(x, y, z, 0.072, 0.208, 0.00, 0.068, 0.068, 0.065);
+    // Sculpted slightly narrower neck so the leather collar & hanging bronze bell sit cleanly around the throat!
+    const neckRuff = sdCapsule(x, y, z, 0.086, 0.218, 0.0, 0.138, 0.236, headTurn * 0.035, 0.048, 0.036);
+    const tail = sdCapsule(x, y, z, -0.128, 0.202, 0.0, -0.155, 0.154, 0.0, 0.023, 0.017);
+
+    let dWool = smin(smin(barrel, rump, 0.046), chest, 0.046);
+    dWool = smin(dWool, neckRuff, 0.028);
+    dWool = smin(dWool, tail, 0.018);
+
+    // Smooth billowy fleece puffs (generous smin = 0.032 -> soft plush wool clouds!)
+    for (let i = 0; i < fleecePuffs.length; i++) {
+      const [px, py, pz, pr] = fleecePuffs[i];
+      const puff = Math.hypot(x - px, y - py, z - pz) - pr;
+      dWool = smin(dWool, puff, 0.032);
+    }
+    // Delicate fine curly wool fleece dimples
+    const curl = Math.sin(x * 92.0 + y * 74.0) * Math.cos(z * 88.0 - x * 48.0) * 0.0036
+      + (fbm2D(x * 38.0 + seed * 0.1, z * 38.0 + y * 34.0, 2, seed) - 0.5) * 0.0068;
     dWool -= curl;
 
-    const hx0 = x - 0.148, hy0 = y - 0.162, hz0 = z;
+    // Head coordinate frame (positive headTilt tilts muzzle gently downward like a peaceful grazing sheep!)
+    const hx0 = x - 0.156, hy0 = y - 0.238, hz0 = z;
     const hx1 = hx0 * cy + hz0 * sy;
     const hz1 = -hx0 * sy + hz0 * cy;
     const hx = hx1 * ct - hy0 * st;
     const hy = hx1 * st + hy0 * ct;
     const hz = hz1;
+    const ahz = Math.abs(hz);
 
-    const cranium = sdEllipsoid(hx, hy, hz, 0.002, 0.004, 0.0, 0.045, 0.035, 0.034);
-    const muzzle = sdCapsule(hx, hy, hz, 0.015, -0.004, 0.0, 0.068, -0.018, 0.0, 0.026, 0.014);
-    const earL = sdCapsule(hx, hy, hz, -0.008, 0.010, 0.026, -0.018, -0.010, 0.062, 0.013, 0.008);
-    const earR = sdCapsule(hx, hy, hz, -0.008, 0.010, -0.026, -0.018, -0.010, -0.062, 0.013, 0.008);
-    let dHead = smin(cranium, muzzle, 0.016);
-    dHead = smin(dHead, Math.min(earL, earR), 0.008);
+    // Gentle rounded Suffolk head with authentic convex Roman nose (NOT a long pointy dog snout!)
+    const cranium = sdEllipsoid(hx, hy, hz, 0.002, 0.008, 0.0, 0.042, 0.036, 0.035);
+    const muzzle = sdCapsule(hx, hy, hz, 0.014, 0.002, 0.0, 0.056, -0.016, 0.0, 0.028, 0.020);
+    const nosePad = sdEllipsoid(hx, hy, hz, 0.064, -0.020, 0.0, 0.015, 0.013, 0.018);
+    const cheek = sdEllipsoid(hx, hy, ahz, 0.018, -0.005, 0.022, 0.022, 0.018, 0.015);
+    let dHead = smin(smin(cranium, muzzle, 0.018), nosePad, 0.010);
+    dHead = smin(dHead, cheek, 0.012);
 
-    const topknot = sdEllipsoid(hx, hy, hz, -0.006, 0.028, 0.0, 0.032, 0.018, 0.028) - curl * 0.45;
+    // Smooth dark expressive sheep eyes nestled cleanly inside gentle orbital brows (zero protruding yellow cone!)
+    const eyeSocket = sdEllipsoid(hx, hy, ahz, 0.022, 0.010, 0.031, 0.010, 0.0085, 0.008);
+    dHead = smax(dHead, -eyeSocket, 0.004);
+    const dEye = sdEllipsoid(hx, hy, ahz, 0.023, 0.010, 0.0285, 0.0062, 0.0058, 0.0056);
+
+    // Graceful drooping tulip-shaped Suffolk ears with soft concave inner shell!
+    const earOuter = sdCapsule(hx, hy, ahz, -0.006, 0.012, 0.026, -0.016, -0.024, 0.072, 0.0145, 0.0105);
+    const earHollow = sdCapsule(hx, hy, ahz, -0.001, 0.006, 0.033, -0.008, -0.024, 0.068, 0.0080, 0.0058);
+    const dEar = smax(earOuter, -earHollow, 0.004);
+    dHead = smin(dHead, dEar, 0.008);
+
+    // Fluffy creamy wool topknot curling adorably right between the ears!
+    const topknot = smin(
+      sdEllipsoid(hx, hy, hz, -0.006, 0.032, 0.0, 0.034, 0.020, 0.029),
+      sdEllipsoid(hx, hy, hz,  0.012, 0.028, 0.0, 0.022, 0.015, 0.021),
+      0.012
+    ) - curl * 0.55;
     dWool = smin(dWool, topknot, 0.012);
 
-    const legFL = sdCapsule(x, y, z, 0.064, 0.115, 0.038, 0.072, 0.006, 0.040, 0.020, 0.011);
-    const legFR = sdCapsule(x, y, z, 0.060, 0.115, -0.038, 0.064, 0.006, -0.040, 0.020, 0.011);
-    const legBL = sdCapsule(x, y, z, -0.068, 0.115, 0.040, -0.078, 0.006, 0.042, 0.022, 0.011);
-    const legBR = sdCapsule(x, y, z, -0.070, 0.115, -0.040, -0.074, 0.006, -0.042, 0.022, 0.011);
-    const dLegs = Math.min(Math.min(legFL, legFR), Math.min(legBL, legBR));
+    // Slender anatomical Suffolk legs with subtle knee joint & distinct glossy cloven hooves!
+    const makeLeg = (ux: number, uz: number, fx: number, fz: number) => {
+      const upper = sdCapsule(x, y, z, ux, 0.145, uz, (ux + fx) * 0.5, 0.076, (uz + fz) * 0.5, 0.0175, 0.013);
+      const lower = sdCapsule(x, y, z, (ux + fx) * 0.5, 0.076, (uz + fz) * 0.5, fx, 0.016, fz, 0.0125, 0.010);
+      return smin(upper, lower, 0.008);
+    };
+    const dLegs = Math.min(
+      Math.min(makeLeg( 0.064,  0.042,  0.070,  0.044), makeLeg( 0.060, -0.042,  0.064, -0.044)),
+      Math.min(makeLeg(-0.072,  0.044, -0.078,  0.046), makeLeg(-0.072, -0.044, -0.074, -0.046))
+    );
+    const makeHoof = (fx: number, fz: number) =>
+      sdEllipsoid(x, y, z, fx + 0.004, 0.010, fz, 0.014, 0.011, 0.012);
+    const dHooves = Math.min(
+      Math.min(makeHoof(0.070, 0.044), makeHoof(0.064, -0.044)),
+      Math.min(makeHoof(-0.078, 0.046), makeHoof(-0.074, -0.046))
+    );
 
-    const dBody = smin(dWool, dHead, 0.014);
-    const dAll = smin(dBody, dLegs, 0.014);
-    return { dAll, dWool, dHead, dLegs };
+    let dAll = smin(dWool, dHead, 0.012);
+    dAll = smin(dAll, dEye, 0.002);
+    dAll = smin(dAll, dLegs, 0.012);
+    dAll = smin(dAll, dHooves, 0.004);
+    return { dAll, dWool, dHead, dEye, dEar, earHollow, dLegs, dHooves, hx, hy, hz, curl };
   };
 
-  // Warm creamy lanolin wool + dark charcoal Suffolk face/ears/legs so sheep read immediately as sheep, NEVER white pebbles!
-  const woolBase = hexToLinearRGB(0xf2e7d2);
-  const woolShade = hexToLinearRGB(0xc2b296);
-  const darkBase = hexToLinearRGB(0x1e1915);
+  // Rich tactile Suffolk sheep palette: creamy lanolin wool, warm oatmeal fleece crevices, espresso face, dark warm eyes!
+  const woolHi = hexToLinearRGB(0xf4ead4);
+  const woolCrevice = hexToLinearRGB(0xbba688);
+  const faceDark = hexToLinearRGB(0x2d241f);
+  const muzzleLight = hexToLinearRGB(0x52453b);
+  const innerEar = hexToLinearRGB(0x886157);
+  const eyeWarmRim = hexToLinearRGB(0x543c24);
+  const eyePupil = hexToLinearRGB(0x0c0907);
+  const hoofBlack = hexToLinearRGB(0x14110f);
 
   return buildSDFSurfaceNetsGeometry({
-    min: [-0.19, -0.01, -0.13],
-    max: [0.25, 0.27, 0.13],
-    res: [42, 30, 26],
-    smoothIterations: 3,
+    min: [-0.195, -0.005, -0.140],
+    max: [ 0.255,  0.320,  0.140],
+    res: [54, 42, 34],
+    smoothIterations: 2,
     evalSDF: (x, y, z) => evalParts(x, y, z).dAll,
-    evalColor: (x, y, z, _nx, ny) => {
-      const { dWool, dHead, dLegs } = evalParts(x, y, z);
-      const dDark = Math.min(dHead, dLegs);
-      const tWool = Math.max(0, Math.min(1, (dDark - dWool) * 70.0 + 0.5));
-      const f = fbm2D(x * 32.0 + 4.1, z * 32.0 + y * 24.0, 2, seed + 19);
-      const ao = 0.68 + 0.34 * Math.max(0, ny * 0.65 + 0.35);
-      const wr = (woolShade[0] + (woolBase[0] - woolShade[0]) * (0.42 + 0.58 * f)) * ao;
-      const wg = (woolShade[1] + (woolBase[1] - woolShade[1]) * (0.42 + 0.58 * f)) * ao;
-      const wb = (woolShade[2] + (woolBase[2] - woolShade[2]) * (0.42 + 0.58 * f)) * ao;
-      const dr = darkBase[0] * (0.85 + 0.25 * f);
-      const dg = darkBase[1] * (0.85 + 0.25 * f);
-      const db = darkBase[2] * (0.85 + 0.25 * f);
+    evalColor: (x, y, z, _nx, ny, nz) => {
+      const p = evalParts(x, y, z);
+      const ao = 0.70 + 0.32 * Math.max(0, ny * 0.62 + 0.38);
+
+      // 1. Expressive dark glossy sheep eyes with subtle warm chestnut iris rim
+      if (p.dEye < p.dHead + 0.0014 && p.dEye < p.dWool) {
+        const isPupil = Math.abs(p.hy - 0.010) < 0.0038 && p.hx > 0.020;
+        return isPupil ? eyePupil : eyeWarmRim;
+      }
+
+      // 2. Glossy dark cloven hooves
+      if (p.dHooves < p.dLegs + 0.002 && y < 0.022) {
+        return [hoofBlack[0], hoofBlack[1], hoofBlack[2]];
+      }
+
+      // 3. Smooth transition between billowy wool and dark Suffolk face/ears/legs
+      const dDark = Math.min(p.dHead, p.dLegs);
+      const tWool = Math.max(0, Math.min(1, (dDark - p.dWool) * 95.0 + 0.5));
+
+      const f = fbm2D(x * 42.0 + 4.1, z * 42.0 + y * 36.0, 2, seed + 19);
+      const curlBright = Math.max(0, Math.min(1, 0.56 + p.curl * 45.0 + (f - 0.5) * 0.32));
+      const wr = (woolCrevice[0] + (woolHi[0] - woolCrevice[0]) * curlBright) * ao;
+      const wg = (woolCrevice[1] + (woolHi[1] - woolCrevice[1]) * curlBright) * ao;
+      const wb = (woolCrevice[2] + (woolHi[2] - woolCrevice[2]) * curlBright) * ao;
+
+      // Soft warm snout highlight + dusty-pink inner ear concavity on the Suffolk head!
+      const snoutT = Math.max(0, Math.min(1, (p.hx - 0.040) / 0.032)) * (p.dHead < p.dLegs ? 1 : 0);
+      const earInT = p.earHollow < 0.006 && p.dEar < 0.010 && p.hx > -0.018 ? 0.62 : 0.0;
+      let fr = faceDark[0] + (muzzleLight[0] - faceDark[0]) * snoutT * 0.65;
+      let fg = faceDark[1] + (muzzleLight[1] - faceDark[1]) * snoutT * 0.65;
+      let fb = faceDark[2] + (muzzleLight[2] - faceDark[2]) * snoutT * 0.65;
+      fr = fr + (innerEar[0] - fr) * earInT;
+      fg = fg + (innerEar[1] - fg) * earInT;
+      fb = fb + (innerEar[2] - fb) * earInT;
+      const fShade = (0.78 + 0.28 * Math.max(0, ny * 0.5 + nz * 0.2 + 0.4)) * (0.90 + 0.20 * f);
+
       return [
-        dr + (wr - dr) * tWool,
-        dg + (wg - dg) * tWool,
-        db + (wb - db) * tWool,
+        fr * fShade + (wr - fr * fShade) * tWool,
+        fg * fShade + (wg - fg * fShade) * tWool,
+        fb * fShade + (wb - fb * fShade) * tWool,
       ];
     },
   });
 }
 
 /**
- * Sculpts ONE continuous organic seated villager relaxing in a wooden rocking chair via 3D SDF + Surface Nets!
- * Zero primitive boxes/spheres/cylinders: relaxed seated knees/legs, boots, cozy woolen cardigan,
- * arms resting naturally on chair armrests, sculpted head, silver hair & beard watching the river!
+ * Handcrafted stitched leather collar + forged cast-bronze alpine sheep bell!
+ * Hangs freely right under the sheep's throat so the bronze bell glints in sunlight!
  */
-function buildSeatedVillagerGeometry(): THREE.BufferGeometry {
-  const cCardigan = hexToLinearRGB(0x4a5d4e); // warm mossy-sage knit sweater
-  const cShirt = hexToLinearRGB(0xdccdb4);    // cream linen collar
-  const cPants = hexToLinearRGB(0x3e352c);    // warm tweed trousers
-  const cBoot = hexToLinearRGB(0x2e1f15);     // dark leather boots
-  const cSkin = hexToLinearRGB(0xdcb492);
-  const cHair = hexToLinearRGB(0xc8c0b4);     // warm silver-gray hair & cozy beard
+function buildSheepCollarAndBell(
+  track: <T extends { dispose: () => void }>(obj: T) => T
+): { collarGroup: THREE.Group; bellPivot: THREE.Group } {
+  const collarGroup = new THREE.Group();
+  collarGroup.name = 'sheepCollarAndBell';
+  collarGroup.position.set(0.116, 0.218, 0.0);
+  collarGroup.rotation.z = -0.34;
 
-  const evalParts = (x: number, y: number, z: number) => {
-    // Seat plane sits around y = 0.165; chair backrest leans back at z ≈ -0.075
-    const pelvis = sdEllipsoid(x, y, z, 0, 0.195, -0.015, 0.066, 0.044, 0.056);
+  const leatherMat = track(new THREE.MeshStandardMaterial({
+    color: 0x762b1c, // rich alpine crimson-russet stitched leather collar
+    roughness: 0.68,
+    metalness: 0.04,
+  }));
+  const bronzeMat = track(new THREE.MeshStandardMaterial({
+    color: 0xd4a44c, // warm glinting cast alpine bronze bell
+    roughness: 0.30,
+    metalness: 0.86,
+  }));
+  const clapperMat = track(new THREE.MeshStandardMaterial({
+    color: 0x26211d,
+    roughness: 0.55,
+    metalness: 0.75,
+  }));
 
-    // Seated thighs extending forward (+Z) -> bent knees -> relaxed lower legs down to boots!
-    const lThigh = sdCapsule(x, y, z, -0.036, 0.195, -0.010, -0.042, 0.192, 0.102, 0.030, 0.025);
-    const lShin = sdCapsule(x, y, z, -0.042, 0.192, 0.102, -0.044, 0.062, 0.128, 0.023, 0.017);
-    const lBoot = smin(
-      sdEllipsoid(x, y, z, -0.044, 0.050, 0.146, 0.022, 0.017, 0.038),
-      sdCapsule(x, y, z, -0.044, 0.052, 0.124, -0.044, 0.048, 0.168, 0.018, 0.015),
-      0.010
-    );
+  // Curved leather collar strap hugging cleanly around the woolly neck behind the drooping ears!
+  const strapGeo = track(new THREE.TorusGeometry(0.050, 0.008, 8, 22));
+  strapGeo.rotateY(Math.PI / 2);
+  strapGeo.scale(0.88, 1.06, 0.96);
+  const strap = new THREE.Mesh(strapGeo, leatherMat);
+  strap.castShadow = true;
+  collarGroup.add(strap);
 
-    const rThigh = sdCapsule(x, y, z, 0.036, 0.195, -0.010, 0.044, 0.190, 0.098, 0.030, 0.025);
-    const rShin = sdCapsule(x, y, z, 0.044, 0.190, 0.098, 0.042, 0.060, 0.118, 0.023, 0.017);
-    const rBoot = smin(
-      sdEllipsoid(x, y, z, 0.042, 0.048, 0.136, 0.022, 0.017, 0.038),
-      sdCapsule(x, y, z, 0.042, 0.050, 0.114, 0.042, 0.046, 0.158, 0.018, 0.015),
-      0.010
-    );
+  // Brass swivel loop & swinging alpine oval bronze bell hanging freely in open air under the throat!
+  const loop = new THREE.Mesh(track(new THREE.TorusGeometry(0.0085, 0.0024, 6, 12)), bronzeMat);
+  loop.position.set(0.026, -0.052, 0);
+  collarGroup.add(loop);
 
-    const dBoot = Math.min(lBoot, rBoot);
-    let dPants = smin(pelvis, smin(lThigh, lShin, 0.012), 0.018);
-    dPants = smin(dPants, smin(rThigh, rShin, 0.012), 0.018);
+  const bellPivot = new THREE.Group();
+  bellPivot.position.set(0.028, -0.057, 0);
+  bellPivot.rotation.z = 0.34; // hang vertically under gravity!
+  const bellProfile: THREE.Vector2[] = [
+    new THREE.Vector2(0.001,  0.000),
+    new THREE.Vector2(0.011, -0.002),
+    new THREE.Vector2(0.015, -0.011),
+    new THREE.Vector2(0.018, -0.025),
+    new THREE.Vector2(0.021, -0.035),
+    new THREE.Vector2(0.018, -0.035),
+    new THREE.Vector2(0.014, -0.024),
+    new THREE.Vector2(0.010, -0.006),
+    new THREE.Vector2(0.001, -0.006),
+  ];
+  const bellGeo = track(new THREE.LatheGeometry(bellProfile, 14));
+  bellGeo.scale(0.80, 1.0, 1.18);
+  const bellMesh = new THREE.Mesh(bellGeo, bronzeMat);
+  bellMesh.castShadow = true;
+  bellPivot.add(bellMesh);
 
-    // Relaxed reclining torso leaning gently back against the rocking chair slats
-    const belly = sdEllipsoid(x, y, z, 0, 0.258, -0.024, 0.066, 0.058, 0.054);
-    const chest = sdEllipsoid(x, y, z, 0, 0.332, -0.044, 0.070, 0.062, 0.052);
-    const shoulders = sdCapsule(x, y, z, -0.068, 0.366, -0.048, 0.068, 0.366, -0.048, 0.030, 0.030);
-    let dCardigan = smin(smin(belly, chest, 0.028), shoulders, 0.024);
-    dCardigan += Math.sin(y * 74.0 + x * 36.0) * 0.0022;
+  const clapper = new THREE.Mesh(track(new THREE.CylinderGeometry(0.0028, 0.0046, 0.028, 6)), clapperMat);
+  clapper.position.set(0, -0.024, 0);
+  bellPivot.add(clapper);
 
-    const dCollar = sdEllipsoid(x, y, z, 0, 0.390, -0.042, 0.036, 0.022, 0.034);
+  collarGroup.add(bellPivot);
+  return { collarGroup, bellPivot };
+}
 
-    // Relaxed arms descending from shoulders and resting peacefully forward on the chair armrests (y ≈ 0.268)!
-    const lUpper = sdCapsule(x, y, z, -0.074, 0.362, -0.046, -0.096, 0.285, -0.026, 0.024, 0.020);
-    const lFore = sdCapsule(x, y, z, -0.096, 0.285, -0.026, -0.092, 0.278, 0.062, 0.019, 0.015);
-    const lHand = sdEllipsoid(x, y, z, -0.090, 0.276, 0.076, 0.015, 0.015, 0.019);
+/**
+ * Handcrafted storybook miniature grandfather relaxing in a bentwood Windsor rocking chair!
+ * 100% continuous organic 3D SDF Surface-Nets sculpting (ZERO primitive spheres or disjointed joints!):
+ *   1. High-res Head SDF ([38×42×38]): carved orbital sockets, warm eyes, grandfather nose, rosy cheeks,
+ *      ears, bushy silver brows, sweeping walrus mustache & grooved wispy beard.
+ *   2. Draped Tweed Flat Cap SDF ([32×20×34]): organic curved newsboy crown + stitched peak visor.
+ *   3. Seamless Upper Body SDF ([44×44×40]): smoothly smin-blended sloping shoulders, wool cardigan
+ *      with woven cloth folds, linen V-neck, draped knit scarf, curved sleeves & sculpted fingers
+ *      resting naturally on the armrest (left) and cradling a carved briar smoking pipe (right).
+ *   4. Seamless Lower Body SDF ([36×36×36]): relaxed asymmetrical bent tweed legs & leather boots.
+ */
+interface VillagerRig {
+  group: THREE.Group;
+  headGroup: THREE.Group;
+  pipeEmberMat: THREE.MeshStandardMaterial;
+}
 
-    const rUpper = sdCapsule(x, y, z, 0.074, 0.362, -0.046, 0.096, 0.285, -0.026, 0.024, 0.020);
-    const rFore = sdCapsule(x, y, z, 0.096, 0.285, -0.026, 0.092, 0.278, 0.062, 0.019, 0.015);
-    const rHand = sdEllipsoid(x, y, z, 0.090, 0.276, 0.076, 0.015, 0.015, 0.019);
+function createTurnedSpindleGeo(
+  height: number,
+  baseR: number,
+  topR: number,
+  bulgeR: number
+): THREE.BufferGeometry {
+  const pts: THREE.Vector2[] = [
+    new THREE.Vector2(baseR * 0.92, -height * 0.5),
+    new THREE.Vector2(baseR, -height * 0.42),
+    new THREE.Vector2(baseR * 0.78, -height * 0.28),
+    new THREE.Vector2(bulgeR, -height * 0.08),
+    new THREE.Vector2(bulgeR * 0.92, height * 0.08),
+    new THREE.Vector2(topR * 0.80, height * 0.28),
+    new THREE.Vector2(topR * 1.04, height * 0.40),
+    new THREE.Vector2(topR * 0.90, height * 0.5),
+  ];
+  return new THREE.LatheGeometry(pts, 10);
+}
 
-    dCardigan = smin(dCardigan, smin(lUpper, lFore, 0.012), 0.018);
-    dCardigan = smin(dCardigan, smin(rUpper, rFore, 0.012), 0.018);
+function buildSculptedHeadGeometry(): THREE.BufferGeometry {
+  const cSkin = hexToLinearRGB(0xc4865e);
+  const cCheek = hexToLinearRGB(0xb8664e);
+  const cHair = hexToLinearRGB(0xcbc2b6);
+  const cHairShade = hexToLinearRGB(0xa09689);
+  const cEye = hexToLinearRGB(0x140e0a);
 
-    // Peaceful head tilted slightly forward watching the bridge & water
-    const neck = sdCapsule(x, y, z, 0, 0.388, -0.044, 0, 0.424, -0.034, 0.021, 0.019);
-    const cranium = sdEllipsoid(x, y, z, 0, 0.456, -0.028, 0.041, 0.045, 0.044);
-    const jaw = sdEllipsoid(x, y, z, 0, 0.432, -0.014, 0.031, 0.028, 0.034);
-    const nose = sdCapsule(x, y, z, 0, 0.452, 0.010, 0, 0.443, 0.019, 0.007, 0.005);
-    let dHead = smin(smin(neck, cranium, 0.014), jaw, 0.018);
-    dHead = smin(dHead, nose, 0.006);
-    const dSkin = Math.min(dHead, Math.min(lHand, rHand));
+  const evalHead = (x: number, y: number, z: number) => {
+    const ax = Math.abs(x);
+    // Warm sculpted cranium, jawline & neck blended seamlessly
+    const neck = sdCapsule(x, y, z, 0, -0.022, -0.004, 0, 0.032, 0.004, 0.020, 0.0185);
+    const skull = sdEllipsoid(x, y, z, 0, 0.066, 0.002, 0.041, 0.046, 0.044);
+    const jaw = sdEllipsoid(x, y, z, 0, 0.036, 0.012, 0.033, 0.030, 0.034);
+    let dFace = smin(smin(neck, skull, 0.015), jaw, 0.018);
 
-    // Silver hair & cozy short beard
-    const hairTop = sdEllipsoid(x, y, z, 0, 0.470, -0.038, 0.044, 0.036, 0.045);
-    const hairBack = sdEllipsoid(x, y, z, 0, 0.448, -0.054, 0.040, 0.034, 0.032);
-    const beard = sdEllipsoid(x, y, z, 0, 0.422, -0.006, 0.032, 0.026, 0.028);
-    const dHair = smin(smin(hairTop, hairBack, 0.014), beard, 0.012);
+    // Subtle sculpted eye sockets (concave orbital hollows!) + warm cheekbones + brow ridge
+    const eyeSocket = sdEllipsoid(ax, y, z, 0.016, 0.066, 0.044, 0.011, 0.0085, 0.010);
+    dFace = smax(dFace, -eyeSocket, 0.006);
+    const cheek = sdEllipsoid(ax, y, z, 0.022, 0.049, 0.035, 0.014, 0.011, 0.012);
+    const browRidge = sdCapsule(x, y, z, -0.024, 0.075, 0.040, 0.024, 0.075, 0.040, 0.0055, 0.0055);
+    dFace = smin(dFace, cheek, 0.010);
+    dFace = smin(dFace, browRidge, 0.008);
 
-    let dAll = smin(dPants, dBoot, 0.008);
-    dAll = smin(dAll, dCardigan, 0.014);
-    dAll = smin(dAll, dCollar, 0.008);
-    dAll = smin(dAll, dSkin, 0.008);
-    dAll = smin(dAll, dHair, 0.007);
+    // Prominent cozy sculpted grandfather nose (bridge + warm rounded tip) + sculpted ears
+    const noseBridge = sdCapsule(x, y, z, 0, 0.069, 0.041, 0, 0.055, 0.052, 0.0065, 0.0095);
+    const noseTip = sdEllipsoid(x, y, z, 0, 0.053, 0.053, 0.010, 0.0095, 0.0105);
+    const ear = sdEllipsoid(ax, y, z, 0.041, 0.058, 0.001, 0.0085, 0.015, 0.010);
+    dFace = smin(dFace, smin(noseBridge, noseTip, 0.005), 0.006);
+    dFace = smin(dFace, ear, 0.006);
 
-    return { dAll, dBoot, dPants, dCardigan, dCollar, dSkin, dHair };
+    // Expressive dark glossy eyes nestled cleanly inside the carved orbital hollows
+    const dEye = sdEllipsoid(ax, y, z, 0.0155, 0.0665, 0.0425, 0.0054, 0.0050, 0.0046);
+
+    // Bushy silver eyebrows, sideburns, rear hair, sweeping walrus mustache & grooved full beard!
+    const brow = sdCapsule(ax, y, z, 0.006, 0.076, 0.045, 0.027, 0.075, 0.039, 0.0048, 0.0042);
+    const rearHair = sdEllipsoid(x, y, z, 0, 0.060, -0.022, 0.043, 0.036, 0.028);
+    const sideburn = sdCapsule(ax, y, z, 0.036, 0.062, 0.008, 0.032, 0.032, 0.024, 0.011, 0.013);
+    const stache = sdCapsule(ax, y, z, 0.002, 0.042, 0.049, 0.026, 0.036, 0.041, 0.0088, 0.0062);
+    const beardCore = sdEllipsoid(x, y, z, 0, 0.020, 0.032, 0.033, 0.030, 0.026);
+    const beardTip = sdEllipsoid(x, y, z, 0, 0.002, 0.033, 0.022, 0.018, 0.018);
+    let dHair = smin(smin(rearHair, sideburn, 0.012), smin(beardCore, beardTip, 0.014), 0.014);
+    dHair = smin(dHair, stache, 0.007);
+    dHair = smin(dHair, brow, 0.004);
+    // Fine sculpted hair/beard lock grooves carved directly into the SDF!
+    const beardGroove = Math.sin(x * 185.0 + y * 30.0) * 0.0014 + (fbm2D(x * 48.0, y * 48.0 + z * 42.0, 2, 731) - 0.5) * 0.0028;
+    dHair -= beardGroove;
+
+    let dAll = smin(dFace, dEye, 0.002);
+    dAll = smin(dAll, dHair, 0.005);
+    return { dAll, dFace, dEye, dHair };
   };
 
   return buildSDFSurfaceNetsGeometry({
-    min: [-0.14, 0.01, -0.14],
-    max: [0.14, 0.53, 0.21],
-    res: [36, 62, 42],
-    smoothIterations: 3,
-    evalSDF: (x, y, z) => evalParts(x, y, z).dAll,
-    evalColor: (x, y, z, _nx, ny) => {
-      const p = evalParts(x, y, z);
-      const candidates: Array<[number, [number, number, number]]> = [
-        [p.dBoot, cBoot],
-        [p.dPants, cPants],
-        [p.dCardigan, cCardigan],
-        [p.dCollar, cShirt],
-        [p.dSkin, cSkin],
-        [p.dHair, cHair],
-      ];
-      let bestD = Infinity;
-      let col: [number, number, number] = cCardigan;
-      for (const [d, c] of candidates) {
-        if (d < bestD) {
-          bestD = d;
-          col = c;
-        }
+    min: [-0.060, -0.026, -0.060],
+    max: [ 0.060,  0.120,  0.072],
+    res: [38, 42, 38],
+    smoothIterations: 2,
+    evalSDF: (x, y, z) => evalHead(x, y, z).dAll,
+    evalColor: (x, y, z, _nx, ny, nz) => {
+      const p = evalHead(x, y, z);
+      const ao = 0.72 + 0.30 * Math.max(0, ny * 0.55 + nz * 0.25 + 0.35);
+      const micro = 0.92 + 0.14 * fbm2D(x * 58.0 + 1.3, y * 58.0 + z * 58.0, 2, 743);
+
+      // Crisp smooth dark eye iris
+      if (p.dEye < p.dFace + 0.0012 && p.dEye < p.dHair) {
+        return [cEye[0], cEye[1], cEye[2]];
       }
-      const micro = 0.88 + 0.18 * fbm2D(x * 46.0 + 2.3, y * 46.0 + z * 46.0, 2, 709);
-      const shade = 0.78 + 0.24 * Math.max(0, ny * 0.6 + 0.4);
-      const k = micro * shade;
+      // Smooth blend between face skin and weathered silver hair/beard
+      const tHair = Math.max(0, Math.min(1, (p.dFace - p.dHair) * 260.0 + 0.5));
+      // Warm rosy flush across cheeks & nose tip
+      const cheekDist = Math.hypot(Math.abs(x) - 0.022, (y - 0.049) * 1.2, (z - 0.040) * 1.1);
+      const noseDist = Math.hypot(x, y - 0.053, z - 0.054);
+      const blush = Math.max(
+        Math.max(0, 1 - cheekDist / 0.022) * 0.55,
+        Math.max(0, 1 - noseDist / 0.017) * 0.65
+      );
+      const sr = (cSkin[0] + (cCheek[0] - cSkin[0]) * blush) * ao * micro;
+      const sg = (cSkin[1] + (cCheek[1] - cSkin[1]) * blush) * ao * micro;
+      const sb = (cSkin[2] + (cCheek[2] - cSkin[2]) * blush) * ao * micro;
+
+      // Weathered silver hair with darker shadow under beard & chin
+      const lockShade = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(x * 185.0 + y * 30.0));
+      const hMix = Math.max(0, Math.min(1, lockShade * (0.55 + 0.45 * Math.max(0, ny + 0.35))));
+      const hr = (cHairShade[0] + (cHair[0] - cHairShade[0]) * hMix) * ao;
+      const hg = (cHairShade[1] + (cHair[1] - cHairShade[1]) * hMix) * ao;
+      const hb = (cHairShade[2] + (cHair[2] - cHairShade[2]) * hMix) * ao;
+
+      return [
+        sr + (hr - sr) * tHair,
+        sg + (hg - sg) * tHair,
+        sb + (hb - sb) * tHair,
+      ];
+    },
+  });
+}
+
+function buildSculptedCapGeometry(): THREE.BufferGeometry {
+  const cCap = hexToLinearRGB(0x56412f);
+  const cCapDark = hexToLinearRGB(0x3a2b1d);
+
+  const evalCap = (x: number, y: number, z: number) => {
+    // Organic puffed British country tweed flat cap with curved peak brim!
+    const crown = sdEllipsoid(x, y, z, 0, 0.012, -0.002, 0.050, 0.024, 0.057);
+    const dome = sdEllipsoid(x, y, z, 0, 0.018, -0.008, 0.043, 0.018, 0.046);
+    const brim = sdEllipsoid(x, y, z, 0, -0.002 - Math.max(0, z - 0.025) * 0.22, 0.042, 0.041, 0.0062, 0.030);
+    const button = sdEllipsoid(x, y, z, 0, 0.035, -0.005, 0.007, 0.004, 0.007);
+    // Hollow underside gently so cap hugs the head naturally
+    const innerCut = sdEllipsoid(x, y, z, 0, -0.014, -0.004, 0.041, 0.020, 0.043);
+    let dCap = smin(smin(crown, dome, 0.014), brim, 0.008);
+    dCap = smin(dCap, button, 0.003);
+    dCap = smax(dCap, -innerCut, 0.006);
+    // Subtle cloth tweed crease ripples
+    dCap += (fbm2D(x * 42.0 + 3.1, z * 42.0 + y * 30.0, 2, 757) - 0.5) * 0.0018;
+    return { dCap, brim };
+  };
+
+  return buildSDFSurfaceNetsGeometry({
+    min: [-0.060, -0.022, -0.068],
+    max: [ 0.060,  0.046,  0.080],
+    res: [32, 20, 34],
+    smoothIterations: 2,
+    evalSDF: (x, y, z) => evalCap(x, y, z).dCap,
+    evalColor: (x, y, z, _nx, ny) => {
+      const { brim } = evalCap(x, y, z);
+      const isTrim = brim < 0.004 || y < 0.002 ? 0.65 : 0.0;
+      const weave = 0.84 + 0.24 * fbm2D(x * 95.0, z * 95.0 + y * 60.0, 2, 761);
+      const ao = 0.72 + 0.30 * Math.max(0, ny * 0.65 + 0.35);
+      const r = (cCap[0] + (cCapDark[0] - cCap[0]) * isTrim) * weave * ao;
+      const g = (cCap[1] + (cCapDark[1] - cCap[1]) * isTrim) * weave * ao;
+      const b = (cCap[2] + (cCapDark[2] - cCap[2]) * isTrim) * weave * ao;
+      return [r, g, b];
+    },
+  });
+}
+
+function buildSculptedUpperBodyGeometry(): THREE.BufferGeometry {
+  const cCardigan = hexToLinearRGB(0x364d3b);
+  const cTrim = hexToLinearRGB(0x253629);
+  const cShirt = hexToLinearRGB(0xd9cab2);
+  const cScarf = hexToLinearRGB(0x7e2d23);
+  const cStripe = hexToLinearRGB(0xba8436);
+  const cSkin = hexToLinearRGB(0xc4865e);
+
+  const evalUpper = (x: number, y: number, z: number) => {
+    // 1. Continuous reclining torso with natural sloping shoulders (smin-blended -> ZERO shoulder ball seams!)
+    const belly = sdEllipsoid(x, y, z, 0, 0.258, -0.026, 0.072, 0.060, 0.056);
+    const chest = sdEllipsoid(x, y, z, 0, 0.332, -0.044, 0.075, 0.060, 0.052);
+    const hemFlare = sdEllipsoid(x, y, z, 0, 0.214, -0.018, 0.076, 0.028, 0.060);
+    // Natural trapezius / sloping collarbones flowing smoothly from neck into upper arms!
+    const trapL = sdCapsule(x, y, z, -0.018, 0.388, -0.044, -0.072, 0.358, -0.044, 0.026, 0.026);
+    const trapR = sdCapsule(x, y, z,  0.018, 0.388, -0.044,  0.072, 0.358, -0.044, 0.026, 0.026);
+    let dCoat = smin(smin(belly, chest, 0.032), hemFlare, 0.022);
+    dCoat = smin(dCoat, smin(trapL, trapR, 0.018), 0.026);
+
+    // 2. Left arm flowing SEAMLESSLY from sloped shoulder -> elbow -> forearm -> wrist along wooden armrest!
+    const lUpper = sdCapsule(x, y, z, -0.068, 0.356, -0.044, -0.102, 0.290, -0.022, 0.027, 0.022);
+    const lFore  = sdCapsule(x, y, z, -0.102, 0.290, -0.022, -0.102, 0.281,  0.068, 0.021, 0.0165);
+    const lArm = smin(lUpper, lFore, 0.018);
+
+    // 3. Right arm flowing SEAMLESSLY from sloped shoulder -> elbow on armrest -> forearm rising to cradle pipe!
+    const rUpper = sdCapsule(x, y, z, 0.068, 0.356, -0.044, 0.100, 0.292, -0.022, 0.027, 0.022);
+    const rFore  = sdCapsule(x, y, z, 0.100, 0.292, -0.022, 0.058, 0.334,  0.070, 0.021, 0.0165);
+    const rArm = smin(rUpper, rFore, 0.018);
+
+    dCoat = smin(dCoat, lArm, 0.028); // Generous organic smin shoulder blend!
+    dCoat = smin(dCoat, rArm, 0.028);
+    // Subtle natural knit wool drape folds carved into sweater!
+    const fold = (fbm2D(x * 34.0 + 4.2, y * 38.0 + z * 34.0, 2, 769) - 0.5) * 0.0034
+      + Math.sin(y * 78.0 + x * 24.0) * 0.0012;
+    dCoat -= fold;
+
+    // 4. Sculpted hands blended organically right out of the wrists (ZERO ball-on-stick hands!)
+    const lPalm = sdEllipsoid(x, y, z, -0.101, 0.277, 0.084, 0.0155, 0.0125, 0.0185);
+    const lThumb = sdCapsule(x, y, z, -0.092, 0.279, 0.078, -0.085, 0.279, 0.091, 0.0055, 0.0045);
+    const lFingers = sdCapsule(x, y, z, -0.106, 0.274, 0.094, -0.095, 0.264, 0.096, 0.0078, 0.0070);
+    const lHand = smin(smin(lPalm, lThumb, 0.006), lFingers, 0.007);
+
+    const rPalm = sdEllipsoid(x, y, z, 0.050, 0.340, 0.082, 0.0155, 0.0135, 0.0170);
+    const rThumb = sdCapsule(x, y, z, 0.056, 0.348, 0.078, 0.048, 0.351, 0.091, 0.0055, 0.0045);
+    const rFingers = sdCapsule(x, y, z, 0.046, 0.334, 0.092, 0.054, 0.340, 0.095, 0.0080, 0.0072);
+    const rHand = smin(smin(rPalm, rThumb, 0.006), rFingers, 0.007);
+    const dHand = Math.min(lHand, rHand);
+
+    // 5. Cream linen shirt V-neck & cozy draped wool scarf hugging collar & chest smoothly!
+    const dShirt = sdEllipsoid(x, y, z, 0, 0.362, -0.002, 0.024, 0.036, 0.015);
+    const scarfRingL = sdCapsule(x, y, z, -0.036, 0.392, -0.036, 0.0, 0.386, -0.006, 0.015, 0.015);
+    const scarfRingR = sdCapsule(x, y, z,  0.036, 0.392, -0.036, 0.0, 0.386, -0.006, 0.015, 0.015);
+    const scarfBack  = sdCapsule(x, y, z, -0.036, 0.394, -0.038, 0.036, 0.394, -0.038, 0.015, 0.015);
+    const scarfTail1 = sdCapsule(x, y, z, -0.024, 0.386, -0.006, -0.030, 0.332, 0.022, 0.014, 0.013);
+    const scarfTail2 = sdCapsule(x, y, z, -0.030, 0.332,  0.022, -0.024, 0.278, 0.031, 0.013, 0.011);
+    let dScarf = smin(smin(scarfRingL, scarfRingR, 0.010), scarfBack, 0.010);
+    dScarf = smin(dScarf, smin(scarfTail1, scarfTail2, 0.010), 0.010);
+
+    let dAll = smin(dCoat, dHand, 0.010); // Smooth wrist-to-hand transition!
+    dAll = smin(dAll, dShirt, 0.006);
+    dAll = smin(dAll, dScarf, 0.008);
+    return { dAll, dCoat, dHand, dShirt, dScarf };
+  };
+
+  return buildSDFSurfaceNetsGeometry({
+    min: [-0.138, 0.175, -0.120],
+    max: [ 0.138, 0.422,  0.125],
+    res: [44, 44, 40],
+    smoothIterations: 2,
+    evalSDF: (x, y, z) => evalUpper(x, y, z).dAll,
+    evalColor: (x, y, z, _nx, ny, nz) => {
+      const p = evalUpper(x, y, z);
+      const ao = 0.72 + 0.30 * Math.max(0, ny * 0.55 + nz * 0.25 + 0.35);
+      const knit = 0.86 + 0.22 * fbm2D(x * 78.0 + 2.1, y * 78.0 + z * 78.0, 2, 773);
+
+      // Select dominant region smoothly
+      let col = cCardigan;
+      let dMin = p.dCoat;
+      if (p.dScarf < dMin) {
+        dMin = p.dScarf;
+        // Woven golden-ochre stripe near bottom of hanging scarf tail!
+        const isStripe = y > 0.286 && y < 0.299 && z > 0.018 && x < -0.006;
+        col = isStripe ? cStripe : cScarf;
+      }
+      if (p.dShirt < dMin) {
+        dMin = p.dShirt;
+        col = cShirt;
+      }
+      if (p.dHand < dMin) {
+        dMin = p.dHand;
+        col = cSkin;
+      }
+
+      // Dark ribbed cuffs at wrists, waist hem & center cardigan button placket
+      if (col === cCardigan) {
+        const isLCuff = x < -0.08 && z > 0.052 && z < 0.072;
+        const isRCuff = x > 0.042 && y > 0.318 && z > 0.056 && z < 0.074;
+        const isHem = y < 0.224;
+        const isPlacket = Math.abs(x) < 0.009 && z > 0.012 && y < 0.345;
+        if (isLCuff || isRCuff || isHem || isPlacket) col = cTrim;
+      }
+
+      const k = ao * (col === cSkin ? (0.94 + 0.10 * knit) : knit);
       return [col[0] * k, col[1] * k, col[2] * k];
     },
   });
 }
 
+function buildSculptedLowerBodyGeometry(): THREE.BufferGeometry {
+  const cPants = hexToLinearRGB(0x3a3027);
+  const cBoot = hexToLinearRGB(0x281810);
+  const cSole = hexToLinearRGB(0x160f0b);
+
+  const evalLower = (x: number, y: number, z: number) => {
+    const pelvis = sdEllipsoid(x, y, z, 0, 0.202, -0.010, 0.072, 0.040, 0.060);
+
+    // Relaxed asymmetrical seated legs (left slightly forward, right tucked gently back)
+    const lThigh = sdCapsule(x, y, z, -0.038, 0.202, -0.010, -0.048, 0.192, 0.104, 0.033, 0.026);
+    const lShin  = sdCapsule(x, y, z, -0.048, 0.192,  0.104, -0.052, 0.066, 0.136, 0.025, 0.020);
+    const lLeg = smin(lThigh, lShin, 0.016);
+
+    const rThigh = sdCapsule(x, y, z, 0.038, 0.202, -0.010, 0.050, 0.190, 0.096, 0.033, 0.026);
+    const rShin  = sdCapsule(x, y, z, 0.050, 0.190,  0.096, 0.046, 0.064, 0.114, 0.025, 0.020);
+    const rLeg = smin(rThigh, rShin, 0.016);
+
+    let dPants = smin(smin(pelvis, lLeg, 0.020), rLeg, 0.020);
+    // Subtle tweed trouser crease folds
+    dPants -= (fbm2D(x * 36.0 + 1.1, y * 40.0 + z * 36.0, 2, 787) - 0.5) * 0.0026;
+
+    // Sculpted cobbled leather ankle boots with rounded toe boxes & heels
+    const lBoot = smin(
+      sdEllipsoid(x, y, z, -0.052, 0.048, 0.146, 0.022, 0.019, 0.032),
+      sdCapsule(x, y, z, -0.052, 0.045, 0.132, -0.052, 0.042, 0.172, 0.019, 0.016),
+      0.010
+    );
+    const rBoot = smin(
+      sdEllipsoid(x, y, z, 0.047, 0.046, 0.124, 0.022, 0.019, 0.032),
+      sdCapsule(x, y, z, 0.046, 0.043, 0.110, 0.050, 0.040, 0.150, 0.019, 0.016),
+      0.010
+    );
+    const dBoot = Math.min(lBoot, rBoot);
+    const dAll = smin(dPants, dBoot, 0.006);
+    return { dAll, dPants, dBoot };
+  };
+
+  return buildSDFSurfaceNetsGeometry({
+    min: [-0.105, 0.015, -0.085],
+    max: [ 0.105, 0.255,  0.205],
+    res: [36, 36, 36],
+    smoothIterations: 2,
+    evalSDF: (x, y, z) => evalLower(x, y, z).dAll,
+    evalColor: (x, y, z, _nx, ny) => {
+      const p = evalLower(x, y, z);
+      const ao = 0.72 + 0.30 * Math.max(0, ny * 0.6 + 0.4);
+      const weave = 0.88 + 0.18 * fbm2D(x * 74.0, y * 74.0 + z * 74.0, 2, 797);
+      const isBoot = p.dBoot < p.dPants;
+      const col = isBoot ? (y < 0.036 ? cSole : cBoot) : cPants;
+      const k = ao * (isBoot ? 1.0 : weave);
+      return [col[0] * k, col[1] * k, col[2] * k];
+    },
+  });
+}
+
+function buildSculptedCushionGeometry(): THREE.BufferGeometry {
+  const cCush = hexToLinearRGB(0x883529);
+  const cTuft = hexToLinearRGB(0x5c2119);
+
+  const evalCush = (x: number, y: number, z: number) => {
+    const seatPad = sdRoundBox(x, y, z, 0, 0.178, 0.002, 0.102, 0.020, 0.095, 0.018);
+    const lumbar = sdRoundBox(x, y, z, 0, 0.258, -0.090, 0.090, 0.062, 0.022, 0.018);
+    let d = smin(seatPad, lumbar, 0.016);
+    // Soft quilted button-tuft dimple & fabric wrinkles
+    const tuft = Math.sin(x * 48.0) * Math.sin(z * 48.0) * 0.0025;
+    d += tuft;
+    return d;
+  };
+
+  return buildSDFSurfaceNetsGeometry({
+    min: [-0.120, 0.148, -0.126],
+    max: [ 0.120, 0.335,  0.115],
+    res: [28, 24, 28],
+    smoothIterations: 2,
+    evalSDF: evalCush,
+    evalColor: (x, y, z, _nx, ny) => {
+      const ao = 0.72 + 0.30 * Math.max(0, ny * 0.6 + 0.4);
+      const tuftShade = 0.5 + 0.5 * Math.sin(x * 48.0) * Math.sin(z * 48.0);
+      const k = (0.85 + 0.20 * fbm2D(x * 64.0, z * 64.0 + y * 64.0, 2, 811)) * ao;
+      return [
+        (cTuft[0] + (cCush[0] - cTuft[0]) * (0.55 + 0.45 * tuftShade)) * k,
+        (cTuft[1] + (cCush[1] - cTuft[1]) * (0.55 + 0.45 * tuftShade)) * k,
+        (cTuft[2] + (cCush[2] - cTuft[2]) * (0.55 + 0.45 * tuftShade)) * k,
+      ];
+    },
+  });
+}
+
+function buildSeatedGrandfather(
+  textures: ProceduralTextureSet,
+  track: <T extends { dispose: () => void }>(obj: T) => T
+): VillagerRig {
+  const g = new THREE.Group();
+  g.name = 'seatedVillager';
+
+  // Tactile woven-wool micro-bump shared by the sculpted organic SDF meshes
+  const woolBump = track(textures.rockBump.clone());
+  woolBump.wrapS = THREE.RepeatWrapping;
+  woolBump.wrapT = THREE.RepeatWrapping;
+  woolBump.repeat.set(5, 5);
+  woolBump.needsUpdate = true;
+
+  const sculptedClothMat = track(new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    bumpMap: woolBump,
+    bumpScale: 0.008,
+    roughness: 0.88,
+    metalness: 0.01,
+  }));
+  const sculptedHeadMat = track(new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.78,
+    metalness: 0.01,
+  }));
+  const matBrass = track(new THREE.MeshStandardMaterial({ color: 0xc99a44, roughness: 0.26, metalness: 0.86 }));
+  const matPipe = track(new THREE.MeshStandardMaterial({ color: 0x3b1f12, roughness: 0.40, metalness: 0.05 }));
+  const matPipeEmber = track(new THREE.MeshStandardMaterial({
+    color: 0x552208,
+    emissive: new THREE.Color(0xff5a18),
+    emissiveIntensity: 1.4,
+    roughness: 0.8,
+  }));
+
+  // 1. Seamless sculpted SDF Lower Body (relaxed asymmetrical trousers & boots)
+  const lowerMesh = new THREE.Mesh(track(buildSculptedLowerBodyGeometry()), sculptedClothMat);
+  lowerMesh.name = 'villagerLowerBodySDF';
+  lowerMesh.castShadow = true;
+  lowerMesh.receiveShadow = true;
+  g.add(lowerMesh);
+
+  // 2. Seamless sculpted SDF Upper Body (sloped shoulders, wool cardigan, knit scarf, curved sleeves & hands)
+  const upperMesh = new THREE.Mesh(track(buildSculptedUpperBodyGeometry()), sculptedClothMat);
+  upperMesh.name = 'villagerUpperBodySDF';
+  upperMesh.castShadow = true;
+  upperMesh.receiveShadow = true;
+  g.add(upperMesh);
+
+  // 3. Bespoke carved briarwood smoking pipe cradled inside his sculpted right hand!
+  const pipeCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0.044, 0.349, 0.072),
+    new THREE.Vector3(0.049, 0.340, 0.092),
+    new THREE.Vector3(0.054, 0.330, 0.114),
+    new THREE.Vector3(0.056, 0.336, 0.126),
+  ]);
+  const pipeStem = new THREE.Mesh(track(new THREE.TubeGeometry(pipeCurve, 10, 0.0033, 6, false)), matPipe);
+  g.add(pipeStem);
+  const bowlProfile = [
+    new THREE.Vector2(0.001, -0.011),
+    new THREE.Vector2(0.0075, -0.010),
+    new THREE.Vector2(0.0105, -0.002),
+    new THREE.Vector2(0.0100,  0.011),
+    new THREE.Vector2(0.0072,  0.011),
+    new THREE.Vector2(0.0070,  0.006),
+    new THREE.Vector2(0.001,   0.006),
+  ];
+  const pipeBowl = new THREE.Mesh(track(new THREE.LatheGeometry(bowlProfile, 12)), matPipe);
+  pipeBowl.position.set(0.056, 0.346, 0.128);
+  pipeBowl.rotation.x = 0.18;
+  pipeBowl.castShadow = true;
+  g.add(pipeBowl);
+  const emberGeo = track(new THREE.CircleGeometry(0.0068, 10));
+  emberGeo.rotateX(-Math.PI / 2 + 0.18);
+  const pipeEmber = new THREE.Mesh(emberGeo, matPipeEmber);
+  pipeEmber.position.set(0.056, 0.354, 0.129);
+  g.add(pipeEmber);
+
+  // 4. Sculpted High-Res Head SDF + Sculpted Tweed Flat Cap SDF + Thin Wire Brass Spectacles!
+  const headGroup = new THREE.Group();
+  headGroup.position.set(0, 0.400, -0.038);
+
+  const headMesh = new THREE.Mesh(track(buildSculptedHeadGeometry()), sculptedHeadMat);
+  headMesh.name = 'villagerHeadSDF';
+  headMesh.castShadow = true;
+  headMesh.receiveShadow = true;
+  headGroup.add(headMesh);
+
+  const capMesh = new THREE.Mesh(track(buildSculptedCapGeometry()), sculptedClothMat);
+  capMesh.name = 'villagerCapSDF';
+  capMesh.position.set(0, 0.090, 0.004);
+  capMesh.rotation.set(-0.14, 0.06, -0.05);
+  capMesh.castShadow = true;
+  capMesh.receiveShadow = true;
+  headGroup.add(capMesh);
+
+  // Delicate wire-rim brass reading spectacles perched on his sculpted nose!
+  const lensRimGeo = track(new THREE.TorusGeometry(0.0102, 0.0013, 6, 16));
+  const wireGeo = track(new THREE.CylinderGeometry(0.0011, 0.0011, 1.0, 6));
+  const addWire = (ax: number, ay: number, az: number, bx: number, by: number, bz: number) => {
+    const dx = bx - ax, dy = by - ay, dz = bz - az;
+    const len = Math.hypot(dx, dy, dz);
+    const m = new THREE.Mesh(wireGeo, matBrass);
+    m.position.set((ax + bx) * 0.5, (ay + by) * 0.5, (az + bz) * 0.5);
+    m.scale.set(1, len, 1);
+    m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(dx / len, dy / len, dz / len));
+    headGroup.add(m);
+  };
+  for (const sx of [-1, 1]) {
+    const rim = new THREE.Mesh(lensRimGeo, matBrass);
+    rim.position.set(sx * 0.0155, 0.065, 0.050);
+    rim.rotation.y = sx * 0.16;
+    headGroup.add(rim);
+    addWire(sx * 0.025, 0.066, 0.048, sx * 0.041, 0.063, 0.003);
+  }
+  addWire(-0.005, 0.066, 0.051, 0.005, 0.066, 0.051);
+
+  g.add(headGroup);
+
+  return { group: g, headGroup, pipeEmberMat: matPipeEmber };
+}
+
 /**
- * Handcrafted weathered oak rocking chair with curved twin rockers, contoured seat,
- * turned spindles, curved crest rail & scrolled armrests!
+ * Handcrafted oiled-walnut Windsor rocking chair with beveled twin crescent rockers,
+ * contoured saddle seat, tufted crimson wool cushion, turned baluster spindles,
+ * steam-bent arched crest rail & scrolled armrests!
  */
 function buildRockingChair(
   textures: ProceduralTextureSet,
@@ -229,100 +773,169 @@ function buildRockingChair(
   g.name = 'woodenRockingChair';
 
   const chairWoodMat = track(new THREE.MeshStandardMaterial({
-    color: 0xd8c4a6,
+    color: 0xb88958,
     map: textures.woodColor,
     bumpMap: textures.woodBump,
-    bumpScale: 0.06,
-    roughness: 0.76,
-    metalness: 0.02,
+    bumpScale: 0.045,
+    roughness: 0.58,
+    metalness: 0.03,
   }));
 
-  // 1. Twin curved crescent rockers resting on y = 0 at z = 0
+  const woodGroup = new THREE.Group();
+
+  // 1. Twin beveled crescent rockers with graceful upturned tips resting at y = 0
   const rockerShape = new THREE.Shape();
-  const rSegs = 16;
-  const rLen = 0.36;
+  const rSegs = 20;
+  const rLen = 0.40;
   for (let i = 0; i <= rSegs; i++) {
-    const t = (i / rSegs) * 2 - 1; // -1..+1
+    const t = (i / rSegs) * 2 - 1;
     const rz = t * rLen * 0.5;
-    const ry = t * t * 0.065;
+    const ry = t * t * 0.072;
     if (i === 0) rockerShape.moveTo(rz, ry);
     else rockerShape.lineTo(rz, ry);
   }
   for (let i = rSegs; i >= 0; i--) {
     const t = (i / rSegs) * 2 - 1;
     const rz = t * rLen * 0.5;
-    const ry = t * t * 0.065 + 0.022;
+    const thick = 0.024 - Math.pow(Math.abs(t), 2.5) * 0.008;
+    const ry = t * t * 0.072 + thick;
     rockerShape.lineTo(rz, ry);
   }
   rockerShape.closePath();
-  const rockerGeo = track(new THREE.ExtrudeGeometry(rockerShape, { depth: 0.018, bevelEnabled: false }));
+  const rockerGeo = track(new THREE.ExtrudeGeometry(rockerShape, {
+    depth: 0.016,
+    bevelEnabled: true,
+    bevelThickness: 0.003,
+    bevelSize: 0.003,
+    bevelSegments: 2,
+  }));
   rockerGeo.rotateY(-Math.PI / 2);
-  rockerGeo.translate(0.009, 0, 0);
+  rockerGeo.translate(0.008, 0, 0);
 
-  for (const sx of [-0.105, 0.105]) {
+  for (const sx of [-0.108, 0.108]) {
     const rocker = new THREE.Mesh(rockerGeo, chairWoodMat);
     rocker.position.set(sx, 0.0, 0.0);
-    rocker.castShadow = true;
-    rocker.receiveShadow = true;
-    g.add(rocker);
+    woodGroup.add(rocker);
   }
 
-  // 2. Contoured wooden saddle seat
-  const seatGeo = track(new THREE.BoxGeometry(0.225, 0.024, 0.215));
+  // 2. Sculpted rounded wooden saddle seat (beveled ExtrudeGeometry, ZERO boxy sharp corners!)
+  const seatShape = new THREE.Shape();
+  const sw = 0.118, sd = 0.112, cr = 0.028;
+  seatShape.moveTo(-sw + cr, -sd);
+  seatShape.lineTo(sw - cr, -sd);
+  seatShape.quadraticCurveTo(sw, -sd, sw, -sd + cr);
+  seatShape.lineTo(sw, sd - cr);
+  seatShape.quadraticCurveTo(sw, sd, sw - cr, sd);
+  seatShape.lineTo(-sw + cr, sd);
+  seatShape.quadraticCurveTo(-sw, sd, -sw, sd - cr);
+  seatShape.lineTo(-sw, -sd + cr);
+  seatShape.quadraticCurveTo(-sw, -sd, -sw + cr, -sd);
+  const seatGeo = track(new THREE.ExtrudeGeometry(seatShape, {
+    depth: 0.018,
+    bevelEnabled: true,
+    bevelThickness: 0.005,
+    bevelSize: 0.006,
+    bevelSegments: 3,
+  }));
+  seatGeo.rotateX(Math.PI / 2);
   const seat = new THREE.Mesh(seatGeo, chairWoodMat);
-  seat.position.set(0, 0.158, 0.005);
-  seat.rotation.x = -0.08;
-  seat.castShadow = true;
-  seat.receiveShadow = true;
-  g.add(seat);
+  seat.position.set(0, 0.168, 0.005);
+  seat.rotation.x = -0.07;
+  woodGroup.add(seat);
 
-  // 3. Turned legs, stretchers, armrests & slatted high spindle backrest
-  const spindleGeo = track(new THREE.CylinderGeometry(0.010, 0.011, 1.0, 8));
-  const addBar = (ax: number, ay: number, az: number, bx: number, by: number, bz: number, r = 0.010) => {
+  // 3. Turned baluster legs, stretchers, armrests & gracefully splayed Windsor backrest spindles!
+  const addTurnedBar = (
+    ax: number, ay: number, az: number,
+    bx: number, by: number, bz: number,
+    r = 0.010,
+    turned = true
+  ) => {
     const dx = bx - ax, dy = by - ay, dz = bz - az;
     const len = Math.hypot(dx, dy, dz);
-    const m = new THREE.Mesh(spindleGeo, chairWoodMat);
+    const geo = turned
+      ? createTurnedSpindleGeo(len, r * 0.95, r * 0.88, r * 1.18)
+      : new THREE.CylinderGeometry(r * 0.92, r, len, 8);
+    const m = new THREE.Mesh(geo, chairWoodMat);
     m.position.set((ax + bx) * 0.5, (ay + by) * 0.5, (az + bz) * 0.5);
-    m.scale.set(r / 0.010, len, r / 0.010);
     m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(dx / len, dy / len, dz / len));
-    m.castShadow = true;
-    g.add(m);
+    woodGroup.add(m);
   };
 
-  for (const sx of [-0.102, 0.102]) {
-    // Front & rear legs rising from rockers through seat
-    addBar(sx, 0.025, 0.095, sx * 0.94, 0.155, 0.090, 0.011);
-    addBar(sx, 0.025, -0.095, sx * 0.94, 0.155, -0.085, 0.011);
-    // Tall reclining backrest stiles
-    addBar(sx * 0.94, 0.155, -0.085, sx * 1.02, 0.455, -0.145, 0.012);
-    // Front arm support post + smooth armrest rail
-    addBar(sx * 0.94, 0.155, 0.082, sx * 1.02, 0.262, 0.085, 0.009);
-    addBar(sx * 1.02, 0.262, 0.102, sx * 0.98, 0.268, -0.108, 0.014);
+  for (const sx of [-0.106, 0.106]) {
+    const sSign = Math.sign(sx);
+    // Turned legs from rockers into contoured saddle seat
+    addTurnedBar(sx, 0.025, 0.098, sx * 0.92, 0.162, 0.092, 0.0115, true);
+    addTurnedBar(sx, 0.025, -0.098, sx * 0.92, 0.162, -0.088, 0.0115, true);
+    // Tall reclining turned backrest stiles flaring softly outward at top
+    addTurnedBar(sx * 0.92, 0.162, -0.088, sx * 1.08, 0.482, -0.156, 0.0125, true);
+    // Turned front arm support baluster
+    addTurnedBar(sx * 0.94, 0.162, 0.084, sx * 1.04, 0.270, 0.090, 0.010, true);
+    // Gracefully curved scrolled wooden armrest!
+    const armCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(sx * 0.98, 0.274, -0.112),
+      new THREE.Vector3(sx * 1.02, 0.270, -0.010),
+      new THREE.Vector3(sx * 1.04, 0.268,  0.090),
+      new THREE.Vector3(sx * 1.07 + sSign * 0.008, 0.262, 0.122),
+    ]);
+    const armGeo = new THREE.TubeGeometry(armCurve, 12, 0.014, 8, false);
+    armGeo.scale(1.15, 0.62, 1.0);
+    // Undo non-uniform position scaling by centering via matrix? Better: build in local space around x!
+    armGeo.dispose();
+    const armCurveLocal = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(sx * 0.98 - sx, 0.004, -0.112),
+      new THREE.Vector3(sx * 1.02 - sx, 0.000, -0.010),
+      new THREE.Vector3(sx * 1.04 - sx, -0.002, 0.090),
+      new THREE.Vector3(sx * 1.07 + sSign * 0.008 - sx, -0.008, 0.120),
+    ]);
+    const armRailGeo = new THREE.TubeGeometry(armCurveLocal, 12, 0.015, 8, false);
+    armRailGeo.scale(1.15, 0.58, 1.0);
+    const armRail = new THREE.Mesh(armRailGeo, chairWoodMat);
+    armRail.position.set(sx, 0.270, 0);
+    woodGroup.add(armRail);
   }
-  // Cross stretchers
-  addBar(-0.098, 0.075, 0.088, 0.098, 0.075, 0.088, 0.008);
-  addBar(-0.098, 0.075, -0.088, 0.098, 0.075, -0.088, 0.008);
-  // 4 inner backrest spindles
-  for (const bx of [-0.06, -0.02, 0.02, 0.06]) {
-    addBar(bx, 0.160, -0.088, bx, 0.445, -0.142, 0.007);
-  }
-  // Curved top crest rail
-  const crest = new THREE.Mesh(track(new THREE.BoxGeometry(0.235, 0.042, 0.022)), chairWoodMat);
-  crest.position.set(0, 0.452, -0.145);
-  crest.rotation.x = -0.20;
-  crest.castShadow = true;
-  g.add(crest);
+  // Turned cross stretchers & H-brace
+  addTurnedBar(-0.102, 0.078, 0.092, 0.102, 0.078, 0.092, 0.0085, true);
+  addTurnedBar(-0.102, 0.078, -0.092, 0.102, 0.078, -0.092, 0.0085, true);
+  addTurnedBar(0, 0.078, -0.092, 0, 0.078, 0.092, 0.0075, false);
 
-  // Batch all 20 wooden rocking-chair parts into ONE single draw call (saves 19 main + 19 shadow draws!)
-  g.updateMatrixWorld(true);
+  // 5 graceful splayed Windsor backrest spindles
+  for (let i = 0; i < 5; i++) {
+    const f = (i / 4) * 2 - 1; // -1..+1
+    const archY = 0.486 + (1 - f * f) * 0.026;
+    addTurnedBar(f * 0.072, 0.165, -0.090, f * 0.088, archY, -0.156, 0.0068, false);
+  }
+
+  // Steam-bent arched comb crest rail crowning the Windsor backrest (NO flat box plank!)
+  const crestCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.132, 0.474, -0.146),
+    new THREE.Vector3(-0.072, 0.498, -0.158),
+    new THREE.Vector3( 0.000, 0.514, -0.162),
+    new THREE.Vector3( 0.072, 0.498, -0.158),
+    new THREE.Vector3( 0.132, 0.474, -0.146),
+  ]);
+  const crestGeo = new THREE.TubeGeometry(crestCurve, 18, 0.017, 8, false);
+  const crest = new THREE.Mesh(crestGeo, chairWoodMat);
+  woodGroup.add(crest);
+
+    // Decorative turned lathe finials crowning the two backrest stiles (ZERO raw spheres!)
+  const finialGeo = createTurnedSpindleGeo(0.038, 0.011, 0.004, 0.0145);
+  for (const sx of [-0.115, 0.115]) {
+    const finial = new THREE.Mesh(finialGeo.clone(), chairWoodMat);
+    finial.position.set(sx, 0.494, -0.154);
+    woodGroup.add(finial);
+  }
+  finialGeo.dispose();
+
+  // Merge all wooden Windsor rocking-chair geometry into ONE single draw call!
+  woodGroup.updateMatrixWorld(true);
   const chairParts: THREE.BufferGeometry[] = [];
-  for (const child of [...g.children]) {
+  for (const child of [...woodGroup.children]) {
     if (child instanceof THREE.Mesh) {
       const part = child.geometry.index ? child.geometry.toNonIndexed() : child.geometry.clone();
       if (!part.attributes.normal) part.computeVertexNormals();
       part.applyMatrix4(child.matrix);
       chairParts.push(part);
-      g.remove(child);
+      child.geometry.dispose();
     }
   }
   const mergedChairGeo = mergeGeometries(chairParts, false);
@@ -335,6 +948,18 @@ function buildRockingChair(
     mergedChair.receiveShadow = true;
     g.add(mergedChair);
   }
+
+  // 4. Sculpted tufted terracotta-crimson wool seat & lumbar cushion SDF (ZERO scaled spheres!)
+  const cushionVertMat = track(new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.94,
+    metalness: 0.01,
+  }));
+  const cushionMesh = new THREE.Mesh(track(buildSculptedCushionGeometry()), cushionVertMat);
+  cushionMesh.name = 'rockingChairCushionSDF';
+  cushionMesh.castShadow = true;
+  cushionMesh.receiveShadow = true;
+  g.add(cushionMesh);
 
   return g;
 }
@@ -380,31 +1005,25 @@ export function buildLifeAndAtmosphere(
   };
   sharedSheepMat.customProgramCacheKey = () => 'sdf_sheep_anim_v1';
 
-  const sheepGeoA = track(buildSculptedSheepGeometry(-0.38, 0.10, 212));
-  const sheepGeoB = track(buildSculptedSheepGeometry(-0.18, -0.14, 319));
+  const sheepGeoA = track(buildSculptedSheepGeometry(0.28, 0.10, 212));
+  const sheepGeoB = track(buildSculptedSheepGeometry(0.14, -0.14, 319));
 
-  // 12 grazing & wandering sheep & lambs across upper mill meadow, castle hill & southeast sunlit pasture!
+  // 5 grazing & wandering sheep across upper meadow & sunlit castle pasture (natural, uncrowded!)
   // [homeX, homeZ, initYaw, scale, roamRadius]
   const sheepSpecs: Array<[number, number, number, number, number]> = [
-    // Mill & upper meadow flock
-    [0.95, -6.9, 0.8, 1.0, 0.3],
-    [0.55, -5.6, -0.5, 0.96, 0.3],
-    [0.75, -4.3, 1.3, 0.9, 0.3],
-    [0.35, -2.9, 2.1, 0.98, 0.3],
-    // Right meadow flock below the castle crag
-    [5.7, 2.6, 2.4, 1.05, 0.4],
-    [6.3, 2.35, -1.2, 1.06, 0.4],
-    [6.9, 2.2, 0.5, 1.0, 0.35],
-    [7.3, 2.5, -2.2, 0.8, 0.3],
-    // Front meadow and left bank
-    [3.6, 5.0, 0.4, 1.0, 0.4],
-    [4.0, 6.3, -0.8, 1.05, 0.4],
-    [2.2, 5.4, 1.9, 0.85, 0.3],
-    [-4.3, 5.2, -1.7, 0.95, 0.3],
+    // Upper mill meadow pair (grazing peacefully beside the upper headrace leat!)
+    [0.65, -5.6, -0.5, 0.98, 0.28],
+    [-0.45, -3.5, 1.6, 0.94, 0.28],
+    // Right sunlit pasture below the castle crag
+    [5.85,  2.55,  2.3, 1.08, 0.35],
+    [6.60,  2.25, -1.1, 0.96, 0.32],
+    // Front-right meadow
+    [3.70,  5.30,  0.4, 1.04, 0.32],
   ];
 
   interface SheepAgent {
     mesh: THREE.Mesh;
+    bellPivot: THREE.Group | null;
     uAnim: THREE.Vector4;
     homeX: number;
     homeZ: number;
@@ -430,17 +1049,28 @@ export function buildLifeAndAtmosphere(
     mesh.name = `sculptedSheep_${i}`;
     mesh.castShadow = true;
     mesh.receiveShadow = true;
-    const sy = getTerrainHeight(sx, sz) + 0.005;
+    const sy = getTerrainHeight(sx, sz) + 0.004;
     mesh.position.set(sx, sy, sz);
     mesh.rotation.y = rotY;
     mesh.scale.setScalar(sc);
     mesh.onBeforeRender = () => {
       sharedSheepAnim.value.copy(uAnim);
     };
+
+    // Lead sheep in each pasture (#0 upper mill meadow, #2 castle pasture, #4 front-right meadow)
+    // wears a handcrafted crimson-leather collar & swinging cast-bronze alpine bell!
+    let bellPivot: THREE.Group | null = null;
+    if (i === 0 || i === 2 || i === 4) {
+      const cb = buildSheepCollarAndBell(track);
+      mesh.add(cb.collarGroup);
+      bellPivot = cb.bellPivot;
+    }
+
     sheepGroup.add(mesh);
 
     sheepAgents.push({
       mesh,
+      bellPivot,
       uAnim,
       homeX: sx,
       homeZ: sz,
@@ -509,27 +1139,30 @@ export function buildLifeAndAtmosphere(
           a.z += (dz / dist) * step;
           a.phase += dt * 7.2;
         }
-        const y = getTerrainHeight(a.x, a.z) + 0.005 + Math.abs(Math.sin(a.phase)) * 0.014;
+        const y = getTerrainHeight(a.x, a.z) + 0.004 + Math.abs(Math.sin(a.phase)) * 0.014;
         a.mesh.position.set(a.x, y, a.z);
         a.mesh.rotation.set(Math.sin(a.phase) * 0.04, a.yaw, 0);
         a.uAnim.set(-0.08, Math.sin(a.phase * 0.5) * 0.06, a.phase, 1.0);
+        if (a.bellPivot) a.bellPivot.rotation.z = Math.sin(a.phase * 1.15) * 0.34;
       } else if (a.state === 0) {
         const chew = Math.sin(time * 4.2 + a.phase) * 0.07 + Math.sin(time * 1.1 + a.phase) * 0.10;
-        const y = getTerrainHeight(a.x, a.z) + 0.005;
+        const y = getTerrainHeight(a.x, a.z) + 0.004;
         a.mesh.position.set(a.x, y, a.z);
         a.mesh.rotation.set(0, a.yaw, -0.04 + Math.sin(time * 1.4 + a.phase) * 0.02);
         a.uAnim.set(0.32 + chew, Math.sin(time * 1.6 + a.phase) * 0.08, 0, 0.0);
+        if (a.bellPivot) a.bellPivot.rotation.z = 0.25 + Math.sin(time * 3.6 + a.phase) * 0.14;
       } else {
-        const y = getTerrainHeight(a.x, a.z) + 0.005;
+        const y = getTerrainHeight(a.x, a.z) + 0.004;
         a.mesh.position.set(a.x, y, a.z);
         a.mesh.rotation.set(0, a.yaw, 0.03);
         a.uAnim.set(-0.22, Math.sin(time * 1.2 + a.phase) * 0.34, 0, 0.0);
+        if (a.bellPivot) a.bellPivot.rotation.z = Math.sin(time * 2.1 + a.phase) * 0.12;
       }
     }
   }
 
   // =========================================================================
-  // 2. SINGLE PEACEFUL SDF-SCULPTED VILLAGER IN HANDCRAFTED ANIMATED ROCKING CHAIR!
+  // 2. HANDCRAFTED STORYBOOK GRANDFATHER IN WINDSOR ROCKING CHAIR!
   // =========================================================================
   const rockerRoot = new THREE.Group();
   rockerRoot.name = 'villagerRockingChair';
@@ -542,26 +1175,26 @@ export function buildLifeAndAtmosphere(
   const chair = buildRockingChair(textures, track);
   rockerPivot.add(chair);
 
-  const villagerMat = track(new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    roughness: 0.84,
-    metalness: 0.02,
-  }));
-  const villagerGeo = track(buildSeatedVillagerGeometry());
-  const villagerMesh = new THREE.Mesh(villagerGeo, villagerMat);
-  villagerMesh.name = 'seatedVillager';
-  villagerMesh.castShadow = true;
-  villagerMesh.receiveShadow = true;
-  rockerPivot.add(villagerMesh);
+  const villagerRig = buildSeatedGrandfather(textures, track);
+  rockerPivot.add(villagerRig.group);
 
   rockerRoot.add(rockerPivot);
   scene.add(rockerRoot);
 
+  let lifeNightAmt = 0;
+
   function updateRockingChair(time: number) {
     // Natural soothing rocking motion with subtle roll-forward shift along the curved rockers!
-    const rock = Math.sin(time * 1.55) * 0.105 + Math.sin(time * 0.52) * 0.022;
+    const rock = Math.sin(time * 1.48) * 0.095 + Math.sin(time * 0.50) * 0.020;
     rockerPivot.rotation.x = rock;
-    rockerPivot.position.z = rock * 0.065;
+    rockerPivot.position.z = rock * 0.062;
+
+    // Gentle living grandfather gaze (glancing slowly between the stone bridge and the watermill!) + subtle nod
+    villagerRig.headGroup.rotation.y = Math.sin(time * 0.42) * 0.22 + Math.sin(time * 0.19 + 1.1) * 0.08;
+    villagerRig.headGroup.rotation.x = 0.04 + Math.sin(time * 1.48 - 0.55) * 0.035;
+
+    // Cozy warm pipe ember glow (subtle in day, extra warm at dusk & night!)
+    villagerRig.pipeEmberMat.emissiveIntensity = (0.95 + lifeNightAmt * 2.4) + Math.sin(time * 3.8) * 0.40;
   }
 
   // =========================================================================
@@ -915,6 +1548,7 @@ export function buildLifeAndAtmosphere(
   const beamUniforms = {
     uTime: { value: 0 },
     uSunDir: { value: beamDir },
+    uNight: { value: 0 },
   };
 
   const beamMat = track(new THREE.ShaderMaterial({
@@ -968,6 +1602,7 @@ export function buildLifeAndAtmosphere(
     `,
     fragmentShader: /* glsl */ `
       uniform float uTime;
+      uniform float uNight;
 
       varying vec2 vUv;
       varying float vIntensity;
@@ -1012,11 +1647,14 @@ export function buildLifeAndAtmosphere(
         float moteGrid = bNoise(vec2(vUv.x * 18.0 + sin(uTime * 0.3 + vSeed), vUv.y * 22.0 - uTime * 0.18));
         float motes = smoothstep(0.86, 0.96, moteGrid) * 0.45 * radial;
 
-        float alpha = (radial * topFade * botFade * dapple * breathe + motes * topFade * botFade) * vIntensity * vViewFade;
+        float alpha = (radial * topFade * botFade * dapple * breathe + motes * topFade * botFade)
+                    * vIntensity * vViewFade * mix(1.0, 0.16, uNight);
         if (alpha < 0.002) discard;
 
-        // Warm golden-hour sunlit mist tint (AdditiveBlending multiplies rgb by alpha once!)
-        vec3 col = mix(vec3(1.0, 0.80, 0.46), vec3(1.12, 0.96, 0.72), vUv.y * 0.65 + 0.25);
+        // Day: warm golden-hour sunlit mist; Night: ultra-subtle silvery-blue moonbeam mist
+        vec3 sunCol = mix(vec3(1.0, 0.80, 0.46), vec3(1.12, 0.96, 0.72), vUv.y * 0.65 + 0.25);
+        vec3 moonCol = vec3(0.46, 0.66, 0.98);
+        vec3 col = mix(sunCol, moonCol, uNight);
         gl_FragColor = vec4(col, alpha);
       }
     `,
@@ -1133,12 +1771,12 @@ export function buildLifeAndAtmosphere(
     return geo;
   }
 
-  const BIRD_COUNT = 18; // Flock A: 11 high soaring swallows, Flock B: 7 nimble castle/valley martins
+  const BIRD_COUNT = 8; // Flock A: 5 high soaring swallows, Flock B: 3 nimble castle/valley martins
   const birdGeo = track(createBirdGeo());
   const birdPhases = new Float32Array(BIRD_COUNT * 3); // [phase, flapFreq, glideBias]
   for (let i = 0; i < BIRD_COUNT; i++) {
     birdPhases[i * 3] = i * 1.37 + detRand(i * 19.3) * 3.1;
-    birdPhases[i * 3 + 1] = (i < 11 ? 7.8 : 9.4) + detRand(i * 7.7) * 2.2;
+    birdPhases[i * 3 + 1] = (i < 5 ? 7.8 : 9.4) + detRand(i * 7.7) * 2.2;
     birdPhases[i * 3 + 2] = detRand(i * 31.1);
   }
   birdGeo.setAttribute('aBirdAnim', new THREE.InstancedBufferAttribute(birdPhases, 3));
@@ -1197,8 +1835,8 @@ export function buildLifeAndAtmosphere(
   }
   const birdSpecs: BirdSpec[] = [];
   for (let i = 0; i < BIRD_COUNT; i++) {
-    const isFlockA = i < 11;
-    const rank = isFlockA ? i : (i - 11);
+    const isFlockA = i < 5;
+    const rank = isFlockA ? i : (i - 5);
     const sideSign = (rank % 2 === 0 ? 1 : -1) * (rank === 0 ? 0 : 1);
     const vSpread = Math.ceil(rank * 0.5);
     birdSpecs.push({
@@ -1342,7 +1980,7 @@ export function buildLifeAndAtmosphere(
     return geo;
   }
 
-  const BUTTERFLY_COUNT = 16;
+  const BUTTERFLY_COUNT = 5;
   const bflyGeo = track(createButterflyGeo());
   const bflyPhases = new Float32Array(BUTTERFLY_COUNT * 2);
   for (let i = 0; i < BUTTERFLY_COUNT; i++) {
@@ -1394,21 +2032,10 @@ export function buildLifeAndAtmosphere(
   // [homeX, homeZ, radius, altBase, speed, paletteHex]
   const bflyHomes: Array<[number, number, number, number, number, number]> = [
     [ 3.4,  5.5, 1.15, 0.42, 0.72, 0xffa61c], // Monarch amber over front-right wildflowers
-    [ 2.6,  5.9, 0.95, 0.36, 0.85, 0x38b6ff], // Blue Morpho near meadow bank
-    [ 4.4,  4.8, 1.10, 0.48, 0.68, 0xffe436], // Brimstone yellow
-    [ 3.8,  3.8, 1.05, 0.44, 0.78, 0xfff4d6], // Cream-white
-    [ 5.1,  3.4, 0.90, 0.40, 0.82, 0xff9224], // Monarch
-    [-2.5,  2.7, 1.05, 0.42, 0.76, 0x45c2ff], // Blue Morpho over cottage garden
-    [-3.4,  3.8, 1.15, 0.45, 0.70, 0xffe032], // Yellow over cove wildflowers
-    [-2.1,  1.6, 0.90, 0.38, 0.84, 0xff9f1e], // Monarch near village path
-    [-3.8,  4.8, 1.00, 0.40, 0.74, 0xfff2d2], // Cream
-    [-1.4,  1.1, 0.85, 0.36, 0.88, 0x50c8ff], // Blue Morpho near mill yard
-    [ 2.1,  4.7, 0.85, 0.38, 0.80, 0xffb028], // Monarch near bridge bank
-    [ 4.6,  1.6, 1.00, 0.46, 0.72, 0xffe63c], // Yellow below castle path
-    [ 5.6,  0.4, 0.88, 0.48, 0.78, 0x42bcff], // Blue Morpho on castle crag
-    [-4.8,  3.6, 0.95, 0.40, 0.68, 0xff9620], // Monarch left meadow
-    [ 1.6,  6.5, 0.80, 0.34, 0.84, 0xfff4dc], // Cream front meadow
-    [ 4.5, -2.0, 0.95, 0.44, 0.74, 0xffe238], // Yellow upper right meadow
+    [ 4.4,  4.2, 1.05, 0.46, 0.68, 0xffe436], // Brimstone yellow
+    [-2.6,  2.8, 1.05, 0.42, 0.76, 0x45c2ff], // Blue Morpho over cottage garden
+    [-3.6,  4.3, 1.00, 0.42, 0.72, 0xfff2d2], // Cream-white over cove wildflowers
+    [ 4.9,  1.4, 0.95, 0.46, 0.74, 0xff9620], // Monarch below castle path
   ];
   for (let i = 0; i < BUTTERFLY_COUNT; i++) {
     bflyInst.setColorAt(i, new THREE.Color(bflyHomes[i][5]));
@@ -1508,7 +2135,7 @@ export function buildLifeAndAtmosphere(
     return geo;
   }
 
-  const DRAGONFLY_COUNT = 9;
+  const DRAGONFLY_COUNT = 3;
   const dflyGeo = track(createDragonflyGeo());
   const dflyPhases = new Float32Array(DRAGONFLY_COUNT);
   for (let i = 0; i < DRAGONFLY_COUNT; i++) dflyPhases[i] = i * 1.73;
@@ -1552,14 +2179,8 @@ export function buildLifeAndAtmosphere(
   // [cx, cz, rx, rz, waterY, speed] hovering & zipping along the river & still rock pool!
   const dflyZones: Array<[number, number, number, number, number, number]> = [
     [-1.65,  5.45, 0.55, 0.45, 0.78, 0.85], // Still rock cove pool
-    [-0.55,  6.75, 0.75, 0.55, 0.68, 0.92], // Front turquoise river pool
-    [ 0.15,  5.60, 0.70, 0.50, 0.74, 0.88], // Lower waterfall plunge rim
-    [ 1.35,  3.15, 0.65, 0.48, 1.05, 0.82], // Just south of bridge arch
-    [ 2.15,  0.40, 0.68, 0.52, 1.12, 0.90], // North of stone bridge
-    [ 2.55, -1.95, 0.72, 0.55, 1.18, 0.86], // Mid upper river
-    [ 3.15, -4.10, 0.65, 0.48, 1.48, 0.80], // Upper waterfall pool
-    [ 0.55, -0.15, 0.48, 0.35, 1.12, 0.94], // Mill tailrace bank
-    [-0.95,  7.45, 0.65, 0.42, 0.62, 0.84], // Front river outlet reeds
+    [ 1.35,  3.15, 0.65, 0.48, 1.05, 0.82], // Near stone bridge arch
+    [ 2.55, -1.95, 0.72, 0.55, 1.18, 0.86], // Upper river pool
   ];
   const dflyEuler = new THREE.Euler();
   function updateDragonflies(time: number) {
@@ -1585,6 +2206,10 @@ export function buildLifeAndAtmosphere(
   updateDragonflies(0);
 
   return {
+    setNight: (nightE: number) => {
+      lifeNightAmt = nightE;
+      beamUniforms.uNight.value = nightE;
+    },
     update: (time: number, dt: number) => {
       updateSheep(time, dt);
       updateRockingChair(time);
