@@ -62,14 +62,14 @@ export function createParticleField(): ParticleField {
   return {
     addSplash: (x, y, z, spread, count, strength, dirX, dirZ) => {
       for (let i = 0; i < count; i++) {
-        const vy = strength * (0.45 + 0.55 * rng());
-        const lean = 0.3 * strength * rng();
+        const vy = strength * (0.42 + 0.62 * rng());
+        const lean = (0.28 + 0.35 * rng()) * strength;
         push(
-          x + (rng() - 0.5) * spread, y, z + (rng() - 0.5) * spread,
-          dirX * lean + (rng() - 0.5) * 0.3 * strength, vy, dirZ * lean + (rng() - 0.5) * 0.3 * strength,
-          (2 * vy) / GRAVITY, // back at the water level at the end of the loop
-          0.014 + 0.034 * Math.pow(rng(), 2), DROPLET, // mostly fine spray, a few larger drops
-          0.9, 0.95, 0.96, 0.7 + rng() * 0.25
+          x + (rng() - 0.5) * spread, y + (rng() - 0.5) * 0.03, z + (rng() - 0.5) * spread,
+          dirX * lean + (rng() - 0.5) * 0.34 * strength, vy, dirZ * lean + (rng() - 0.5) * 0.34 * strength,
+          Math.max(0.28, (2 * vy) / GRAVITY), // arcs cleanly back to water level
+          0.0048 + 0.0115 * Math.pow(rng(), 2.2), DROPLET, // fine sparkling water spray + tiny crystal beads
+          0.92, 0.97, 0.99, 0.52 + rng() * 0.34
         );
       }
     },
@@ -223,19 +223,20 @@ export function createParticleField(): ParticleField {
               vSeed = vec2(ph, age);
               return;
             }
-            // A point under 2 px flickers as it moves: hold 2 px and fade it instead.
-            float held = kind > 3.5 ? clamp(px, 2.5, 16.0) : max(px, 2.0);
-            float alpha = kind > 3.5 ? (aTint.a * fade) : (aTint.a * fade * px / held);
+            // Hold a 2 px minimum so tiny spray never strobes, and cap droplet sprite size at macro zoom
+            // so close-up water spray stays crisp glistening beads/streaks (NEVER chunky 50 px blobs!).
+            float held = kind > 3.5 ? clamp(px, 2.5, 16.0) : (kind < 0.5 ? clamp(px, 1.8, 9.0) : max(px, 2.0));
+            float alpha = kind > 3.5 ? (aTint.a * fade) : (aTint.a * fade * min(1.0, px / held));
             vec2 dir = vec2(0.0, 1.0);
             float streak = 0.0;
             if (kind < 0.5) {
-              // Motion blur: the droplet covers the path it travels while the shutter is open.
+              // Motion blur: the droplet stretches smoothly along its velocity vector over the shutter interval.
               vec4 ahead = projectionMatrix * modelViewMatrix * vec4(p + v * ${SHUTTER.toFixed(5)}, 1.0);
               vec2 d = (ahead.xy / ahead.w - gl_Position.xy / gl_Position.w) * uView * 0.5;
-              streak = length(d);
-              if (streak > 1e-3) dir = d / streak;
-              alpha *= held / (held + streak); // the same water over a longer mark
-              streak = max(streak, held * 0.9); // a flying drop is a ligament, never a ball
+              streak = min(length(d), 16.0);
+              if (streak > 1e-3) dir = d / length(d);
+              alpha *= held / (held + streak * 0.65);
+              streak = max(streak, held * 0.45);
             }
             gl_PointSize = held + streak;
             vTint = vec4(aTint.rgb, alpha);
@@ -274,20 +275,21 @@ export function createParticleField(): ParticleField {
             float a;
             vec2 seed = vec2(vSeed.x, vSeed.x * 1.7);
             if (vKind < 0.5) {
-              // Droplet: a ligament along the direction of travel, thick at the head and thin at the tail,
-              // with a torn outline and uneven thickness.
+              // Crisp translucent teardrop / motion-streaked water droplet with refractive specular glint!
               vec2 q = c * vShape.x;
               float along = dot(q, vDir);
               float across = dot(q, vec2(-vDir.y, vDir.x));
-              float taper = mix(0.45, 1.0, smoothstep(-vShape.z, vShape.z, along));
-              float d = length(vec2(max(abs(along) - vShape.z, 0.0), across / taper));
-              vec2 nq = q / vShape.y;
-              d += (pNoise(nq * 1.4 + seed) - 0.5) * vShape.y * 1.2;
-              a = 1.0 - smoothstep(vShape.y * 0.25, vShape.y * 0.8, d);
-              // Water, not paper: the body is clear and takes the water's tone; only the glints are white.
-              float glint = smoothstep(0.5, 0.75, pNoise(nq * 1.9 + seed * 3.1));
-              col = mix(vec3(0.62, 0.8, 0.82), col, glint);
-              a *= mix(0.4, 1.0, glint);
+              float halfLen = max(vShape.z, 0.5);
+              float halfW = max(vShape.y * 0.52, 0.65);
+              // Aerodynamic teardrop taper: fuller rounded head, slender tapering tail
+              float tHead = smoothstep(-halfLen, halfLen, along);
+              float taper = mix(0.32, 1.0, tHead);
+              float d = length(vec2(max(abs(along) - halfLen * 0.55, 0.0), across / taper));
+              float body = 1.0 - smoothstep(halfW * 0.35, halfW * 1.15, d);
+              // Glistening sunlit specular highlight concentrated near the leading teardrop crown
+              float spec = exp(-((along - halfLen * 0.22) * (along - halfLen * 0.22) + across * across) / max(halfW * halfW * 0.65, 0.5));
+              col = mix(vec3(0.46, 0.76, 0.82), vec3(1.0, 1.0, 1.0), clamp(spec * 0.92 + 0.18, 0.0, 1.0));
+              a = body * mix(0.48, 0.98, clamp(spec, 0.0, 1.0));
             } else if (vKind < 1.5) {
               // Mist: a warped body (no round outline) eaten into wisps by noise that drifts through it.
               vec2 w = c + (vec2(pNoise(c * 2.3 + seed), pNoise(c * 2.3 + seed + 7.3)) - 0.5) * 0.5;
@@ -323,9 +325,9 @@ export function createParticleField(): ParticleField {
               a = clamp(core + halo, 0.0, 1.0);
               col = mix(col * 0.75, vec3(2.25, 2.05, 0.92), smoothstep(0.22, 0.85, core));
             }
-            // Gently dim daytime water mist/droplets/leaves into moonlit cool tone at night (fireflies stay bright!)
+            // Dim daytime water spray/mist/leaves naturally into cool moonlit tones at night (never chalk-white in the dark!)
             if (vKind < 1.5 || (vKind > 2.5 && vKind < 3.5)) {
-              col *= mix(vec3(1.0), vec3(0.42, 0.54, 0.76), uNight * 0.75);
+              col *= mix(vec3(1.0), vec3(0.24, 0.36, 0.54), uNight * 0.92);
             }
             gl_FragColor = vec4(col, vTint.a * a);
           }

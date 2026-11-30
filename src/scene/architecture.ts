@@ -1402,8 +1402,8 @@ export function buildArchitecture(
   for (let i = 0; i < pp.count; i++) {
     const py = pp.getY(i); // +0.19 top -> -0.19 bottom
     const t = (0.19 - py) / 0.38; // 0 at chute lip -> 1 at millpond surface
-    const arcZ = (chuteZFront + 0.01) + t * 0.32;
-    const arcY = (chuteEndY + 0.026) - t * t * Math.max(0.16, (chuteEndY + 0.028) - pondLocalY + 0.02);
+    const arcZ = (chuteZFront + 0.01) + t * 0.24;
+    const arcY = (chuteEndY + 0.026) - t * t * Math.max(0.16, (chuteEndY + 0.028) - pondLocalY + 0.01);
     pp.setXYZ(i, pp.getX(i), arcY, arcZ);
   }
   pourGeo.computeVertexNormals();
@@ -1440,11 +1440,17 @@ export function buildArchitecture(
   scene.add(mill);
   mill.updateMatrixWorld(true);
 
-  // Droplets where the breastshot pour hits the spinning paddles & millpond, thrown forward toward the tailrace.
+  // Fine physical water spray across 3 natural wheel zones (0 extra draw calls via shared GPU ParticleField!):
+  // 1) Breastshot chute impact on lower-rear paddles, 2) Millpond churn under dipping paddles, 3) Front rising-paddle drips!
   {
-    const pit = mill.localToWorld(new THREE.Vector3(flumeX, pondLocalY + 0.05, -0.05));
     const out = new THREE.Vector3(TAILRACE[1][0] - TAILRACE[0][0], 0, TAILRACE[1][1] - TAILRACE[0][1]).normalize();
-    particles.addSplash(pit.x, pit.y, pit.z, 0.18, 95, 0.68, out.x, out.z);
+    const hitRear = mill.localToWorld(new THREE.Vector3(flumeX, pondLocalY + 0.14, -0.22));
+    const pitMid  = mill.localToWorld(new THREE.Vector3(flumeX, pondLocalY + 0.04,  0.12));
+    const riseFrt = mill.localToWorld(new THREE.Vector3(flumeX, pondLocalY + 0.18,  0.40));
+    particles.addSplash(hitRear.x, hitRear.y, hitRear.z, 0.16, 48, 0.58, out.x, out.z);
+    particles.addSplash(pitMid.x,  pitMid.y,  pitMid.z,  0.28, 56, 0.64, out.x, out.z);
+    particles.addSplash(riseFrt.x, riseFrt.y, riseFrt.z, 0.18, 28, 0.36, out.x * 0.5, out.z * 0.5);
+    particles.addMist(pitMid.x + out.x * 0.15, pitMid.y + 0.02, pitMid.z + out.z * 0.15, 0.24, 5, out.x, out.z);
   }
 
   // Unified seamless MILLPOND BASIN (under the spinning waterwheel) -> TAILRACE STREAM -> RIVER!
@@ -1708,66 +1714,6 @@ export function buildArchitecture(
   tailStoneMats.forEach((m, idx) => tailStonesInst.setMatrixAt(idx, m));
   tailStonesInst.instanceMatrix.needsUpdate = true;
   scene.add(tailStonesInst);
-
-  // Animated waterwheel splash mist & droplets bursting off the spinning paddles!
-  const wheelWorldPos = new THREE.Vector3(flumeX, 0.22, 0.28).applyMatrix4(mill.matrixWorld);
-  const splashCount = 18;
-  const splashPos = new Float32Array(splashCount * 3);
-  const splashSize = new Float32Array(splashCount);
-  const splashAlpha = new Float32Array(splashCount);
-  const splashGeo = track(new THREE.BufferGeometry());
-  const splashPosAttr = new THREE.BufferAttribute(splashPos, 3);
-  const splashSizeAttr = new THREE.BufferAttribute(splashSize, 1);
-  const splashAlphaAttr = new THREE.BufferAttribute(splashAlpha, 1);
-  splashGeo.setAttribute('position', splashPosAttr);
-  splashGeo.setAttribute('aSize', splashSizeAttr);
-  splashGeo.setAttribute('aAlpha', splashAlphaAttr);
-  const splashMat = track(new THREE.ShaderMaterial({
-    uniforms: { uMap: { value: textures.smokeSprite } },
-    transparent: true,
-    depthWrite: false,
-    vertexShader: /* glsl */ `
-      attribute float aSize;
-      attribute float aAlpha;
-      varying float vAlpha;
-      void main() {
-        vAlpha = aAlpha;
-        vec4 mv = modelViewMatrix * vec4(position, 1.0);
-        gl_PointSize = aSize * (920.0 / max(1.0, -mv.z));
-        gl_Position = projectionMatrix * mv;
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      uniform sampler2D uMap;
-      varying float vAlpha;
-      void main() {
-        vec4 t = texture2D(uMap, gl_PointCoord);
-        float a = t.a * vAlpha;
-        if (a < 0.02) discard;
-        gl_FragColor = vec4(mix(vec3(0.84, 0.94, 0.96), vec3(1.0), t.a), a);
-      }
-    `,
-  }));
-  const splashPoints = new THREE.Points(splashGeo, splashMat);
-  splashPoints.name = 'millwheelSplash';
-  splashPoints.renderOrder = 5;
-  scene.add(splashPoints);
-
-  function updateMillSplash(time: number) {
-    for (let i = 0; i < splashCount; i++) {
-      const ph = (time * 1.15 + i / splashCount) % 1.0;
-      const spread = ((i * 7) % 11) / 11 - 0.5;
-      splashPos[i * 3] = wheelWorldPos.x + spread * 0.20 + ph * 0.24;
-      splashPos[i * 3 + 1] = wheelWorldPos.y + 0.11 * Math.sin(ph * Math.PI) - ph * 0.09;
-      splashPos[i * 3 + 2] = wheelWorldPos.z + ph * 0.28 + spread * 0.14;
-      splashSize[i] = 0.09 + ph * 0.13;
-      splashAlpha[i] = Math.sin(ph * Math.PI) * 0.42;
-    }
-    splashPosAttr.needsUpdate = true;
-    splashSizeAttr.needsUpdate = true;
-    splashAlphaAttr.needsUpdate = true;
-  }
-  updateMillSplash(0);
 
   // True bulged coopered wooden barrels (LatheGeometry curved stave belly + recessed top lid + 3 forged iron hoops!)
   const barrelProfile = [
@@ -2895,7 +2841,6 @@ export function buildArchitecture(
       const baseGlow = 0.04 + nightAmt * 2.35;
       villageGlow.intensity = baseGlow + Math.sin(time * 4.8) * (0.01 + nightAmt * 0.10) + Math.cos(time * 7.3) * (0.01 + nightAmt * 0.06);
       villageGlow.distance = 3.2 + nightAmt * 2.4;
-      updateMillSplash(time);
     },
   };
 }
