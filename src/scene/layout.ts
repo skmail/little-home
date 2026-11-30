@@ -13,18 +13,33 @@ export const LAYOUT = {
   yard: { x: -1.7, z: 0.6 },
 } as const;
 
-// Mill tailrace: wheel pit -> river. The last point is inside the river water, past the left bank,
-// so the channel cuts through the bank and the stream ends under the river surface.
+// Mill headrace leat: branches directly off the upper river above the upper waterfall (waterY ~1.15m)
+// and flows downhill across the meadow straight into the mill's wooden breastshot sluice chute!
+export const HEADRACE: ReadonlyArray<[number, number]> = [
+  [2.55, -5.25],
+  [1.75, -4.65],
+  [0.95, -3.75],
+  [0.25, -2.65],
+  [-0.14, -1.80],
+  [-0.39, -1.13],
+];
+export const HEADRACE_HALF_WIDTH = 0.34;
+
+// Millpond basin directly under the waterwheel, draining seamlessly into the tailrace -> river.
+export const MILL_POND = { x: -0.70, z: -0.20, r: 0.82 } as const;
+
+// Mill tailrace: starts inside the stone wheel pit under the waterwheel -> flows cleanly into the river.
 export const TAILRACE: ReadonlyArray<[number, number]> = [
-  [-0.84, -0.26],
-  [-0.3, -0.05],
-  [0.3, 0.0],
-  [0.9, -0.12],
-  [1.5, -0.3],
-  [1.84, -0.4],
+  [-0.96, -0.34],
+  [-0.62, -0.18],
+  [-0.24, -0.04],
+  [0.32, 0.0],
+  [0.92, -0.12],
+  [1.50, -0.30],
+  [1.84, -0.40],
 ];
 // Half-width of the tailrace water ribbon. The carved channel is narrower, so the ground closes over its edges.
-export const TAILRACE_HALF_WIDTH = 0.3;
+export const TAILRACE_HALF_WIDTH = 0.30;
 
 /** Signed-box test in a landmark's local frame (same convention as Object3D.rotation.y). */
 export function insideFootprint(

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { getRiverSample, getTerrainHeight, RIVER_CENTERLINE, RIVER_FALLS } from './terrain';
+import { getIslandRadiusAtAngle, getRiverSample, getTerrainHeight, RIVER_CENTERLINE, RIVER_FALLS } from './terrain';
 import { plateTopHeightAt } from './plateAndTable';
 import { clamp, fbm2D, mulberry32, ridged2D, smoothstep } from './noise';
 import { applyTriplanarPBR, createFracturedRockGeo } from './triplanarPBR';
@@ -132,7 +132,10 @@ export function buildRiver(
     side.set(-tan.z, 0, tan.x);
 
     const sample = getRiverSample(p.x, p.z);
-    const hw = sample.halfWidth * 1.18;
+    // Extend water ribbon solidly past the carved bank slopes (especially at rear inlet) so water always tucks
+    // cleanly into the grass/soil with ZERO empty air gap (aDepth <= 0 feathers edges smoothly inside banks!)
+    const rearWiden = 1.0 - smoothstep(0.0, 0.28, t);
+    const hw = sample.halfWidth * (1.28 + rearWiden * 0.34);
     if (i > 0) arc += Math.hypot(p.x - prevX, p.z - prevZ);
     rowArc[i] = arc;
     prevX = p.x;
@@ -153,7 +156,7 @@ export function buildRiver(
       const centerMask = 1.0 - Math.min(1, Math.abs(across) * 0.85);
 
       const radW = Math.hypot(wx, wz);
-      const rimDamp = 1.0 - smoothstep(7.9, 8.56, radW);
+      const rimDamp = 1.0 - smoothstep(7.65, 8.35, radW);
       const waves = (waveBroad + waveRidge * (0.45 + surf.slope * 1.4)) * calmBridge * (1 - 0.85 * surf.face) * rimDamp;
       let wy = surf.y + 0.035 + waves + boil * centerMask * rimDamp;
       // Gently taper front river outlet down to kiss the ceramic plate rim seamlessly (eliminates boxy dam wall!)
@@ -252,48 +255,167 @@ export function buildRiver(
   riverMesh.renderOrder = 1;
   scene.add(riverMesh);
 
-  // Cut face of the water at the island rim: natural top-to-bottom optical depth gradient (clear aqua top -> deep wet bed bottom, zero flat grey bar!).
-  const capMat = track(new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    vertexColors: true,
-    roughness: 0.12,
-    metalness: 0.0,
-    envMapIntensity: 1.15,
+  // Museum-grade poured crystal-resin cutaway cross-section at the back river inlet:
+  // True Beer-Lambert optical clarity (submerged riverbed & wet pebbles visible right through the glass!),
+  // sparkling top meniscus bead, dancing underwater caustic light shafts, suspended micro-bubbles,
+  // and physical Schlick Fresnel glass reflections!
+  const capUniforms = {
+    uTime: { value: 0 },
+    uSunDir: { value: new THREE.Vector3(-5.5, 10.5, 5.5).normalize() },
+  };
+  const capMat = track(new THREE.ShaderMaterial({
+    uniforms: capUniforms,
     transparent: true,
-    opacity: 0.62,
     depthWrite: false,
+    side: THREE.FrontSide,
+    vertexShader: /* glsl */ `
+      attribute float aColH;
+      varying vec2 vUv;
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+      varying float vColH;
+      void main() {
+        vUv = uv;
+        vColH = aColH;
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        vWorldNormal = normalize(mat3(modelMatrix) * normal);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform vec3 uSunDir;
+      varying vec2 vUv;
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+      varying float vColH;
+
+      float cHash(vec2 p) {
+        p = fract(p * vec2(127.1, 311.7));
+        p += dot(p, p + 34.53);
+        return fract(p.x * p.y);
+      }
+      float cNoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(cHash(i), cHash(i + vec2(1.0, 0.0)), f.x),
+          mix(cHash(i + vec2(0.0, 1.0)), cHash(i + vec2(1.0, 1.0)), f.x),
+          f.y
+        );
+      }
+
+      void main() {
+        // Feather smoothly at the very tips of the U-notch where water depth meets the soil bank
+        float bankFeather = smoothstep(0.008, 0.065, vColH);
+        if (bankFeather < 0.004) discard;
+
+        // vUv.y = 0 at wet riverbed bottom, 1 at top water surface meniscus
+        float depthFromTop = (1.0 - vUv.y) * vColH;
+
+        vec3 N = normalize(vWorldNormal);
+        // Subtle vertical glass-ripple normal undulation near the top meniscus
+        float topWave = sin(vUv.x * 26.0 + uTime * 1.8) * 0.045 + cos(vUv.x * 43.0 - uTime * 1.3) * 0.025;
+        N = normalize(N + vec3(0.0, topWave * smoothstep(0.55, 1.0, vUv.y), 0.0));
+
+        vec3 V = normalize(cameraPosition - vWorldPos);
+        float ndv = max(dot(N, V), 0.0);
+
+        // True Beer-Lambert optical jewel-teal absorption (crystal clear near top -> deep emerald-indigo near bed)
+        vec3 shallowGlass = vec3(0.14, 0.42, 0.44);
+        vec3 deepGlass    = vec3(0.028, 0.125, 0.155);
+        float depthFactor = clamp(1.0 - exp(-depthFromTop * 2.8), 0.0, 1.0);
+        vec3 waterCol = mix(shallowGlass, deepGlass, depthFactor);
+
+        // Dancing sunlit underwater caustic rays streaming down from the top surface ripples
+        float caust1 = cNoise(vec2(vUv.x * 16.0 + uTime * 0.35, vUv.y * 4.5 - uTime * 0.18));
+        float caust2 = cNoise(vec2(vUv.x * 27.0 - uTime * 0.48, vUv.y * 7.0 + uTime * 0.22));
+        float caustic = pow(clamp(1.0 - abs(caust1 - caust2) * 2.6, 0.0, 1.0), 3.0);
+        float rayFade = smoothstep(0.05, 0.85, vUv.y);
+        waterCol += vec3(0.28, 0.56, 0.54) * caustic * rayFade * 0.42;
+
+        // Subtle delicate suspended micro-bubbles inside the crystal water volume
+        vec2 bubCell = vec2(vUv.x * 48.0, vUv.y * 16.0 - uTime * 0.12);
+        vec2 bId = floor(bubCell);
+        vec2 bF = fract(bubCell) - 0.5;
+        float bRnd = cHash(bId);
+        float bDist = length(bF - vec2((bRnd - 0.5) * 0.45, (fract(bRnd * 7.3) - 0.5) * 0.45));
+        float bubble = smoothstep(0.11, 0.03, bDist) * step(0.84, bRnd) * smoothstep(0.15, 0.85, vUv.y);
+        waterCol += vec3(0.65, 0.86, 0.88) * bubble * 0.32;
+
+        // Crisp glossy sunlit surface meniscus bead right at the top water-air edge (vUv.y ~ 0.94..1.0)
+        float meniscus = smoothstep(0.90, 0.992, vUv.y);
+        float meniscusSpec = smoothstep(0.955, 0.998, vUv.y);
+        waterCol = mix(waterCol, vec3(0.46, 0.72, 0.74), meniscus * 0.48);
+        waterCol += vec3(0.85, 0.94, 0.95) * meniscusSpec * 0.45;
+
+        // Dark wet-soil contact shadow right along the bottom bed edge (grounds water into the soil cutaway!)
+        float bedContact = 1.0 - smoothstep(0.0, 0.14, vUv.y);
+        waterCol *= mix(1.0, 0.48, bedContact);
+
+        // Physical Schlick Fresnel glass reflection (catches cool sky & warm sun glints on curved crystal face)
+        float fresnel = 0.04 + 0.96 * pow(1.0 - ndv, 4.2);
+        vec3 skyRefl = mix(vec3(0.54, 0.64, 0.70), vec3(0.96, 0.91, 0.82), smoothstep(-0.2, 0.8, dot(reflect(-V, N), uSunDir)));
+        vec3 H = normalize(V + uSunDir);
+        float spec = pow(max(dot(N, H), 0.0), 96.0);
+        waterCol = mix(waterCol, skyRefl, fresnel * 0.62);
+        waterCol += vec3(1.0, 0.95, 0.86) * spec * 0.42;
+
+        // Crystal-clear optical alpha: genuinely transparent glass in top/mid so submerged rocks & bed show through!
+        float baseAlpha = mix(0.26, 0.68, depthFactor);
+        float alpha = clamp(baseAlpha + fresnel * 0.30 + meniscus * 0.24 + bedContact * 0.16, 0.0, 0.88) * bankFeather;
+        gl_FragColor = vec4(waterCol, alpha);
+      }
+    `,
   }));
+
   const capPos: number[] = [];
-  const capCol: number[] = [];
+  const capUv: number[] = [];
+  const capColH: number[] = [];
   const capIdx: number[] = [];
-  const addWaterEndCap = (angStart: number, angEnd: number, steps = 36) => {
+  const addWaterEndCap = (angStart: number, angEnd: number, steps = 72, vSegs = 6) => {
     const baseV = capPos.length / 3;
     for (let i = 0; i <= steps; i++) {
-      const ang = angStart + (i / steps) * (angEnd - angStart);
-      const rad = 8.60;
+      const u = i / steps;
+      const ang = angStart + u * (angEnd - angStart);
+      const rad = getIslandRadiusAtAngle(ang) + 0.002;
       const wx = Math.cos(ang) * rad;
       const wz = Math.sin(ang) * rad;
       const s = getRiverSample(wx, wz);
-      const surfY = waterSurface(wx, wz).y + 0.035;
+      const surfY = waterSurface(wx, wz).y + 0.036;
       const terrainY = getTerrainHeight(wx, wz);
-      const bedY = terrainY - 0.012;
-      const inRiver = s.dist < s.halfWidth * 1.14 && surfY > terrainY;
+      const bedY = terrainY - 0.025;
+      // Let actual physical water-vs-terrain elevation (surfY > terrainY) taper colH naturally to 0
+      // right into both sloped grassy banks — ZERO sharp diagonal cliff or empty air gap!
+      const inRiver = s.dist < s.halfWidth * 1.85 && surfY > terrainY;
       const topY = inRiver ? surfY : bedY;
-      capPos.push(wx, topY, wz);
-      capCol.push(0.24, 0.56, 0.55); // clear sunlit aqua meniscus at water top
-      capPos.push(wx, bedY, wz);
-      capCol.push(0.05, 0.16, 0.17); // deep shaded wet riverbed at plate contact
+      const colH = Math.max(0, topY - bedY);
+      for (let j = 0; j <= vSegs; j++) {
+        const v = j / vSegs;
+        const y = bedY + colH * v;
+        capPos.push(wx, y, wz);
+        capUv.push(u, v);
+        capColH.push(colH);
+      }
     }
+    const strideV = vSegs + 1;
     for (let i = 0; i < steps; i++) {
-      const a = baseV + i * 2;
-      capIdx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
+      for (let j = 0; j < vSegs; j++) {
+        const a = baseV + i * strideV + j;
+        const b = a + strideV;
+        // Outward-facing normal pointing radially away from island center (+rad)
+        capIdx.push(a, a + 1, b, b, a + 1, b + 1);
+      }
     }
   };
-  // Back river inlet arc (~atan2(-8.5, 4.18) = -1.11 rad) only — front outlet feathers seamlessly onto the plate rim!
-  addWaterEndCap(-1.38, -0.84, 36);
+  // Back river inlet arc (~atan2(-8.5, 4.18) = -1.11 rad) with generous bank search window (-1.52..-0.72)
+  addWaterEndCap(-1.52, -0.72, 72, 6);
   const capGeo = track(new THREE.BufferGeometry());
   capGeo.setAttribute('position', new THREE.Float32BufferAttribute(capPos, 3));
-  capGeo.setAttribute('color', new THREE.Float32BufferAttribute(capCol, 3));
+  capGeo.setAttribute('uv', new THREE.Float32BufferAttribute(capUv, 2));
+  capGeo.setAttribute('aColH', new THREE.Float32BufferAttribute(capColH, 1));
   capGeo.setIndex(capIdx);
   capGeo.computeVertexNormals();
   const capMesh = new THREE.Mesh(capGeo, capMat);
@@ -600,6 +722,28 @@ export function buildRiver(
     });
   }
 
+  // Submerged wet river cobbles nestled right behind the back crystal water cross-section (visible through the glass!)
+  const backCobbles: Array<[number, number, number]> = [
+    [-1.16, 8.28, 0.34],
+    [-1.11, 8.18, 0.42],
+    [-1.06, 8.32, 0.30],
+    [-1.14, 7.92, 0.38],
+    [-1.03, 7.98, 0.32],
+    [-1.19, 8.15, 0.28],
+  ];
+  for (let c = 0; c < backCobbles.length; c++) {
+    const [ang, rad, sc] = backCobbles[c];
+    const cx = Math.cos(ang) * rad;
+    const cz = Math.sin(ang) * rad;
+    const cy = getTerrainHeight(cx, cz) + 0.02;
+    wetRocks.push({
+      pos: new THREE.Vector3(cx, cy, cz),
+      rot: new THREE.Euler(0.15 * c, c * 1.4, 0.1 * c),
+      scl: new THREE.Vector3(sc * 1.25, sc * 0.52, sc * 1.05),
+      col: new THREE.Color().setHSL(0.56, 0.10, 0.38 + (c % 3) * 0.08),
+    });
+  }
+
   const wetInst = new THREE.InstancedMesh(rockBaseGeo, wetRockMat, wetRocks.length);
   wetInst.name = 'waterfallWetBoulders';
   wetInst.castShadow = true;
@@ -634,6 +778,7 @@ export function buildRiver(
 
   return {
     update: (time: number) => {
+      capUniforms.uTime.value = time;
       updateWaterfallSpray(time);
     },
   };

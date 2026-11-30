@@ -192,7 +192,11 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
-        if (length(vWorldXZ) > uClipRadius) discard;
+        float rimAngle = atan(vWorldXZ.y, vWorldXZ.x);
+        float exactRimR = vWorldXZ.y < 0.0
+          ? (uClipRadius + sin(rimAngle * 5.0 + 0.6) * 0.08 + cos(rimAngle * 11.0 - 0.3) * 0.05 + sin(rimAngle * 19.0 + 1.2) * 0.03 + 0.005)
+          : uClipRadius;
+        if (length(vWorldXZ) > exactRimR) discard;
 
         float turb = clamp(vTurb, 0.0, 1.0);
         vec2 rFw = fwidth(vRiverUV);

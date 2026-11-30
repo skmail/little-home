@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { distanceToPolyline, mulberry32 } from './noise';
-import { LAYOUT, TAILRACE, insideFootprint } from './layout';
-import { createSoilMaterial, getPathMask, getRiverSample, getSoilWallPoint, getTerrainHeight, getTurfLipPoint } from './terrain';
+import { HEADRACE, LAYOUT, MILL_POND, TAILRACE, insideFootprint } from './layout';
+import { createSoilMaterial, getIslandRadiusAtAngle, getPathMask, getRiverSample, getSoilWallPoint, getTerrainHeight, getTurfLipPoint } from './terrain';
 import { createCrossedLeafGeo } from './architecture';
 import { applyWindSway } from './wind';
 import type { ProceduralTextureSet } from './textures';
@@ -824,15 +824,24 @@ export function buildVegetation(
   // 3. LUSH GROUND SHRUBS & MOSS (added to the SAME foliageSprigs InstancedMesh -> 0 extra draw calls!)
   // =========================================================================
   function isClearGround(x: number, z: number, allowNearPath = false): boolean {
-    if (Math.hypot(x, z) > 8.42) return false;
+    const maxR = getIslandRadiusAtAngle(Math.atan2(z, x)) - 0.18;
+    if (Math.hypot(x, z) > maxR) return false;
     const riv = getRiverSample(x, z);
-    if (riv.dist < riv.halfWidth * 1.04 || riv.inEddy > 0.08) return false;
+    if (riv.dist < riv.halfWidth * 1.08 || riv.inEddy > 0.06) return false;
     if (Math.hypot(x - LAYOUT.eddy.x, z - LAYOUT.eddy.z) < 1.08) return false;
     if (insideFootprint(x, z, LAYOUT.bridge, 2.05, 0.78)) return false;
     if (insideFootprint(x, z, LAYOUT.mainHouse, 1.2, 0.88)) return false;
     if (insideFootprint(x, z, LAYOUT.cottage, 0.95, 0.75)) return false;
     if (insideFootprint(x, z, LAYOUT.mill, 1.5, 0.8)) return false;
+    if (Math.hypot(x - MILL_POND.x, z - MILL_POND.z) < MILL_POND.r * 0.96) return false;
     if (distanceToPolyline(x, z, TAILRACE).dist < 0.42) return false;
+    if (distanceToPolyline(x, z, HEADRACE).dist < 0.46) return false;
+    if (Math.hypot(x + 2.6, z - 0.3) < 0.62) return false; // keep rocking-chair doorstep clear of clipping ferns!
+    // Keep tall shrubs, ferns & tall wildflowers out of the sheep pastures so sheep stand cleanly on short grass!
+    if (Math.hypot(x - 3.7, z - 5.3) < 0.82) return false;
+    if (Math.hypot(x - 6.2, z - 2.4) < 0.96) return false;
+    if (Math.hypot(x - 0.65, z + 5.6) < 0.64) return false;
+    if (Math.hypot(x + 0.45, z + 3.5) < 0.64) return false;
     if (insideFootprint(x, z, LAYOUT.castle, 1.75, 1.65)) return false;
     if (!allowNearPath && getPathMask(x, z) > 0.45) return false;
     return true;
@@ -919,22 +928,49 @@ export function buildVegetation(
     const by = getTerrainHeight(bx, bz);
     const puffsPerBush = 7;
     for (let k = 0; k < puffsPerBush; k++) {
-      const ka = (k / puffsPerBush) * Math.PI * 2 + rng() * 0.6;
-      const kd = k === 0 ? 0 : (0.28 + rng() * 0.55) * bRad;
+      // Draw all rng() values upfront to keep the downstream random stream untouched!
+      const rAng = rng();
+      const rDist = k === 0 ? 0 : rng();
+      const rH = k === 0 ? 0 : rng();
+      const rSc = rng();
+      const rRx = rng();
+      const rRy = rng();
+      const rRz = rng();
+      const rHue = rng();
+      const rSat = rng();
+      const rVal = rng();
+
+      const ka = (k / puffsPerBush) * Math.PI * 2 + rAng * 0.6;
+      const kd = k === 0 ? 0 : (0.24 + rDist * 0.42) * bRad;
       const px = bx + Math.cos(ka) * kd;
       const pz = bz + Math.sin(ka) * kd;
-      const py = by + (k === 0 ? bRad * 0.45 : bRad * (0.15 + rng() * 0.35));
-      const sc = bRad * (0.85 + rng() * 0.55);
+
+      // Reject any outer puff that falls off the island rim, over the river/cove water, or over the millpond!
+      const pRad = Math.hypot(px, pz);
+      if (pRad > getIslandRadiusAtAngle(Math.atan2(pz, px)) - 0.16) continue;
+      const pRiv = getRiverSample(px, pz);
+      if (pRiv.dist < pRiv.halfWidth * 1.06 || pRiv.inEddy > 0.06) continue;
+      if (Math.hypot(px - LAYOUT.eddy.x, pz - LAYOUT.eddy.z) < 1.02) continue;
+      if (Math.hypot(px - MILL_POND.x, pz - MILL_POND.z) < MILL_POND.r * 0.94) continue;
+
+      // Ground every individual puff to the EXACT terrain height at (px, pz) -> ZERO floating bushes over banks!
+      const puffGroundY = getTerrainHeight(px, pz);
+      if (Math.abs(puffGroundY - by) > 0.36) continue;
+      const py = k === 0
+        ? puffGroundY + bRad * 0.30
+        : puffGroundY + bRad * (0.05 + rH * 0.14);
+
+      const sc = bRad * (0.85 + rSc * 0.55);
       dummy.position.set(px, py, pz);
-      dummy.rotation.set((rng() - 0.5) * 0.5, rng() * Math.PI * 2, (rng() - 0.5) * 0.5);
+      dummy.rotation.set((rRx - 0.5) * 0.5, rRy * Math.PI * 2, (rRz - 0.5) * 0.5);
       dummy.scale.set(sc, sc * 0.82, sc);
       dummy.updateMatrix();
       const topSun = k === 0 ? 1.26 : (0.64 + (Math.cos(ka) * 0.5 + 0.5) * 0.48);
       const isRightSun = bx > 1.2 && bz > 1.5 ? 1.12 : (bx < -0.5 && bz > 1.2 ? 0.82 : 1.0);
       const col = new THREE.Color().setHSL(
-        0.178 + rng() * 0.055,
-        0.48 + rng() * 0.16,
-        bLight * topSun * isRightSun * (0.76 + rng() * 0.30)
+        0.178 + rHue * 0.055,
+        0.48 + rSat * 0.16,
+        bLight * topSun * isRightSun * (0.76 + rVal * 0.30)
       );
       foliageSprigs.push({ mat: dummy.matrix.clone(), col });
     }
@@ -1123,7 +1159,7 @@ export function buildVegetation(
   ];
   for (const [fx, fz, sc, lum] of heroFerns) {
     const fy = getTerrainHeight(fx, fz);
-    dummy.position.set(fx, fy + 0.04, fz);
+    dummy.position.set(fx, fy - 0.01, fz);
     dummy.rotation.set(0, rng() * Math.PI * 2, 0);
     dummy.scale.set(sc, sc * 0.92, sc);
     dummy.updateMatrix();
@@ -1140,7 +1176,7 @@ export function buildVegetation(
     if (!isClearGround(x, z, false)) continue;
     const y = getTerrainHeight(x, z);
     const sc = 0.6 + rng() * 0.62;
-    dummy.position.set(x, y + 0.03, z);
+    dummy.position.set(x, y - 0.01, z);
     dummy.rotation.set(0, rng() * Math.PI * 2, 0);
     dummy.scale.set(sc, sc * 0.88, sc);
     dummy.updateMatrix();
@@ -1344,6 +1380,7 @@ export function buildVegetation(
     if (riv.dist < riv.halfWidth * 0.90 || riv.inEddy > 0.06 || dEddy < 1.22) continue;
     if (insideFootprint(x, z, LAYOUT.bridge, 2.15, 0.92)) continue;
     if (insideFootprint(x, z, LAYOUT.mill, 1.55, 0.85)) continue;
+    if (Math.hypot(x - MILL_POND.x, z - MILL_POND.z) < MILL_POND.r * 0.92) continue;
     if (getPathMask(x, z) > 0.48) continue;
     const y = getTerrainHeight(x, z) - 0.02;
     const sc = 0.68 + botRng() * 0.56;

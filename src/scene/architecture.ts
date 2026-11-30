@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { distanceToPolyline, fbm2D, mulberry32, smoothstep } from './noise';
-import { getTailraceWaterY, getTerrainHeight } from './terrain';
-import { LAYOUT, TAILRACE, TAILRACE_HALF_WIDTH } from './layout';
+import { getHeadraceWaterY, getTailraceWaterY, getTerrainHeight } from './terrain';
+import { HEADRACE, HEADRACE_HALF_WIDTH, LAYOUT, MILL_POND, TAILRACE, TAILRACE_HALF_WIDTH } from './layout';
 import { addWaterAttributes, type WaterMaterial } from './water';
 import type { ParticleField } from './particles';
 import { applyTriplanarPBR, createFracturedRockGeo } from './triplanarPBR';
@@ -21,6 +21,7 @@ export interface ArchitectureRefs {
   chimney1Top: THREE.Vector3;
   chimney2Top: THREE.Vector3;
   update: (time: number, dt: number) => void;
+  setNight: (nightE: number) => void;
   getBridgeDeckY: (wx: number, wz: number) => number | null;
 }
 
@@ -166,137 +167,415 @@ export function buildArchitecture(
   water: WaterMaterial,
   particles: ParticleField
 ): ArchitectureRefs {
-  // Pure GPU infinite-resolution coursed European fieldstone masonry (finer weathered limestone, object-local aligned!)
+  // Substance-grade procedural fractured fieldstone masonry + ancient cracked flagstone tops!
   const stoneMat = applyTriplanarPBR(
     track(new THREE.MeshStandardMaterial({
-      color: 0xd0cabd,
-      roughness: 0.82,
+      color: 0xd8d2c6,
+      roughness: 0.85,
       metalness: 0.02,
-      envMapIntensity: 0.40,
+      envMapIntensity: 0.36,
     })),
-    { procMode: 'masonry', scale: 1.25, stoneRows: 19.5, masonryMood: 0.18, bumpStrength: 1.05, topMoss: 0.18, mossSlope: 0.62, microGrain: 0.32 }
+    {
+      procMode: 'masonry',
+      scale: 1.55,
+      topScaleRatio: 0.86,
+      masonryMood: 0.16,
+      bumpStrength: 0.92,
+      pbrNormalScale: 0.96,
+      pbrGain: 1.24,
+      topMoss: 0.16,
+      mossSlope: 0.62,
+      microGrain: 0.30,
+      pbrSet: textures.pbr.stoneWall,
+      topPbrSet: textures.pbr.stoneFlagstone,
+    }
   );
 
   const castleStoneMat = applyTriplanarPBR(
     track(new THREE.MeshStandardMaterial({
-      color: 0xdad7ce,
-      roughness: 0.90,
+      color: 0xdcd8cf,
+      roughness: 0.89,
       metalness: 0.02,
     })),
-    { procMode: 'masonry', scale: 1.05, stoneRows: 22.0, masonryMood: 0.42, bumpStrength: 0.92, topMoss: 0.50, mossSlope: 0.50, microGrain: 0.34, mossColor: [0.16, 0.24, 0.06] }
+    {
+      procMode: 'masonry',
+      scale: 1.75,
+      topScaleRatio: 0.84,
+      masonryMood: 0.36,
+      bumpStrength: 0.90,
+      pbrNormalScale: 0.96,
+      pbrGain: 1.28,
+      topMoss: 0.42,
+      mossSlope: 0.52,
+      microGrain: 0.32,
+      mossColor: [0.16, 0.24, 0.06],
+      pbrSet: textures.pbr.stoneWall,
+      topPbrSet: textures.pbr.stoneFlagstone,
+    }
   );
 
   const roofMat = applyTriplanarPBR(
     track(new THREE.MeshStandardMaterial({
       color: 0xffffff,
       vertexColors: true,
-      map: textures.roofColor,
-      bumpMap: textures.roofBump,
-      bumpScale: 0.14,
-      roughness: 0.91,
+      roughness: 0.93,
       metalness: 0.0,
     })),
-    { procMode: 'roof', scale: 0.95, bumpStrength: 0.92, topMoss: 0.14, mossSlope: 0.50, microGrain: 0.32, mossColor: [0.22, 0.27, 0.05] }
+    {
+      procMode: 'roof',
+      scale: 1.75,
+      topScaleRatio: 1.0,
+      bumpStrength: 0.96,
+      pbrNormalScale: 1.15,
+      pbrGain: 0.84,
+      topMoss: 0.10,
+      mossSlope: 0.52,
+      microGrain: 0.26,
+      mossColor: [0.22, 0.27, 0.05],
+      pbrSet: textures.pbr.mossyRoof,
+    }
   );
 
   const darkRoofMat = applyTriplanarPBR(
     track(new THREE.MeshStandardMaterial({
-      color: 0xdedbd2,
+      color: 0xe6e3da,
       vertexColors: true,
-      map: textures.roofColor,
-      bumpMap: textures.roofBump,
-      bumpScale: 0.14,
-      roughness: 0.92,
+      roughness: 0.93,
       metalness: 0.0,
     })),
-    { procMode: 'roof', scale: 0.95, bumpStrength: 0.92, topMoss: 0.12, mossSlope: 0.50, microGrain: 0.32, mossColor: [0.14, 0.20, 0.04] }
+    {
+      procMode: 'roof',
+      scale: 1.75,
+      topScaleRatio: 1.0,
+      bumpStrength: 0.96,
+      pbrNormalScale: 1.15,
+      pbrGain: 0.92,
+      topMoss: 0.08,
+      mossSlope: 0.52,
+      microGrain: 0.26,
+      mossColor: [0.14, 0.20, 0.04],
+      pbrSet: textures.pbr.mossyRoof,
+    }
   );
 
-  // Continuous solid driftwood timber beams enhanced with infinite-zoom procedural wood fibers & micro-splits!
-  const woodMat = track(new THREE.MeshStandardMaterial({
-    map: textures.beamWoodColor,
-    bumpMap: textures.beamWoodBump,
-    bumpScale: 0.06,
-    roughness: 0.87,
-    metalness: 0.02,
-  }));
-  woodMat.onBeforeCompile = (shader) => {
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', `#include <common>\nvarying vec3 vBeamWp;`)
-      .replace(
-        '#include <worldpos_vertex>',
-        `#include <worldpos_vertex>
-        vec4 bWp = vec4(transformed, 1.0);
-        #ifdef USE_INSTANCING
-          bWp = instanceMatrix * bWp;
-        #endif
-        vBeamWp = (modelMatrix * bWp).xyz;`
-      );
-    shader.fragmentShader = shader.fragmentShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-        varying vec3 vBeamWp;
-        float bHash(vec2 p){ p=fract(p*vec2(127.1,311.7)); p+=dot(p,p+34.53); return fract(p.x*p.y); }
-        float bNoise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f); return mix(mix(bHash(i),bHash(i+vec2(1,0)),f.x),mix(bHash(i+vec2(0,1)),bHash(i+vec2(1,1)),f.x),f.y); }`
-      )
-      .replace(
-        '#include <map_fragment>',
-        `#include <map_fragment>
-        float bPix = max(length(fwidth(vBeamWp)), 1e-5);
-        float bW1 = 1.0 - smoothstep(0.07, 0.22, bPix * 45.0);
-        float bW2 = 1.0 - smoothstep(0.07, 0.22, bPix * 140.0);
-        vec2 bCoord = vec2(vBeamWp.x + vBeamWp.z, vBeamWp.y) * 18.0;
-        float bFib1 = bNoise(vec2(bCoord.x * 1.4, bCoord.y * 9.5));
-        float bFib2 = bNoise(vec2(bCoord.x * 4.5, bCoord.y * 28.0));
-        diffuseColor.rgb *= (1.0 + (bFib1 - 0.5) * 0.16 * bW1 + (bFib2 - 0.5) * 0.14 * bW2);`
-      );
-  };
-  woodMat.customProgramCacheKey = () => 'beam_wood_micro_v1';
+  // Deep-relief weathered antique oak timber with 4-step Parallax Occlusion Depth Mapping (from pack.b),
+  // strong Sobel normal relief & baked cavity AO!
+  //   - boxAutoUv=true  (frameWoodMat): exact face-aware physical meter UV projection for ALL unitBoxGeo
+  //     window lintels, sills, jambs, mullions, doors, shutters, fence & wheel spokes -> horizontal grain
+  //     on horizontal pieces, vertical grain on vertical pieces, ZERO stretching or rotated normals!
+  //   - boxAutoUv=false (woodMat): preserves explicit slope-aligned UVs on mitered gable bargeboards,
+  //     ridge beams, flume & curved barrels/wheel rims!
+  function createWeatheredOakMat(boxAutoUv: boolean): THREE.MeshStandardMaterial {
+    const mat = track(new THREE.MeshStandardMaterial({
+      color: 0xc8bca8,
+      map: textures.pbr.timberBeam.albedo,
+      normalMap: textures.pbr.timberBeam.normal,
+      normalScale: new THREE.Vector2(1.12, 1.12),
+      roughnessMap: textures.pbr.timberBeam.pack,
+      roughness: 1.0,
+      metalness: 0.02,
+      envMapIntensity: 0.30,
+    }));
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uWoodPack = { value: textures.pbr.timberBeam.pack };
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          varying vec3 vBeamWp;
+          varying vec3 vBeamWn;`
+        )
+        .replace(
+          '#include <uv_vertex>',
+          `#include <uv_vertex>
+          ${boxAutoUv ? `
+          #if defined(USE_MAP) || defined(USE_NORMALMAP) || defined(USE_ROUGHNESSMAP)
+            {
+              // Exact physical dimensions in meters of this unitBoxGeo timber piece
+              float sx = length(modelMatrix[0].xyz);
+              float sy = length(modelMatrix[1].xyz);
+              float sz = length(modelMatrix[2].xyz);
+              vec3 instOff = vec3(0.0);
+              #ifdef USE_INSTANCING
+                sx *= length(instanceMatrix[0].xyz);
+                sy *= length(instanceMatrix[1].xyz);
+                sz *= length(instanceMatrix[2].xyz);
+                instOff = instanceMatrix[3].xyz;
+              #endif
+              float seedU = fract(dot(instOff, vec3(1.73, 2.91, 4.17)));
+              float seedV = fract(dot(instOff, vec3(3.11, 1.37, 2.53)));
+              vec3 an = abs(normal);
+              vec2 beamUv;
+              // Face-aware orientation: U ALWAYS follows the timber's longer physical dimension!
+              // Natural physical grain scale (1.45 along length, 2.35 across beam -> calm natural wood fibers!)
+              if (an.z > 0.5) {
+                beamUv = (sx >= sy)
+                  ? vec2(position.x * sx * 1.45 + seedU, position.y * sy * 2.35 + seedV)
+                  : vec2(position.y * sy * 1.45 + seedU, position.x * sx * 2.35 + seedV);
+              } else if (an.x > 0.5) {
+                beamUv = (sz >= sy)
+                  ? vec2(position.z * sz * 1.45 + seedU, position.y * sy * 2.35 + seedV)
+                  : vec2(position.y * sy * 1.45 + seedU, position.z * sz * 2.35 + seedV);
+              } else {
+                beamUv = (sx >= sz)
+                  ? vec2(position.x * sx * 1.45 + seedU, position.z * sz * 2.35 + seedV)
+                  : vec2(position.z * sz * 1.45 + seedU, position.x * sx * 2.35 + seedV);
+              }
+              #ifdef USE_MAP
+                vMapUv = beamUv;
+              #endif
+              #ifdef USE_NORMALMAP
+                vNormalMapUv = beamUv;
+              #endif
+              #ifdef USE_ROUGHNESSMAP
+                vRoughnessMapUv = beamUv;
+              #endif
+            }
+          #endif` : ''}`
+        )
+        .replace(
+          '#include <worldpos_vertex>',
+          `#include <worldpos_vertex>
+          vec3 bN = objectNormal;
+          vec4 bWp = vec4(transformed, 1.0);
+          #ifdef USE_INSTANCING
+            bN = mat3(instanceMatrix) * bN;
+            bWp = instanceMatrix * bWp;
+          #endif
+          vBeamWn = normalize(mat3(modelMatrix) * bN);
+          vBeamWp = (modelMatrix * bWp).xyz;`
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          uniform sampler2D uWoodPack;
+          varying vec3 vBeamWp;
+          varying vec3 vBeamWn;`
+        )
+        .replace(
+          '#include <map_fragment>',
+          `// 4-Step Steep Parallax Occlusion Depth Mapping into weathered oak splits & grain ridges!
+          vec2 pomUv = vMapUv;
+          {
+            vec3 dp1 = dFdx(vBeamWp);
+            vec3 dp2 = dFdy(vBeamWp);
+            vec2 duv1 = dFdx(vMapUv);
+            vec2 duv2 = dFdy(vMapUv);
+            vec3 Vw = normalize(cameraPosition - vBeamWp);
+            vec3 Nw = normalize(vBeamWn);
+            vec3 dp2perp = cross(dp2, Nw);
+            vec3 dp1perp = cross(Nw, dp1);
+            vec3 Tw = dp2perp * duv1.x + dp1perp * duv2.x;
+            vec3 Bw = dp2perp * duv1.y + dp1perp * duv2.y;
+            float invmax = inversesqrt(max(dot(Tw, Tw), dot(Bw, Bw)) + 1e-8);
+            vec3 Tn = Tw * invmax;
+            vec3 Bn = Bw * invmax;
+            vec3 Vt = vec3(dot(Vw, Tn), dot(Vw, Bn), max(abs(dot(Vw, Nw)), 0.30));
+            float camDist = length(cameraPosition - vBeamWp);
+            float pFade = 1.0 - smoothstep(4.5, 16.0, camDist);
+            // Smooth tactile parallax depth into natural oak grain grooves (zero stair-stepping!)
+            vec2 deltaUv = (Vt.xy / Vt.z) * vec2(0.005, 0.009) * pFade * 0.25;
+            float curLayer = 1.0;
+            float hCur = texture2D(uWoodPack, pomUv).b;
+            for (int p = 0; p < 4; p++) {
+              if (hCur < curLayer) {
+                pomUv -= deltaUv;
+                curLayer -= 0.25;
+                hCur = texture2D(uWoodPack, pomUv).b;
+              }
+            }
+          }
+          #ifdef USE_MAP
+            vec4 sampledDiffuseColor = texture2D(map, pomUv);
+            diffuseColor *= sampledDiffuseColor;
+          #endif
+          // Subtle baked cavity AO inside oak grain crevices
+          float woodCavAO = texture2D(uWoodPack, pomUv).g;
+          diffuseColor.rgb *= mix(0.82, 1.04, woodCavAO);`
+        )
+        .replace(
+          '#include <roughnessmap_fragment>',
+          `float roughnessFactor = roughness;
+          #ifdef USE_ROUGHNESSMAP
+            vec4 texelRoughness = texture2D(roughnessMap, pomUv);
+            roughnessFactor *= texelRoughness.r;
+          #endif`
+        )
+        .replace(
+          '#include <normal_fragment_maps>',
+          `#ifdef USE_NORMALMAP_OBJECTSPACE
+            normal = texture2D(normalMap, pomUv).xyz * 2.0 - 1.0;
+            #ifdef FLIP_SIDED
+              normal = -normal;
+            #endif
+            #ifdef DOUBLE_SIDED
+              normal = normal * faceDirection;
+            #endif
+            normal = normalize(normalMatrix * normal);
+          #elif defined(USE_NORMALMAP_TANGENTSPACE)
+            vec3 mapN = texture2D(normalMap, pomUv).xyz * 2.0 - 1.0;
+            mapN.xy *= normalScale;
+            normal = normalize(tbn * mapN);
+          #endif`
+        );
+    };
+    mat.customProgramCacheKey = () => `oak_pom_v4_${boxAutoUv ? 'auto' : 'uv'}`;
+    return mat;
+  }
 
-  // Pure GPU infinite-resolution weathered vertical driftwood oak plank siding for gables!
-  // Weathered mid-brown, as in the reference: the old near-white tint made the gable the brightest
-  // surface of each house.
-  const gableWoodMat = applyTriplanarPBR(
-    track(new THREE.MeshStandardMaterial({
-      color: 0x8a8272,
-      roughness: 0.88,
-      metalness: 0.01,
-    })),
-    { procMode: 'wood', scale: 1.15, bumpStrength: 0.90, topMoss: 0.14, mossSlope: 0.52, microGrain: 0.28, mossColor: [0.19, 0.26, 0.07] }
-  );
+  const woodMat = createWeatheredOakMat(false);
+  const frameWoodMat = createWeatheredOakMat(true);
 
-  // Rich warm hearth-lit amber-orange window glass (subtle interior glow gradient + cozy hearth flicker!)
-  const windowGlowUniforms = { uTime: { value: 0 } };
+  // Cozy 3D Parallax Interior-Mapped Cottage Window Shader (zero extra geometry!):
+  // Renders a genuine 3D parallax-shifted cottage room behind hand-blown antique glass:
+  //   - Layer 1 (z = 0.34): Shadowed warm timber interior + dancing animated golden fireplace flame & glowing embers
+  //   - Layer 2 (z = 0.11): Softly gathered gingham/linen cottage curtains with translucent warm fire-lit rim
+  //   - Layer 3 (z = 0.00): Wavy antique crown glass, dusty leaded-pane corner shadow & glossy sky Fresnel!
+  const windowGlowUniforms = { uTime: { value: 0 }, uNight: { value: 0 } };
   const windowGlowMat = track(new THREE.ShaderMaterial({
     uniforms: windowGlowUniforms,
     vertexShader: /* glsl */ `
       varying vec2 vUv;
       varying vec3 vWorldPos;
+      varying vec3 vWinRight;
+      varying vec3 vWinUp;
+      varying vec3 vWinNormal;
+      varying float vWinSeed;
       void main() {
         vUv = uv;
+        vec3 n = normal;
+        vec3 rAxis = vec3(1.0, 0.0, 0.0);
+        vec3 uAxis = vec3(0.0, 1.0, 0.0);
         vec4 wp = vec4(position, 1.0);
+        vec3 origin = vec3(0.0);
         #ifdef USE_INSTANCING
+          mat3 im = mat3(instanceMatrix);
+          n = im * n;
+          rAxis = im * rAxis;
+          uAxis = im * uAxis;
           wp = instanceMatrix * wp;
+          origin = instanceMatrix[3].xyz;
         #endif
+        mat3 mm = mat3(modelMatrix);
         wp = modelMatrix * wp;
         vWorldPos = wp.xyz;
+        vWinRight = normalize(mm * rAxis);
+        vWinUp = normalize(mm * uAxis);
+        vWinNormal = normalize(mm * n);
+        vWinSeed = fract(dot(origin, vec3(1.37, 2.71, 4.13)));
         gl_Position = projectionMatrix * viewMatrix * wp;
       }
     `,
     fragmentShader: /* glsl */ `
       uniform float uTime;
+      uniform float uNight;
       varying vec2 vUv;
       varying vec3 vWorldPos;
+      varying vec3 vWinRight;
+      varying vec3 vWinUp;
+      varying vec3 vWinNormal;
+      varying float vWinSeed;
+
+      float wHash(vec2 p){ p=fract(p*vec2(127.1,311.7)); p+=dot(p,p+34.53); return fract(p.x*p.y); }
+      float wNoise(vec2 p){
+        vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
+        return mix(mix(wHash(i),wHash(i+vec2(1,0)),f.x),mix(wHash(i+vec2(0,1)),wHash(i+vec2(1,1)),f.x),f.y);
+      }
+      float wFbm(vec2 p){
+        float v = 0.0, a = 0.5;
+        for (int i = 0; i < 3; i++) { v += a * wNoise(p); p *= 2.07; a *= 0.5; }
+        return v;
+      }
+
       void main() {
-        vec2 c = (vUv - 0.5) * 2.0;
-        float r2 = dot(c, c);
-        float flicker = 1.0 + 0.055 * sin(uTime * 5.2 + vWorldPos.x * 3.1) * cos(uTime * 3.7 + vWorldPos.z * 2.7);
-        // Rich cozy amber-orange hearth glow deepening toward window jambs (matches reference windows!)
-        vec3 centerCol = vec3(1.58, 0.80, 0.22);
-        vec3 edgeCol = vec3(0.84, 0.24, 0.03);
-        float grad = clamp(1.0 - r2 * 0.62 - max(0.0, -c.y) * 0.18, 0.0, 1.0);
-        vec3 col = mix(edgeCol, centerCol, smoothstep(0.05, 0.95, grad)) * flicker;
+        // Compute view direction in window-local tangent space for true 3D interior parallax!
+        vec3 VtoEye = normalize(cameraPosition - vWorldPos);
+        vec3 Nbase = normalize(vWinNormal);
+        vec3 Rbase = normalize(vWinRight);
+        vec3 Ubase = normalize(vWinUp);
+        vec3 Vray = -VtoEye;
+        float vn = max(abs(dot(Vray, Nbase)), 0.36);
+        vec2 pDir = vec2(dot(Vray, Rbase), dot(Vray, Ubase)) / vn;
+
+        // Subtle antique wavy hand-blown crown-glass refraction
+        float wave1 = wNoise(vUv * vec2(6.5, 8.0) + vec2(vWinSeed * 9.0, 2.1));
+        float wave2 = wNoise(vUv * vec2(18.0, 20.0) + vec2(3.1, vWinSeed * 13.0));
+        vec2 glassWarp = vec2(wave1 - 0.5, wave2 - 0.5) * 0.022;
+
+        // === LAYER 1 (z = 0.34): COZY SHADOWED COTTAGE ROOM + DANCING HEARTH FIRE ===
+        vec2 rUv = vUv + pDir * 0.32 + glassWarp;
+        float tFire = uTime * 3.6 + vWinSeed * 19.0;
+        // Hearth sits slightly off-center-left in the cozy back room (matching Reference Image 1 & 2!)
+        float hearthX = 0.34 + 0.10 * sin(vWinSeed * 6.283);
+        vec2 fp = vec2((rUv.x - hearthX) * 2.4, (rUv.y - 0.14) * 1.65);
+        float sway = (wFbm(vec2(fp.y * 2.8 - tFire * 0.65, tFire * 0.35)) - 0.5) * 0.42 * smoothstep(0.0, 0.75, fp.y);
+        float fDist = length(vec2(fp.x + sway, max(0.0, fp.y) * 0.72));
+        float fTurb = wFbm(vec2(fp.x * 3.8, fp.y * 4.5 - tFire));
+        float flameTongue = smoothstep(0.54, 0.08, fDist + (fTurb - 0.5) * 0.28) * smoothstep(-0.08, 0.10, fp.y);
+        float flameCore = smoothstep(0.32, 0.04, length(vec2(fp.x + sway * 0.5, (fp.y - 0.16) * 0.95))) * smoothstep(-0.04, 0.12, fp.y);
+        float flicker = 0.92 + 0.12 * sin(tFire * 1.9) * cos(tFire * 1.13 + 1.4);
+
+        // Warm interior back room walls, subtle dark hearth shelf silhouette & soft amber fire bounce
+        float wallGlow = exp(-length((rUv - vec2(hearthX, 0.32)) * vec2(1.45, 1.35)) * 1.85);
+        float shelfMask = smoothstep(0.14, 0.10, rUv.y) * smoothstep(0.02, 0.18, abs(rUv.x - hearthX));
+        vec3 roomCol = mix(vec3(0.11, 0.045, 0.018), vec3(0.68, 0.28, 0.065), clamp(wallGlow * 1.15, 0.0, 1.0));
+        roomCol *= mix(1.0, 0.36, shelfMask);
+        // Glowing orange hearth embers along bottom + bright flickering golden flame tongue!
+        float embers = smoothstep(0.18, 0.02, abs(rUv.y - 0.12)) * smoothstep(0.36, 0.04, abs(rUv.x - hearthX)) * (0.65 + 0.35 * wNoise(rUv * 28.0 + tFire * 0.5));
+        roomCol += vec3(1.15, 0.38, 0.05) * embers * 0.85;
+        roomCol = mix(roomCol, vec3(1.48, 0.72, 0.16), clamp(flameTongue * 0.95, 0.0, 1.0));
+        roomCol += vec3(1.15, 0.96, 0.54) * flameCore * 0.95;
+        roomCol *= flicker;
+
+        // === LAYER 2 (z = 0.11): SOFT DRAPED LINEN/GINGHAM COTTAGE CURTAINS ===
+        vec2 cUv = vUv + pDir * 0.11 + glassWarp * 0.5;
+        // Gently gathered left & right cottage curtains curving smoothly open toward the center-bottom
+        float drapeCurve = 0.24 + 0.11 * smoothstep(0.15, 1.0, cUv.y) + 0.025 * sin(cUv.y * 8.5 + vWinSeed * 6.0);
+        float leftCurt = smoothstep(drapeCurve + 0.035, drapeCurve - 0.025, cUv.x);
+        float rightCurt = smoothstep(1.0 - drapeCurve - 0.035, 1.0 - drapeCurve + 0.025, cUv.x);
+        float curtMask = clamp(max(leftCurt, rightCurt), 0.0, 1.0);
+        // Translucent warm rim where hearth light shines right through the inner curtain edge!
+        float curtRim = clamp(
+          smoothstep(0.09, 0.0, abs(cUv.x - drapeCurve)) +
+          smoothstep(0.09, 0.0, abs(cUv.x - (1.0 - drapeCurve))),
+          0.0, 1.0
+        ) * curtMask;
+
+        // Soft vertical fabric folds + delicate cottage gingham check weave
+        float folds = 0.72 + 0.28 * sin(cUv.x * 54.0 + sin(cUv.y * 5.0) * 1.4);
+        float checkX = smoothstep(0.45, 0.55, abs(fract(cUv.x * 22.0) - 0.5) * 2.0);
+        float checkY = smoothstep(0.45, 0.55, abs(fract(cUv.y * 22.0) - 0.5) * 2.0);
+        float gingham = 0.84 + 0.16 * (checkX * 0.5 + checkY * 0.5);
+        vec3 curtBase = vec3(0.42, 0.24, 0.14) * folds * gingham;
+        // Backlit hearth warmth glowing through linen curtains
+        vec3 curtLit = curtBase * (0.55 + 0.95 * wallGlow) + vec3(0.95, 0.48, 0.16) * curtRim * (0.55 + 0.55 * wallGlow);
+        vec3 interior = mix(roomCol, curtLit, curtMask * 0.90);
+
+        // === LAYER 3 (z = 0.00): 4-PANE RECESSED GLASS BEVEL, DUSTY CORNERS & SKY FRESNEL ===
+        vec2 paneF = fract(vUv * vec2(2.0, 2.0));
+        float paneEdge = min(min(paneF.x, 1.0 - paneF.x), min(paneF.y, 1.0 - paneF.y));
+        float paneAO = smoothstep(0.0, 0.13, paneEdge);
+        // Outer recessed timber casing shadow inside the window reveal
+        float outerEdge = min(min(vUv.x, 1.0 - vUv.x), min(vUv.y, 1.0 - vUv.y));
+        float casingAO = smoothstep(0.0, 0.16, outerEdge);
+        // Subtle dusty/frosted antique glass bloom near pane corners (matching Reference Image 1!)
+        float frostCorner = (1.0 - smoothstep(0.0, 0.22, paneEdge)) * (0.45 + 0.55 * wave2);
+
+        interior *= mix(0.58, 1.0, paneAO) * mix(0.52, 1.0, casingAO);
+        interior = mix(interior, interior * 0.72 + vec3(0.32, 0.28, 0.22), frostCorner * 0.28);
+
+        // Physical wavy glass Schlick Fresnel catching daytime sky OR cool moonlit night sky + crisp glint
+        vec3 N = normalize(Nbase + Rbase * ((wave1 - 0.5) * 0.14) + Ubase * ((wave2 - 0.5) * 0.14));
+        float fresnel = 0.04 + 0.96 * pow(1.0 - max(dot(N, VtoEye), 0.0), 4.0);
+        vec3 skyRefl = mix(vec3(0.48, 0.58, 0.64), vec3(0.08, 0.14, 0.28), uNight);
+        vec3 H = normalize(VtoEye + normalize(vec3(-5.5, 10.5, 5.5)));
+        float spec = pow(max(dot(N, H), 0.0), 84.0) * (0.65 + 0.55 * wave2);
+
+        // Warm golden fireplace & curtained interior blooms brighter like cozy lanterns as night falls!
+        float nightBoost = mix(1.0, 1.72, uNight);
+        vec3 col = mix(interior * nightBoost, skyRefl, fresnel * mix(0.34, 0.22, uNight))
+                 + vec3(1.0, 0.96, 0.88) * spec * mix(0.44, 0.18, uNight);
         gl_FragColor = vec4(col, 1.0);
       }
     `,
@@ -313,13 +592,27 @@ export function buildArchitecture(
     metalness: 0.78,
   }));
 
+  // Individual dressed limestone blocks, quoins, window keystones & fallen rubble (monolithic natural stone — NEVER flagstone tile grid!)
   const trimStoneMat = applyTriplanarPBR(
     track(new THREE.MeshStandardMaterial({
-      color: 0xeeeae0,
+      color: 0xe6e0d4,
       roughness: 0.88,
       metalness: 0.02,
     })),
-    { procMode: 'rock', scale: 1.85, bumpStrength: 0.82, topMoss: 0.22, mossSlope: 0.62, microGrain: 0.30 }
+    {
+      procMode: 'rock',
+      scale: 1.55,
+      topScaleRatio: 1.0,
+      bumpStrength: 0.90,
+      pbrNormalScale: 0.96,
+      pbrGain: 1.16,
+      topMoss: 0.14,
+      mossSlope: 0.66,
+      microGrain: 0.28,
+      groundBlend: 0.35,
+      groundBlendHeight: 0.09,
+      pbrSet: textures.pbr.naturalStone,
+    }
   );
 
   // Tightly beveled individual 3D dressed limestone block (subtly chamfered edges -> snug hairline mortar joints, ZERO wide black trenches!)
@@ -354,7 +647,7 @@ export function buildArchitecture(
     depth: number,
     ridgeH: number,
     mat: THREE.Material,
-    gableMat: THREE.Material = gableWoodMat,
+    gableMat: THREE.Material = stoneMat,
     mossStyle: 'golden' | 'emerald' | 'none' = 'none',
     mossSeed = 101
   ): THREE.Group {
@@ -443,24 +736,13 @@ export function buildArchitecture(
     gableMesh.castShadow = true;
     gableMesh.receiveShadow = true;
 
-    // Horizontal weathered solid timber tie-beam across the stone-to-gable seam (continuous lengthwise grain!)
-    const beamGeo = track(new THREE.BoxGeometry(0.068, 0.064, depth + 0.04));
-    for (const sideX of [-width * 0.5 - 0.004, width * 0.5 + 0.004]) {
-      const beam = new THREE.Mesh(beamGeo, woodMat);
-      beam.position.set(sideX, 0.018, 0);
-      beam.castShadow = true;
-      beam.receiveShadow = true;
-      g.add(beam);
-    }
-
-    // ONE unified mitered chevron bargeboard timber frame per gable end:
-    // - Square-cut eave ends perpendicular to the roof slope (never hanging vertical tails!)
-    // - Slope-aligned longitudinal UVs so continuous solid wood grain flows along EACH roof leg (ONE plate!)
-    // - Embedded solidly into the roof overhang & flush over the gable planks (ZERO gap, ZERO coplanar overlap!)
-    const eaveReach = halfD + 0.044;
+    // TWO clean separate mitered bargeboard timber legs per gable end meeting at z = 0:
+    // - Each leg has its OWN unmirrored vertices & exact face-aware slope-aligned UVs (ZERO apex UV stretch!)
+    // - Continuous weathered oak grain flows cleanly parallel to EACH diagonal roof leg on BOTH front & edge faces!
+    const eaveReach = halfD + 0.048;
     const eaveY = ridgeH - (ridgeH / halfD) * eaveReach;
-    const bargeTopOff = (thickness * 0.5) / Math.cos(slopeAng) - 0.004;
-    const bargeH = 0.068;
+    const bargeTopOff = (thickness * 0.5) / Math.cos(slopeAng) - 0.002;
+    const bargeH = 0.076;
     const tz = Math.cos(slopeAng);
     const ty = -Math.sin(slopeAng);
     const nz = -Math.sin(slopeAng);
@@ -468,46 +750,81 @@ export function buildArchitecture(
     const ridgeTopY = ridgeH + bargeTopOff;
     const eaveTopY = eaveY + bargeTopOff;
     const innerApexY = ridgeTopY - bargeH / Math.cos(slopeAng);
+    const bargeThick = 0.068;
 
-    const bargeShape = new THREE.Shape();
-    bargeShape.moveTo(-eaveReach, eaveTopY);
-    bargeShape.lineTo(0, ridgeTopY);
-    bargeShape.lineTo(eaveReach, eaveTopY);
-    bargeShape.lineTo(eaveReach + nz * bargeH, eaveTopY + ny * bargeH);
-    bargeShape.lineTo(0, innerApexY);
-    bargeShape.lineTo(-(eaveReach + nz * bargeH), eaveTopY + ny * bargeH);
-    bargeShape.closePath();
-
-    const bargeThick = 0.056;
-    const bargeGeo = track(new THREE.ExtrudeGeometry(bargeShape, { depth: bargeThick, bevelEnabled: false }));
-    bargeGeo.rotateY(Math.PI / 2);
-    bargeGeo.translate(-bargeThick * 0.5, 0, 0);
-    // Re-project UVs along each sloped timber leg so continuous wood grain runs parallel to the beam!
-    {
-      const bPos = bargeGeo.attributes.position;
-      const bUv = bargeGeo.attributes.uv;
+    const makeBargeLegGeo = (legSign: 1 | -1) => {
+      const sh = new THREE.Shape();
+      // Right leg (+1): z in [0 .. +eaveReach]; Left leg (-1): z in [-eaveReach .. 0]
+      if (legSign === 1) {
+        sh.moveTo(0, ridgeTopY);
+        sh.lineTo(eaveReach, eaveTopY);
+        sh.lineTo(eaveReach + nz * bargeH, eaveTopY + ny * bargeH);
+        sh.lineTo(0, innerApexY);
+      } else {
+        sh.moveTo(0, ridgeTopY);
+        sh.lineTo(0, innerApexY);
+        sh.lineTo(-(eaveReach + nz * bargeH), eaveTopY + ny * bargeH);
+        sh.lineTo(-eaveReach, eaveTopY);
+      }
+      sh.closePath();
+      const geo = track(new THREE.ExtrudeGeometry(sh, { depth: bargeThick, bevelEnabled: false }));
+      geo.rotateY(Math.PI / 2);
+      geo.translate(-bargeThick * 0.5, 0, 0);
+      geo.computeVertexNormals();
+      // Project crisp physical meter UVs strictly along this diagonal leg (U = along roof slope, V = across beam thickness!)
+      const bPos = geo.attributes.position;
+      const bNrm = geo.attributes.normal;
+      const bUv = geo.attributes.uv;
       for (let i = 0; i < bPos.count; i++) {
         const bx = bPos.getX(i);
         const by = bPos.getY(i);
         const bz = bPos.getZ(i);
-        const sZ = Math.abs(bz);
+        const bnx = Math.abs(bNrm.getX(i));
+        const sZ = bz * legSign;
         const along = sZ * tz + (by - ridgeTopY) * ty;
         const across = sZ * nz + (by - ridgeTopY) * ny;
-        bUv.setXY(i, along * 1.15, (across + bx * 0.85) * 4.5);
+        // Front/back faces (bnx > 0.5) map across-beam to V; top/underside edge faces map X-thickness to V!
+        const vCoord = bnx > 0.5 ? across : bx;
+        bUv.setXY(i, along * 1.45 + (legSign > 0 ? 0.13 : 0.61), vCoord * 2.4);
       }
       bUv.needsUpdate = true;
-    }
+      return geo;
+    };
+
+    const bargeLegRight = makeBargeLegGeo(1);
+    const bargeLegLeft = makeBargeLegGeo(-1);
     for (const sign of [-1, 1]) {
-      const barge = new THREE.Mesh(bargeGeo, woodMat);
-      barge.position.set(sign * (roofW * 0.5 - 0.002), 0, 0);
-      barge.castShadow = true;
-      barge.receiveShadow = true;
-      g.add(barge);
+      const gx = sign * (roofW * 0.5 - 0.002);
+      const bR = new THREE.Mesh(bargeLegRight, woodMat);
+      bR.position.set(gx, 0, 0);
+      bR.castShadow = true;
+      bR.receiveShadow = true;
+      const bL = new THREE.Mesh(bargeLegLeft, woodMat);
+      bL.position.set(gx, 0, 0);
+      bL.castShadow = true;
+      bL.receiveShadow = true;
+      g.add(bR, bL);
     }
 
     // Solid weathered ridge timber beam capping the mitered bargeboard peak & projecting subtly at each gable
-    // (matches the miniature cottage reference — ONE clean wooden ridge beam with zero overlapping tiles!)
-    const ridgeBeamGeo = track(new THREE.BoxGeometry(roofW + 0.088, 0.068, 0.072));
+    const ridgeBeamLen = roofW + 0.096;
+    const ridgeBeamGeo = track(new THREE.BoxGeometry(ridgeBeamLen, 0.070, 0.074));
+    {
+      const rPos = ridgeBeamGeo.attributes.position;
+      const rNrm = ridgeBeamGeo.attributes.normal;
+      const rUv = ridgeBeamGeo.attributes.uv;
+      for (let i = 0; i < rPos.count; i++) {
+        const rx = rPos.getX(i), ry = rPos.getY(i), rz = rPos.getZ(i);
+        if (Math.abs(rNrm.getX(i)) > 0.5) {
+          rUv.setXY(i, rz * 2.4, ry * 2.4);
+        } else if (Math.abs(rNrm.getY(i)) > 0.5) {
+          rUv.setXY(i, rx * 1.45, rz * 2.4);
+        } else {
+          rUv.setXY(i, rx * 1.45, ry * 2.4);
+        }
+      }
+      rUv.needsUpdate = true;
+    }
     const ridgeBeam = new THREE.Mesh(ridgeBeamGeo, woodMat);
     ridgeBeam.position.set(0, ridgeH + bargeTopOff + 0.008, 0);
     ridgeBeam.castShadow = true;
@@ -518,12 +835,13 @@ export function buildArchitecture(
     return g;
   }
 
-  // Batched handcrafted 3D architectural details (windows, doors, ironwork, stone trim & quoins -> 4 draw calls!)
+  // Batched handcrafted 3D architectural details (windows, doors, ironwork, stone trim & sill moss -> 5 draw calls!)
   const unitBoxGeo = track(new THREE.BoxGeometry(1, 1, 1));
   const woodFrameMats: THREE.Matrix4[] = [];
   const glowPaneMats: THREE.Matrix4[] = [];
   const stoneTrimMats: THREE.Matrix4[] = [];
   const ironMats: THREE.Matrix4[] = [];
+  const sillMossMats: THREE.Matrix4[] = [];
   const helperObj = new THREE.Object3D();
 
   const pushLocalBox = (
@@ -551,26 +869,29 @@ export function buildArchitecture(
     parent: THREE.Group,
     x: number, y: number, z: number,
     rotY: number,
-    w = 0.21, h = 0.23,
+    w = 0.22, h = 0.24,
     shutters = false
   ) {
     parent.updateMatrixWorld(true);
-    const frameT = 0.028;
-    const frameD = 0.072;
-    // Deep recessed weathered timber sill & thick projecting lintel (matching detailed window reference!)
-    pushLocalBox(woodFrameMats, parent, x, y, z, rotY, 0, -h * 0.5 - 0.028, 0.032, w + 0.10, 0.036, 0.105);
-    pushLocalBox(woodFrameMats, parent, x, y, z, rotY, 0, h * 0.5 + 0.030, 0.024, w + 0.11, 0.044, 0.088);
-    // Deep 4-piece recessed oak window casing casting authentic interior shadow around the glowing glass!
-    pushLocalBox(woodFrameMats, parent, x, y, z, rotY, -w * 0.5, 0, 0.018, frameT, h + frameT, frameD);
-    pushLocalBox(woodFrameMats, parent, x, y, z, rotY, w * 0.5, 0, 0.018, frameT, h + frameT, frameD);
-    pushLocalBox(woodFrameMats, parent, x, y, z, rotY, 0, h * 0.5, 0.018, w + frameT, frameT, frameD);
-    pushLocalBox(woodFrameMats, parent, x, y, z, rotY, 0, -h * 0.5, 0.018, w + frameT, frameT, frameD);
-    // Deeply recessed warm glowing hearth-lit glass pane
-    pushLocalBox(glowPaneMats, parent, x, y, z, rotY, 0, 0, 0.008, w - 0.018, h - 0.018, 0.020);
-    // Crisp slender 6-pane leaded dark-wood mullions (1 vertical + 2 horizontal bars!)
-    pushLocalBox(woodFrameMats, parent, x, y, z, rotY, 0, 0, 0.026, 0.014, h - 0.01, 0.020);
-    pushLocalBox(woodFrameMats, parent, x, y, z, rotY, 0, h * 0.17, 0.026, w - 0.01, 0.012, 0.020);
-    pushLocalBox(woodFrameMats, parent, x, y, z, rotY, 0, -h * 0.17, 0.026, w - 0.01, 0.012, 0.020);
+    const frameT = 0.030;
+    const frameD = 0.088;
+    // Chunky projecting horizontal weathered oak lintel & windowsill overhanging past the jambs (exact reference craft!)
+    pushLocalBox(woodFrameMats, parent, x, y, z, rotY, 0, -h * 0.5 - 0.028, 0.036, w + 0.115, 0.038, 0.116);
+    pushLocalBox(woodFrameMats, parent, x, y, z, rotY, 0, h * 0.5 + 0.030, 0.028, w + 0.125, 0.046, 0.098);
+    // Deep rugged outer vertical jambs & recessed top/bottom casing rails framing the shadowed reveal!
+    pushLocalBox(woodFrameMats, parent, x, y, z, rotY, -w * 0.5, 0, 0.020, frameT, h + 0.024, frameD);
+    pushLocalBox(woodFrameMats, parent, x, y, z, rotY, w * 0.5, 0, 0.020, frameT, h + 0.024, frameD);
+    pushLocalBox(woodFrameMats, parent, x, y, z, rotY, 0, h * 0.5, 0.016, w, 0.020, frameD * 0.86);
+    pushLocalBox(woodFrameMats, parent, x, y, z, rotY, 0, -h * 0.5, 0.016, w, 0.020, frameD * 0.86);
+    // Deeply recessed glowing parallax hearth-lit curtained glass pane (recessed inside the timber casing!)
+    pushLocalBox(glowPaneMats, parent, x, y, z, rotY, 0, 0, 0.006, w - 0.022, h - 0.022, 0.014);
+    // Crisp recessed 4-pane (2x2) slender oak mullions (vertical center stile + horizontal cross muntin matching reference!)
+    pushLocalBox(woodFrameMats, parent, x, y, z, rotY, 0, 0, 0.019, 0.015, h - 0.014, 0.022);
+    pushLocalBox(woodFrameMats, parent, x, y, z, rotY, 0, 0, 0.019, w - 0.014, 0.014, 0.022);
+    // Tiny lush emerald moss tufts tucked naturally along the top ledge of the wooden windowsill!
+    for (const mOff of [-w * 0.30, w * 0.24]) {
+      pushLocalBox(sillMossMats, parent, x, y, z, rotY, mOff, -h * 0.5 - 0.004, 0.064, 0.65, 0.36, 0.52);
+    }
     // Open flanking recessed-panel weathered wooden shutters solidly embedded into stone facade (ZERO air gap!)
     if (shutters) {
       const shW = w * 0.48;
@@ -636,16 +957,30 @@ export function buildArchitecture(
     }
   }
 
-  // Shared continuous sculpted stone material: bright sunlit weathered medieval limestone + aligned flagstone tops!
+  // Shared continuous sculpted stone material: forged fractured fieldstone walls + ancient cracked flagstone tops!
   const sculptedMasonryMat = applyTriplanarPBR(
     track(new THREE.MeshStandardMaterial({
       color: 0xffffff,
       vertexColors: true,
-      roughness: 0.78,
+      roughness: 0.84,
       metalness: 0.02,
-      envMapIntensity: 0.45,
+      envMapIntensity: 0.38,
     })),
-    { procMode: 'masonry', scale: 1.55, stoneRows: 22.5, masonryMood: 0.14, bumpStrength: 1.05, topMoss: 0.24, mossSlope: 0.62, microGrain: 0.32, mossColor: [0.15, 0.25, 0.04] }
+    {
+      procMode: 'masonry',
+      scale: 1.75,
+      topScaleRatio: 0.86,
+      masonryMood: 0.16,
+      bumpStrength: 0.92,
+      pbrNormalScale: 0.98,
+      pbrGain: 1.30,
+      topMoss: 0.20,
+      mossSlope: 0.62,
+      microGrain: 0.30,
+      mossColor: [0.15, 0.25, 0.04],
+      pbrSet: textures.pbr.stoneWall,
+      topPbrSet: textures.pbr.stoneFlagstone,
+    }
   );
 
   // Helper: continuous sculpted 3D displaced-stone chimney tier with fine stacked dry-stone blocks (matches chimney reference!)
@@ -731,12 +1066,13 @@ export function buildArchitecture(
   mhBody.receiveShadow = true;
   mainHouse.add(mhBody);
 
-  const mhRoof = buildPitchedRoof(mhW, mhD, 0.90, roofMat, gableWoodMat, 'golden', 411);
+  const mhRoof = buildPitchedRoof(mhW, mhD, 0.90, roofMat, stoneMat, 'golden', 411);
   mhRoof.position.y = mhH;
   mainHouse.add(mhRoof);
 
-  // Horizontal weathered timber stringcourse cornice beam between 1st & 2nd floor (matching cottage reference!)
-  const mhBand = new THREE.Mesh(track(new THREE.BoxGeometry(mhW + 0.08, 0.068, 0.068)), woodMat);
+  // Horizontal weathered timber stringcourse cornice beam between 1st & 2nd floor (exact lengthwise horizontal grain!)
+  const mhBand = new THREE.Mesh(unitBoxGeo, frameWoodMat);
+  mhBand.scale.set(mhW + 0.08, 0.068, 0.068);
   mhBand.position.set(0, 0.67, mhD * 0.5 + 0.018);
   mhBand.castShadow = true;
   mhBand.receiveShadow = true;
@@ -752,14 +1088,28 @@ export function buildArchitecture(
   addWindow(mainHouse, -0.52, 0.39, mhD * 0.5, 0, 0.20, 0.23, false);
   addDoor(mainHouse, 0.14, 0.33, mhD * 0.5, 0, 0.30, 0.56);
   addWindow(mainHouse, 0.66, 0.40, mhD * 0.5, 0, 0.19, 0.21, false);
+  // Cozy glowing attic window tucked inside the right (+X) stone gable peak!
+  addWindow(mainHouse, mhW * 0.5 - 0.008, mhH + 0.32, 0.0, Math.PI / 2, 0.21, 0.22, false);
   addCornerQuoins(mainHouse, mhW, mhH, mhD, 101);
+
+  // Climbing English Ivy tendrils framing the main stone cottage corners & facade windows!
+  const mainHouseIvy = buildCastleBotanicalIvy(
+    [
+      { x0: -mhW * 0.5 + 0.14, yTop: mhH - 0.06, yBot: 0.08, z0: mhD * 0.5 + 0.006, nx: 0, nz: 1, spreadX: 0.18, spreadZ: 0, stems: 5, diagX: 0.06 },
+      { x0: mhW * 0.5 - 0.12, yTop: mhH - 0.06, yBot: 0.10, z0: mhD * 0.5 + 0.006, nx: 0, nz: 1, spreadX: 0.16, spreadZ: 0, stems: 4, diagX: -0.05 },
+      { x0: mhW * 0.5 + 0.004, yTop: mhH + 0.52, yBot: 0.25, z0: 0.36, nx: 1, nz: 0, spreadX: 0, spreadZ: 0.18, stems: 5, diagZ: -0.08 },
+    ],
+    track,
+    8121
+  );
+  mainHouse.add(mainHouseIvy);
 
   scene.add(mainHouse);
   mainHouse.updateMatrixWorld(true);
   const chimney1Top = new THREE.Vector3(-mhW * 0.5 - 0.02, 2.25, 0.0).applyMatrix4(mainHouse.matrixWorld);
 
   // =========================================================================
-  // 2. FRONT-LEFT SMALLER COTTAGE (weathered algae-stained timber gable + 3D roof moss!)
+  // 2. FRONT-LEFT SMALLER COTTAGE (continuous stone gable + mitered timber bargeboards + ivy!)
   // =========================================================================
   const frontHouse = new THREE.Group();
   const fhX = LAYOUT.cottage.x, fhZ = LAYOUT.cottage.z;
@@ -774,8 +1124,8 @@ export function buildArchitecture(
   fhBody.receiveShadow = true;
   frontHouse.add(fhBody);
 
-  // Weathered algae-stained vertical timber gable + dark shingle roof with 3D emerald moss blanket!
-  const fhRoof = buildPitchedRoof(fhW, fhD, 0.73, darkRoofMat, gableWoodMat, 'emerald', 522);
+  // Continuous weathered stone masonry gable framed by heavy slope-aligned oak bargeboards!
+  const fhRoof = buildPitchedRoof(fhW, fhD, 0.73, darkRoofMat, stoneMat, 'emerald', 522);
   fhRoof.position.y = fhH;
   frontHouse.add(fhRoof);
 
@@ -783,8 +1133,26 @@ export function buildArchitecture(
   addStoneChimneyTier(frontHouse, -fhW * 0.36, 0.86, -0.14, 0.28, 1.54, 0.30, 703, true);
 
   addDoor(frontHouse, fhW * 0.5, 0.31, 0.06, Math.PI / 2, 0.28, 0.52);
-  addWindow(frontHouse, -0.24, 0.38, fhD * 0.5, 0, 0.19, 0.20, false);
+  // Cozy glowing attic gable window right above the front cottage gable doorway (matching Reference Image 2!)
+  addWindow(frontHouse, fhW * 0.5 - 0.008, fhH + 0.26, 0.0, Math.PI / 2, 0.20, 0.21, false);
+  // Warm cottage front window framed by climbing ivy vines (matching Reference Image 1!)
+  addWindow(frontHouse, -0.22, 0.40, fhD * 0.5, 0, 0.23, 0.25, false);
   addCornerQuoins(frontHouse, fhW, fhH, fhD, 202);
+
+  // Botanical English Ivy cascading down the stone cottage facade & gable corners around the windows!
+  const frontHouseIvy = buildCastleBotanicalIvy(
+    [
+      // Front (+Z) facade flanking the warm window left & right (leaving window glass completely clear!)
+      { x0: 0.16, yTop: fhH - 0.02, yBot: 0.06, z0: fhD * 0.5 + 0.006, nx: 0, nz: 1, spreadX: 0.22, spreadZ: 0, stems: 6, diagX: 0.08 },
+      { x0: -0.56, yTop: fhH - 0.04, yBot: 0.08, z0: fhD * 0.5 + 0.006, nx: 0, nz: 1, spreadX: 0.18, spreadZ: 0, stems: 5, diagX: 0.06 },
+      // Front-right (+X) stone gable framing the cozy attic window & door!
+      { x0: fhW * 0.5 + 0.004, yTop: fhH + 0.44, yBot: 0.10, z0: -0.34, nx: 1, nz: 0, spreadX: 0, spreadZ: 0.16, stems: 5, diagZ: 0.09 },
+      { x0: fhW * 0.5 + 0.004, yTop: fhH + 0.38, yBot: 0.14, z0: 0.38, nx: 1, nz: 0, spreadX: 0, spreadZ: 0.16, stems: 5, diagZ: -0.07 },
+    ],
+    track,
+    8237
+  );
+  frontHouse.add(frontHouseIvy);
 
   scene.add(frontHouse);
   frontHouse.updateMatrixWorld(true);
@@ -828,7 +1196,7 @@ export function buildArchitecture(
       }
     }
   }
-  const fenceInst = new THREE.InstancedMesh(unitBoxGeo, woodMat, fenceMatrices.length);
+  const fenceInst = new THREE.InstancedMesh(unitBoxGeo, frameWoodMat, fenceMatrices.length);
   fenceInst.castShadow = true;
   fenceMatrices.forEach((m, i) => fenceInst.setMatrixAt(i, m));
   fenceInst.instanceMatrix.needsUpdate = true;
@@ -850,12 +1218,12 @@ export function buildArchitecture(
   wmBody.receiveShadow = true;
   mill.add(wmBody);
 
-  // Timber plank gable end triangle + 3D emerald roof moss blanket on watermill!
-  const wmRoof = buildPitchedRoof(wmW, wmD, 0.76, darkRoofMat, gableWoodMat, 'emerald', 633);
+  // Continuous stone masonry gable + mitered weathered oak bargeboards + 3D emerald roof moss blanket!
+  const wmRoof = buildPitchedRoof(wmW, wmD, 0.76, darkRoofMat, stoneMat, 'emerald', 633);
   wmRoof.position.y = wmH;
   mill.add(wmRoof);
 
-  addWindow(mill, 0.18, 0.42, wmD * 0.5, 0, 0.21, 0.21);
+  addWindow(mill, 0.18, 0.42, wmD * 0.5, 0, 0.22, 0.23);
   addDoor(mill, -0.42, 0.31, wmD * 0.5, 0, 0.28, 0.52);
   addCornerQuoins(mill, wmW, wmH, wmD, 303);
 
@@ -893,7 +1261,7 @@ export function buildArchitecture(
     dummy.updateMatrix();
     wheelBits.push(dummy.matrix.clone());
   }
-  const wheelInst = new THREE.InstancedMesh(unitBoxGeo, woodMat, wheelBits.length);
+  const wheelInst = new THREE.InstancedMesh(unitBoxGeo, frameWoodMat, wheelBits.length);
   wheelInst.castShadow = true;
   wheelBits.forEach((m, i) => wheelInst.setMatrixAt(i, m));
   wheelInst.instanceMatrix.needsUpdate = true;
@@ -901,112 +1269,192 @@ export function buildArchitecture(
   mill.add(wheelGroup);
 
   // =========================================================================
-  // 3b. OVERSHOT MILLRACE AQUEDUCT FLUME + FALLING WATER STREAM + STONE TAILRACE TO RIVER!
+  // 3b. PLAUSIBLE BREASTSHOT MILLRACE: UPPER-RIVER LEAT -> LOW TIMBER SLUICE CHUTE -> WHEEL -> MILLPOND -> LOWER RIVER!
   // =========================================================================
-  // Makes the watermill 100% physically believable: timber flume delivers hillside water over the
-  // top wheel buckets -> pouring water curtain splashes into stone wheel pit -> tailrace flows into river!
+  // 100% physically believable hydrology (ZERO magic freestanding stone tower!):
+  // Water diverts from the upper river above the waterfall (Y ~1.15m) through a rustic oak sluice headgate,
+  // flows downhill along a mossy stone-lined earthen mill leat (1.15m -> 1.055m), enters a low weathered
+  // oak breastshot chute embedded in the grassy bank, pours onto the lower-rear wheel paddles (pushing the
+  // wheel forward in its exact -rotation.x direction!), splashes into the millpond (~0.85m), and returns to
+  // the lower river (~0.79m) via the tailrace!
   const flumeX = wmW * 0.5 + 0.195;
-  const flumeY = 1.08;
-  const flumeLen = 1.55;
-  const flumeZCenter = -0.74;
-  // ONE unified watertight U-shaped wooden aqueduct trough (clear of gable bargeboard, ZERO air gaps or coplanar overlap!)
-  const flumeShape = new THREE.Shape();
-  flumeShape.moveTo(-0.11, -0.02);
-  flumeShape.lineTo(0.11, -0.02);
-  flumeShape.lineTo(0.11, 0.11);
-  flumeShape.lineTo(0.082, 0.11);
-  flumeShape.lineTo(0.082, 0.02);
-  flumeShape.lineTo(-0.082, 0.02);
-  flumeShape.lineTo(-0.082, 0.11);
-  flumeShape.lineTo(-0.11, 0.11);
-  flumeShape.closePath();
-  const flumeGeo = track(new THREE.ExtrudeGeometry(flumeShape, { depth: flumeLen, bevelEnabled: false }));
-  flumeGeo.translate(0, 0, -flumeLen * 0.5);
-  const flumeTrough = new THREE.Mesh(flumeGeo, woodMat);
-  flumeTrough.name = 'millAqueductTrough';
-  flumeTrough.position.set(flumeX, flumeY, flumeZCenter);
-  flumeTrough.rotation.x = 0.055;
-  flumeTrough.castShadow = true;
-  flumeTrough.receiveShadow = true;
+  const chuteStartY = getHeadraceWaterY(1.0) - wmY; // exact mill-local Y matching end of carved headrace (~0.14m)!
+  const chuteEndY = chuteStartY - 0.045;            // gentle downhill breastshot drop right onto rear wheel paddles!
+  const chuteZBack = -0.98;                         // meets HEADRACE end [-0.39, -1.13] cleanly inside grassy bank!
+  const chuteZFront = -0.34;                        // stops just clear of spinning wheel paddles (wheelR=0.52 at z=0.06)!
+  const chuteLen = chuteZFront - chuteZBack;        // 0.64 m
+  const chuteZMid = (chuteZBack + chuteZFront) * 0.5;
+  const chuteYMid = (chuteStartY + chuteEndY) * 0.5;
+  const chuteTilt = Math.atan2(chuteStartY - chuteEndY, chuteLen);
 
-  // Timber trestle cross-cap + legs solidly embedded INTO trough underside (no floating gap, non-coplanar faces!)
-  const trestleCap = new THREE.Mesh(track(new THREE.BoxGeometry(0.30, 0.064, 0.088)), woodMat);
-  trestleCap.position.set(flumeX, flumeY - 0.044, -0.82);
-  trestleCap.castShadow = true;
-  const trestleA = new THREE.Mesh(track(new THREE.BoxGeometry(0.064, 1.08, 0.064)), woodMat);
-  trestleA.position.set(flumeX - 0.108, 0.49, -0.82);
-  trestleA.castShadow = true;
-  const trestleB = new THREE.Mesh(track(new THREE.BoxGeometry(0.064, 1.08, 0.064)), woodMat);
-  trestleB.position.set(flumeX + 0.108, 0.49, -0.82);
-  trestleB.castShadow = true;
-  const trestleCross = new THREE.Mesh(track(new THREE.BoxGeometry(0.24, 0.052, 0.044)), woodMat);
-  trestleCross.position.set(flumeX, 0.58, -0.82);
+  // Low weathered oak U-shaped breastshot sluice chute (using frameWoodMat for exact lengthwise grain!)
+  const chuteFloor = new THREE.Mesh(unitBoxGeo, frameWoodMat);
+  chuteFloor.scale.set(0.26, 0.036, chuteLen);
+  chuteFloor.position.set(flumeX, chuteYMid - 0.035, chuteZMid);
+  chuteFloor.rotation.x = chuteTilt;
+  chuteFloor.castShadow = true;
+  chuteFloor.receiveShadow = true;
 
-  // Mossy sculpted stone springhead culvert pier grounding the uphill rear end of the aqueduct flume!
-  const intakePier = new THREE.Mesh(
-    track(createSculptedMasonryBox(0.46, 1.38, 0.44, { courseH: 0.085, stoneW: 0.14, relief: 0.018, mossTop: 0.75, seed: 809 })),
-    castleStoneMat
+  const chuteWallL = new THREE.Mesh(unitBoxGeo, frameWoodMat);
+  chuteWallL.scale.set(0.036, 0.145, chuteLen + 0.04);
+  chuteWallL.position.set(flumeX - 0.112, chuteYMid + 0.025, chuteZMid);
+  chuteWallL.rotation.x = chuteTilt;
+  chuteWallL.castShadow = true;
+  chuteWallL.receiveShadow = true;
+
+  const chuteWallR = new THREE.Mesh(unitBoxGeo, frameWoodMat);
+  chuteWallR.scale.set(0.036, 0.145, chuteLen + 0.04);
+  chuteWallR.position.set(flumeX + 0.112, chuteYMid + 0.025, chuteZMid);
+  chuteWallR.rotation.x = chuteTilt;
+  chuteWallR.castShadow = true;
+  chuteWallR.receiveShadow = true;
+
+  // Low weathered timber yoke & sluice control paddle framing the chute entry in the mossy embankment
+  const chutePostL = new THREE.Mesh(unitBoxGeo, frameWoodMat);
+  chutePostL.scale.set(0.048, 0.42, 0.048);
+  chutePostL.position.set(flumeX - 0.135, chuteStartY + 0.12, chuteZBack + 0.10);
+  chutePostL.castShadow = true;
+  const chutePostR = new THREE.Mesh(unitBoxGeo, frameWoodMat);
+  chutePostR.scale.set(0.048, 0.42, 0.048);
+  chutePostR.position.set(flumeX + 0.135, chuteStartY + 0.12, chuteZBack + 0.10);
+  chutePostR.castShadow = true;
+  const chuteTopBar = new THREE.Mesh(unitBoxGeo, frameWoodMat);
+  chuteTopBar.scale.set(0.35, 0.044, 0.056);
+  chuteTopBar.position.set(flumeX, chuteStartY + 0.32, chuteZBack + 0.10);
+  chuteTopBar.castShadow = true;
+  // Low timber support sill resting solidly across the wheel-pit rim under the chute spout
+  const chuteBearer = new THREE.Mesh(unitBoxGeo, frameWoodMat);
+  chuteBearer.scale.set(0.32, 0.052, 0.068);
+  chuteBearer.position.set(flumeX, chuteEndY - 0.065, chuteZFront - 0.12);
+  chuteBearer.castShadow = true;
+
+  // Natural mossy stream granite material shared by millpond/headrace/tailrace boulders & chute culvert cheeks
+  const pondWaterY = getTailraceWaterY(0.0);
+  const streamRockMat = applyTriplanarPBR(
+    track(new THREE.MeshStandardMaterial({
+      color: 0xbcb8ae,
+      roughness: 0.84,
+      metalness: 0.02,
+      envMapIntensity: 0.42,
+    })),
+    { procMode: 'rock', scale: 2.2, bumpStrength: 0.92, topMoss: 0.34, mossSlope: 0.56, wetY: pondWaterY + 0.14, microGrain: 0.34 }
   );
-  intakePier.name = 'millAqueductIntakePier';
-  intakePier.position.set(flumeX, 0.62, flumeZCenter - flumeLen * 0.5 - 0.12);
-  intakePier.castShadow = true;
-  intakePier.receiveShadow = true;
 
-  mill.add(flumeTrough, trestleCap, trestleA, trestleB, trestleCross, intakePier);
+  // Two low dark wet mossy granite culvert boulders embedding the wooden chute mouth naturally into the grassy bank!
+  const culvertStoneGeo = track(createFracturedRockGeo(0.14, 809, 2, 0.36));
+  const culvertL = new THREE.Mesh(culvertStoneGeo, streamRockMat);
+  culvertL.scale.set(0.86, 0.92, 1.32);
+  culvertL.position.set(flumeX - 0.19, chuteStartY - 0.045, chuteZBack + 0.04);
+  culvertL.castShadow = true;
+  culvertL.receiveShadow = true;
+  const culvertR = new THREE.Mesh(culvertStoneGeo, streamRockMat);
+  culvertR.scale.set(0.86, 0.92, 1.32);
+  culvertR.position.set(flumeX + 0.19, chuteStartY - 0.045, chuteZBack + 0.04);
+  culvertR.castShadow = true;
+  culvertR.receiveShadow = true;
+
+  mill.add(chuteFloor, chuteWallL, chuteWallR, chutePostL, chutePostR, chuteTopBar, chuteBearer, culvertL, culvertR);
 
   // The mill water is the river's water: same material, so the colour and foam always match.
   const millWaterMat = water.material;
 
-  // Flowing water inside overhead trough
-  const flumeWaterGeo = track(new THREE.PlaneGeometry(0.156, flumeLen - 0.04, 4, 16));
-  // The plane's uv.y = 1 edge is the intake end, so the water runs from 1 to 0.
-  addWaterAttributes(flumeWaterGeo, { turb: 0.3, depth: 0.25, width: 0.156, length: flumeLen, reversed: true });
+  // Flowing rushing water inside the low timber breastshot chute (built in mill-local space so normals point +Y!)
+  const flumeWaterGeo = track(new THREE.PlaneGeometry(0.194, chuteLen + 0.04, 4, 16));
+  {
+    const fp = flumeWaterGeo.attributes.position;
+    const halfFLen = (chuteLen + 0.04) * 0.5;
+    for (let i = 0; i < fp.count; i++) {
+      const py = fp.getY(i); // +halfFLen back -> -halfFLen front
+      const t = (halfFLen - py) / (chuteLen + 0.04); // 0 at chute mouth -> 1 at chute spout lip
+      const z = (chuteZBack - 0.02) + t * (chuteLen + 0.04);
+      const y = (chuteStartY + 0.014) * (1 - t) + (chuteEndY + 0.026) * t;
+      fp.setXYZ(i, fp.getX(i), y, z);
+    }
+    flumeWaterGeo.computeVertexNormals();
+  }
+  addWaterAttributes(flumeWaterGeo, {
+    turb: (along) => 0.14 + 0.26 * along,
+    depth: 0.28,
+    width: 0.24,
+    length: chuteLen + 0.04,
+    reversed: true,
+  });
+  // Feather entry edge seamlessly into the turquoise headrace stream so ZERO rectangular seam appears!
+  {
+    const fUv = flumeWaterGeo.attributes.uv;
+    const fDepth = flumeWaterGeo.attributes.aDepth as THREE.BufferAttribute;
+    for (let k = 0; k < fUv.count; k++) {
+      const along = 1.0 - fUv.getY(k); // 0 at chute mouth -> 1 at spout
+      fDepth.setX(k, fDepth.getX(k) * smoothstep(0.0, 0.18, along));
+    }
+    fDepth.needsUpdate = true;
+  }
   const flumeWater = new THREE.Mesh(flumeWaterGeo, millWaterMat);
-  flumeWater.rotation.x = -Math.PI / 2 + 0.055;
-  flumeWater.position.set(flumeX, flumeY + 0.046, flumeZCenter);
+  flumeWater.name = 'millChuteWater';
+  flumeWater.position.set(flumeX, 0.0, 0.0);
+  flumeWater.renderOrder = 1;
   mill.add(flumeWater);
 
-  // Curved falling waterfall arc pouring from flume lip onto wheel buckets & down into the pit!
-  const pourGeo = track(new THREE.PlaneGeometry(0.16, 1.05, 6, 18));
+  // Curved frothy breastshot waterfall pour spilling from chute lip onto lower-rear wheel paddles -> millpond!
+  const pourGeo = track(new THREE.PlaneGeometry(0.190, 0.38, 6, 14));
   const pp = pourGeo.attributes.position;
+  const pondLocalY = pondWaterY - wmY;
   for (let i = 0; i < pp.count; i++) {
-    const py = pp.getY(i); // +0.525 top -> -0.525 bottom
-    const t = (0.525 - py) / 1.05; // 0 at spout lip -> 1 at wheel pit
-    const arcZ = 0.02 + Math.sin(t * Math.PI * 0.72) * 0.52;
-    const arcY = 1.08 - t * t * 1.04;
+    const py = pp.getY(i); // +0.19 top -> -0.19 bottom
+    const t = (0.19 - py) / 0.38; // 0 at chute lip -> 1 at millpond surface
+    const arcZ = (chuteZFront + 0.01) + t * 0.32;
+    const arcY = (chuteEndY + 0.026) - t * t * Math.max(0.16, (chuteEndY + 0.028) - pondLocalY + 0.02);
     pp.setXYZ(i, pp.getX(i), arcY, arcZ);
   }
   pourGeo.computeVertexNormals();
-  // A falling sheet, not a white band: clear at the flume lip, breaking into white strands on the way down.
-  // The pattern width is wider than the strip so that several strands fit across it.
-  addWaterAttributes(pourGeo, { turb: (along) => 0.2 + 0.7 * along * along, fall: 1, depth: 0.2, width: 0.5, length: 1.05, reversed: true });
+  addWaterAttributes(pourGeo, {
+    turb: (along) => 0.24 + 0.42 * along,
+    fall: 1,
+    depth: 0.28,
+    width: 0.32,
+    length: 0.40,
+    reversed: true,
+  });
+  // Feather bottom splash edge smoothly into the millpond surface (ZERO sharp corner peeking below the wheel!)
+  {
+    const pUv = pourGeo.attributes.uv;
+    const pDepth = pourGeo.attributes.aDepth as THREE.BufferAttribute;
+    for (let k = 0; k < pUv.count; k++) {
+      const along = 1.0 - pUv.getY(k); // 0 at chute lip -> 1 at millpond
+      pDepth.setX(k, pDepth.getX(k) * (1.0 - smoothstep(0.74, 1.0, along)));
+    }
+    pDepth.needsUpdate = true;
+  }
   const pourMesh = new THREE.Mesh(pourGeo, millWaterMat);
   pourMesh.name = 'millracePourCurtain';
   pourMesh.position.set(flumeX, 0.0, 0.0);
+  pourMesh.renderOrder = 1;
   mill.add(pourMesh);
 
-  // Mossy stone wheel-pit curb along mill foundation side (leaving outer river-exit side completely open to tailrace!)
-  const pitWallGeo = track(createSculptedMasonryBox(0.08, 0.20, 1.05, { courseH: 0.06, stoneW: 0.11, relief: 0.012, mossTop: 0.55, seed: 641 }));
+  // Mossy stone wheel-pit foundation curb extending solidly down into the millpond floor!
+  const pitWallGeo = track(createSculptedMasonryBox(0.10, 0.44, 1.24, { courseH: 0.06, stoneW: 0.11, relief: 0.012, mossTop: 0.55, seed: 641 }));
   const pitWallL = new THREE.Mesh(pitWallGeo, sculptedMasonryMat);
-  pitWallL.position.set(flumeX - 0.17, 0.05, 0.10);
+  pitWallL.position.set(flumeX - 0.18, -0.06, 0.06);
   mill.add(pitWallL);
 
   scene.add(mill);
   mill.updateMatrixWorld(true);
 
-  // Droplets where the pour hits the wheel pit, thrown toward the tailrace.
+  // Droplets where the breastshot pour hits the spinning paddles & millpond, thrown forward toward the tailrace.
   {
-    const pit = mill.localToWorld(new THREE.Vector3(flumeX, 0.1, 0.42));
+    const pit = mill.localToWorld(new THREE.Vector3(flumeX, pondLocalY + 0.05, -0.05));
     const out = new THREE.Vector3(TAILRACE[1][0] - TAILRACE[0][0], 0, TAILRACE[1][1] - TAILRACE[0][1]).normalize();
-    particles.addSplash(pit.x, pit.y, pit.z, 0.14, 90, 0.75, out.x, out.z);
+    particles.addSplash(pit.x, pit.y, pit.z, 0.18, 95, 0.68, out.x, out.z);
   }
 
-  // Curved mossy stone-lined TAILRACE STREAM carrying splashing wheel water straight into the main river!
+  // Unified seamless MILLPOND BASIN (under the spinning waterwheel) -> TAILRACE STREAM -> RIVER!
+  // Built as ONE continuous subdivided water mesh so pond & stream fuse with ZERO seam and ZERO z-fighting!
   const tailPts = [
     ...TAILRACE.map(([px, pz]) => new THREE.Vector3(px, 0, pz)),
   ];
   const tailCurve = new THREE.CatmullRomCurve3(tailPts);
-  const tailSegs = 28;
+  const tailSegs = 36;
+  const tailCols = 10;
   const tailPos: number[] = [];
   const tailUvs: number[] = [];
   const tailIdx: number[] = [];
@@ -1015,6 +1463,8 @@ export function buildArchitecture(
   const ts = new THREE.Vector3();
   const tailStoneGeo = track(createFracturedRockGeo(0.11, 653, 3, 0.62));
   const tailStoneMats: THREE.Matrix4[] = [];
+  const wheelCenterW = mill.localToWorld(new THREE.Vector3(wmW * 0.5 + 0.195, 0.52, 0.06));
+
   for (let i = 0; i <= tailSegs; i++) {
     const f = i / tailSegs;
     tailCurve.getPoint(f, tp);
@@ -1022,16 +1472,17 @@ export function buildArchitecture(
     tt.y = 0;
     tt.normalize();
     ts.set(-tt.z, 0, tt.x);
-    // The ribbon is level across and subdivided so exact signed depth feathers smoothly into both banks!
-    const hw = TAILRACE_HALF_WIDTH;
-    const wy = getTailraceWaterY(distanceToPolyline(tp.x, tp.z, TAILRACE).t);
-    const stoneOff = 0.23 + f * 0.1;
-    const tailCols = 6;
+    // Smooth Gaussian rounded millpond basin directly under the spinning waterwheel, tapering organically into the tailrace!
+    const pondBulge = Math.exp(-Math.pow((f - 0.13) / 0.17, 2));
+    const hw = TAILRACE_HALF_WIDTH + pondBulge * 0.46;
+    const trS = distanceToPolyline(tp.x, tp.z, TAILRACE);
+    const wy = getTailraceWaterY(trS.t);
+    const stoneOff = TAILRACE_HALF_WIDTH + 0.04 + f * 0.06;
     for (let j = 0; j <= tailCols; j++) {
       const u = j / tailCols;
       const across = u * 2 - 1;
       tailPos.push(tp.x + ts.x * across * hw, wy, tp.z + ts.z * across * hw);
-      tailUvs.push(u, f * 3.0);
+      tailUvs.push(u, f * 3.2);
     }
     if (i < tailSegs) {
       const st = tailCols + 1;
@@ -1040,35 +1491,68 @@ export function buildArchitecture(
         tailIdx.push(a, a + 1, a + st, a + 1, a + st + 1, a + st);
       }
     }
-    if (i % 2 === 1 && i < tailSegs - 1) {
+    // Tailrace bank stones start cleanly past the millpond exit (i >= 9) so ZERO rock collides with the waterwheel!
+    if (i >= 9 && i % 2 === 1 && i < tailSegs - 2) {
       for (const sSign of [-1, 1]) {
-        const jitt = Math.sin(i * 4.7 + sSign * 2.1) * 0.045;
+        const jitt = Math.sin(i * 4.7 + sSign * 2.1) * 0.04;
         const sx = tp.x + ts.x * sSign * (stoneOff + jitt);
         const sz = tp.z + ts.z * sSign * (stoneOff + jitt);
+        if (Math.hypot(sx - MILL_POND.x, sz - MILL_POND.z) < MILL_POND.r * 0.90) continue;
         dummy.position.set(sx, getTerrainHeight(sx, sz) - 0.015, sz);
         dummy.rotation.set(0.18 * sSign, i * 1.37 + sSign * 2.1, 0.15);
-        const scR = 0.72 + ((i * 7 + (sSign > 0 ? 3 : 0)) % 5) * 0.16;
+        const scR = 0.72 + ((i * 7 + (sSign > 0 ? 3 : 0)) % 5) * 0.15;
         dummy.scale.set(scR * 1.05, scR * 0.62, scR * 0.92);
         dummy.updateMatrix();
         tailStoneMats.push(dummy.matrix.clone());
       }
     }
   }
+
+  // Natural mossy stone rim framing the outer shoreline of the millpond (strictly clear of wheel, mill wall & tailrace outlet!)
+  const pondRimCount = 16;
+  for (let k = 0; k < pondRimCount; k++) {
+    const ang = (k / pondRimCount) * Math.PI * 2 + 0.18;
+    const rad = MILL_POND.r * (0.94 + Math.sin(k * 3.7) * 0.07);
+    const rx = MILL_POND.x + Math.cos(ang) * rad;
+    const rz = MILL_POND.z + Math.sin(ang) * rad;
+    // Leave tailrace outlet & headrace intake channels wide open
+    const trCheck = distanceToPolyline(rx, rz, TAILRACE);
+    if (trCheck.t > 0.14 && trCheck.dist < TAILRACE_HALF_WIDTH * 1.25) continue;
+    const hrCheck = distanceToPolyline(rx, rz, HEADRACE);
+    if (hrCheck.dist < HEADRACE_HALF_WIDTH * 1.35) continue;
+    // Keep strictly clear of the spinning wooden waterwheel & mill stone wall!
+    const locP = mill.worldToLocal(new THREE.Vector3(rx, 0, rz));
+    if (locP.x < wmW * 0.5 + 0.06) continue; // inside mill wall
+    if (Math.abs(locP.x - (wmW * 0.5 + 0.195)) < 0.24 && Math.abs(locP.z - 0.06) < 0.62) continue; // wheel clearance!
+    if (Math.hypot(rx - wheelCenterW.x, rz - wheelCenterW.z) < 0.54) continue;
+    const ry = getTerrainHeight(rx, rz);
+    dummy.position.set(rx, ry - 0.02, rz);
+    dummy.rotation.set(0.12 * Math.sin(k * 2.1), ang + k * 0.9, 0.10 * Math.cos(k * 1.7));
+    const sc = 0.82 + (k % 4) * 0.18;
+    dummy.scale.set(sc * 1.12, sc * 0.68, sc * 0.95);
+    dummy.updateMatrix();
+    tailStoneMats.push(dummy.matrix.clone());
+  }
+
   const tailGeo = track(new THREE.BufferGeometry());
   tailGeo.setAttribute('position', new THREE.Float32BufferAttribute(tailPos, 3));
   tailGeo.setAttribute('uv', new THREE.Float32BufferAttribute(tailUvs, 2));
   tailGeo.setIndex(tailIdx);
   tailGeo.computeVertexNormals();
-  // The stream goes calm before the mouth: foam that reached the join would be cut by the river's edge.
-  // (uv.y runs 0..3 along the strip.)
+  // Crystal-clear turquoise/emerald millpond with delicate lacy whitewater ONLY right around the spinning paddles!
   addWaterAttributes(tailGeo, {
-    turb: (along) => 0.34 * (1 - smoothstep(0.6, 0.85, along / 3)),
-    depth: 0.2,
-    width: TAILRACE_HALF_WIDTH * 2,
-    length: tailCurve.getLength() / 3,
+    turb: (along) => {
+      const f = along / 3.2;
+      const wheelChurn = 0.20 * Math.exp(-Math.pow((f - 0.10) / 0.14, 2));
+      const streamFlow = 0.11 * (1 - smoothstep(0.55, 0.85, f));
+      return wheelChurn + streamFlow;
+    },
+    depth: 0.26,
+    width: TAILRACE_HALF_WIDTH * 2.4,
+    length: tailCurve.getLength() / 3.2,
   });
-  // Exact signed depth above channel bed so the tailrace feathers softly into its mossy pebble banks
-  // and blends seamlessly into the main river without a sharp confluence cut!
+  // Exact signed depth above carved millpond & tailrace bed so crystal-clear water reveals the wet pebble pit floor
+  // and feathers seamlessly at the mossy boulder shoreline and river confluence!
   {
     const tPosAttr = tailGeo.attributes.position;
     const tUvAttr = tailGeo.attributes.uv;
@@ -1077,7 +1561,7 @@ export function buildArchitecture(
       const tx = tPosAttr.getX(k);
       const ty = tPosAttr.getY(k);
       const tz = tPosAttr.getZ(k);
-      const along = tUvAttr.getY(k) / 3.0;
+      const along = tUvAttr.getY(k) / 3.2;
       const bed = getTerrainHeight(tx, tz);
       const dRaw = Math.max(-0.18, ty - bed);
       const mouthFade = 1.0 - smoothstep(0.86, 1.0, along);
@@ -1091,8 +1575,133 @@ export function buildArchitecture(
   tailMesh.renderOrder = 0;
   scene.add(tailMesh);
 
-  // Natural mossy stream granite pebbles lining the mill tailrace (NEVER brick masonry!)
-  const tailStonesInst = new THREE.InstancedMesh(tailStoneGeo, trimStoneMat, tailStoneMats.length);
+  // === CARVED UPPER-RIVER MILL HEADRACE LEAT STREAM + RUSTIC WOODEN SLUICE HEADGATE ===
+  // Flows cleanly downhill from the upper river above the waterfall straight into the mill's breastshot chute!
+  const headCurve = new THREE.CatmullRomCurve3(HEADRACE.map(([px, pz]) => new THREE.Vector3(px, 0, pz)));
+  const headSegs = 32;
+  const headCols = 8;
+  const headPos: number[] = [];
+  const headUvs: number[] = [];
+  const headIdx: number[] = [];
+  for (let i = 0; i <= headSegs; i++) {
+    const t = i / headSegs;
+    headCurve.getPoint(t, tp);
+    headCurve.getTangent(t, tt).normalize();
+    ts.set(-tt.z, 0, tt.x);
+    const wy = getHeadraceWaterY(t);
+    const halfW = HEADRACE_HALF_WIDTH * (t < 0.14 ? 0.96 + t * 0.28 : (t > 0.84 ? 1.0 - (t - 0.84) * 2.4 : 1.0));
+    for (let j = 0; j <= headCols; j++) {
+      const f = j / headCols;
+      const lat = (f - 0.5) * 2 * halfW;
+      headPos.push(tp.x + ts.x * lat, wy + 0.012, tp.z + ts.z * lat);
+      headUvs.push(f, t * 4.2);
+    }
+    if (i < headSegs) {
+      for (let j = 0; j < headCols; j++) {
+        const a = i * (headCols + 1) + j;
+        const b = a + 1;
+        const c = a + (headCols + 1);
+        const d = c + 1;
+        // Outward +Y upward-facing winding order!
+        headIdx.push(a, b, c, b, d, c);
+      }
+    }
+    // Scattered natural mossy stream granite pebbles along both banks of the curving headrace leat!
+    if (i >= 4 && i <= headSegs - 3 && i % 2 === 0) {
+      for (const sgn of [-1, 1]) {
+        const sx = tp.x + ts.x * sgn * (HEADRACE_HALF_WIDTH * 1.06 + (i % 3) * 0.025);
+        const sz = tp.z + ts.z * sgn * (HEADRACE_HALF_WIDTH * 1.06 + (i % 3) * 0.025);
+        const sy = getTerrainHeight(sx, sz);
+        dummy.position.set(sx, sy - 0.018, sz);
+        dummy.rotation.set(0.14 * Math.sin(i * 1.9 + sgn), i * 1.3 + sgn, 0.10 * Math.cos(i * 2.3));
+        const sc = 0.72 + ((i * 5 + (sgn > 0 ? 1 : 0)) % 4) * 0.16;
+        dummy.scale.set(sc * 1.10, sc * 0.66, sc * 0.92);
+        dummy.updateMatrix();
+        tailStoneMats.push(dummy.matrix.clone());
+      }
+    }
+  }
+  const headGeo = track(new THREE.BufferGeometry());
+  headGeo.setAttribute('position', new THREE.Float32BufferAttribute(headPos, 3));
+  headGeo.setAttribute('uv', new THREE.Float32BufferAttribute(headUvs, 2));
+  headGeo.setIndex(headIdx);
+  headGeo.computeVertexNormals();
+  addWaterAttributes(headGeo, {
+    turb: (along) => 0.12 + 0.16 * smoothstep(0.65, 1.0, along / 4.2),
+    depth: 0.18,
+    width: HEADRACE_HALF_WIDTH * 2.0,
+    length: headCurve.getLength() / 4.2,
+  });
+  // Exact signed depth above carved headrace bed + smooth mouth feather into the upper river!
+  {
+    const hPosAttr = headGeo.attributes.position;
+    const hUvAttr = headGeo.attributes.uv;
+    const hDepthAttr = headGeo.attributes.aDepth as THREE.BufferAttribute;
+    for (let k = 0; k < hPosAttr.count; k++) {
+      const hx = hPosAttr.getX(k);
+      const hy = hPosAttr.getY(k);
+      const hz = hPosAttr.getZ(k);
+      const along = hUvAttr.getY(k) / 4.2;
+      const bed = getTerrainHeight(hx, hz);
+      const dRaw = Math.max(-0.16, hy - bed);
+      const intakeFade = smoothstep(0.0, 0.12, along);
+      hDepthAttr.setX(k, dRaw > 0 ? dRaw * intakeFade : dRaw);
+    }
+    hDepthAttr.needsUpdate = true;
+  }
+  const headMesh = new THREE.Mesh(headGeo, millWaterMat);
+  headMesh.name = 'millHeadraceStream';
+  headMesh.receiveShadow = true;
+  headMesh.renderOrder = 0;
+  scene.add(headMesh);
+
+  // Rustic weathered oak sluice headgate right where the headrace branches off the upper river!
+  {
+    const gt = 0.15;
+    headCurve.getPoint(gt, tp);
+    headCurve.getTangent(gt, tt).normalize();
+    ts.set(-tt.z, 0, tt.x);
+    const gAng = Math.atan2(tt.x, tt.z);
+    const gY = getHeadraceWaterY(gt);
+    const gateGroup = new THREE.Group();
+    gateGroup.name = 'millRiverIntakeGate';
+    gateGroup.position.set(tp.x, gY, tp.z);
+    gateGroup.rotation.y = gAng;
+    const gPostL = new THREE.Mesh(unitBoxGeo, frameWoodMat);
+    gPostL.scale.set(0.056, 0.44, 0.056);
+    gPostL.position.set(-0.24, 0.10, 0);
+    gPostL.castShadow = true;
+    const gPostR = new THREE.Mesh(unitBoxGeo, frameWoodMat);
+    gPostR.scale.set(0.056, 0.44, 0.056);
+    gPostR.position.set(0.24, 0.10, 0);
+    gPostR.castShadow = true;
+    const gBeam = new THREE.Mesh(unitBoxGeo, frameWoodMat);
+    gBeam.scale.set(0.58, 0.052, 0.064);
+    gBeam.position.set(0, 0.30, 0);
+    gBeam.castShadow = true;
+    // Slightly raised wooden sluice board & iron lift rod regulating river flow into the mill leat!
+    const gBoard = new THREE.Mesh(unitBoxGeo, frameWoodMat);
+    gBoard.scale.set(0.42, 0.16, 0.028);
+    gBoard.position.set(0, 0.14, 0);
+    const gRod = new THREE.Mesh(unitBoxGeo, ironMat);
+    gRod.scale.set(0.016, 0.24, 0.016);
+    gRod.position.set(0, 0.30, 0);
+    gateGroup.add(gPostL, gPostR, gBeam, gBoard, gRod);
+    scene.add(gateGroup);
+
+    // Anchor both headgate posts organically with mossy wet riverbank stones!
+    for (const sgn of [-1, 1]) {
+      const gx = tp.x + ts.x * sgn * 0.31;
+      const gz = tp.z + ts.z * sgn * 0.31;
+      dummy.position.set(gx, getTerrainHeight(gx, gz) - 0.01, gz);
+      dummy.rotation.set(0.12 * sgn, gAng + sgn * 0.8, 0.08);
+      dummy.scale.set(1.05, 0.72, 0.96);
+      dummy.updateMatrix();
+      tailStoneMats.push(dummy.matrix.clone());
+    }
+  }
+
+  const tailStonesInst = new THREE.InstancedMesh(tailStoneGeo, streamRockMat, tailStoneMats.length);
   tailStonesInst.name = 'millTailraceRocks';
   tailStonesInst.castShadow = false;
   tailStonesInst.receiveShadow = true;
@@ -1210,27 +1819,62 @@ export function buildArchitecture(
   hoopInst.instanceMatrix.needsUpdate = true;
   scene.add(barrelInst, hoopInst);
 
-  // Village courtyard detail: scattered weathered stepping flagstones + split firewood stack (breaks up flat dirt yard!)
+  // Village courtyard detail: scattered natural weathered stepping stones (world-space monolithic stone PBR + dirt rim blend, ZERO mortar crosses!)
   const yardRng = mulberry32(3319);
   const flagstoneGeo = track(createFracturedRockGeo(0.14, 3321, 2, 0.24));
+  const steppingStoneMat = applyTriplanarPBR(
+    track(new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.89,
+      metalness: 0.01,
+      envMapIntensity: 0.34,
+    })),
+    {
+      procMode: 'rock',
+      scale: 1.45,
+      topScaleRatio: 1.0,
+      bumpStrength: 0.88,
+      pbrNormalScale: 0.94,
+      pbrGain: 1.12,
+      topMoss: 0.09,
+      mossSlope: 0.68,
+      microGrain: 0.30,
+      groundBlend: 0.62,
+      groundBlendHeight: 0.052,
+      pbrSet: textures.pbr.naturalStone,
+    }
+  );
   const flagstonePts: Array<[number, number, number]> = [];
   for (let i = 0; i < 28; i++) {
     const fx = -2.9 + yardRng() * 2.75;
     const fz = -0.1 + yardRng() * 1.9;
+    const sc = 0.55 + yardRng() * 0.65;
     if (Math.hypot(fx + 2.6, fz - 0.3) < 0.35) continue; // keep rocking chair area clear
-    flagstonePts.push([fx, fz, 0.55 + yardRng() * 0.65]);
+    let nearBarrel = false;
+    for (const [bx, bz] of barrelSpots) {
+      if (Math.hypot(fx - bx, fz - bz) < 0.24) { nearBarrel = true; break; }
+    }
+    if (nearBarrel) continue;
+    flagstonePts.push([fx, fz, sc]);
   }
-  const flagInst = new THREE.InstancedMesh(flagstoneGeo, trimStoneMat, flagstonePts.length);
+  const flagInst = new THREE.InstancedMesh(flagstoneGeo, steppingStoneMat, flagstonePts.length);
   flagInst.name = 'villageYardFlagstones';
   flagInst.receiveShadow = true;
+  const stepCol = new THREE.Color();
   flagstonePts.forEach(([fx, fz, sc], i) => {
-    dummy.position.set(fx, getTerrainHeight(fx, fz) + 0.012, fz);
-    dummy.rotation.set((yardRng() - 0.5) * 0.08, yardRng() * Math.PI * 2, (yardRng() - 0.5) * 0.08);
-    dummy.scale.set(sc * 1.15, sc * 0.65, sc * 0.92);
+    dummy.position.set(fx, getTerrainHeight(fx, fz) + 0.008, fz);
+    dummy.rotation.set((yardRng() - 0.5) * 0.07, yardRng() * Math.PI * 2, (yardRng() - 0.5) * 0.07);
+    dummy.scale.set(sc * 1.15, sc * 0.62, sc * 0.92);
     dummy.updateMatrix();
     flagInst.setMatrixAt(i, dummy.matrix);
+    // Natural stone-to-stone mineral variation (warm buff sandstone to cool weathered field limestone)
+    const warm = yardRng();
+    const shade = 0.74 + yardRng() * 0.22;
+    stepCol.setHSL(0.09 + warm * 0.04, 0.07 + warm * 0.09, shade);
+    flagInst.setColorAt(i, stepCol);
   });
   flagInst.instanceMatrix.needsUpdate = true;
+  if (flagInst.instanceColor) flagInst.instanceColor.needsUpdate = true;
   scene.add(flagInst);
 
   // Neat stacked split firewood logs tucked beside the front cottage wall!
@@ -1256,9 +1900,9 @@ export function buildArchitecture(
   logInst.instanceMatrix.needsUpdate = true;
   scene.add(logInst);
 
-  // Subtle warm village window glow (cozy accent, no orange wash across the courtyard!)
-  const villageGlow = new THREE.PointLight(0xffa442, 0.28, 2.8, 2);
-  villageGlow.position.set(-2.5, 1.5, 0.4);
+  // Subtle warm village courtyard hearth spill (strictly off/whisper-soft in Day so rocking-chair villager never glows; cozy at night!)
+  const villageGlow = new THREE.PointLight(0xffa442, 0.04, 3.0, 2);
+  villageGlow.position.set(-2.15, 1.88, 0.95);
   scene.add(villageGlow);
 
   // =========================================================================
@@ -1284,6 +1928,39 @@ export function buildArchitecture(
     return deckAt(u) + 0.27 + endFlare;
   };
 
+  // Dedicated weathered river-stone bridge material:
+  // - Warm limestone palette harmonized with cottage & castle stonework (ZERO sterile cold grey!)
+  // - Chunkier authentic hand-laid stone scale (1.38 -> eliminates tiny repetitive dollhouse brick grid!)
+  // - Full GPU terrain heightfield ground-contact blending (0.92 / 0.28m) so abutments & piers melt
+  //   seamlessly into the grassy/earthy riverbanks + wet waterline darkening where stone meets the river!
+  const bridgeMasonryMat = applyTriplanarPBR(
+    track(new THREE.MeshStandardMaterial({
+      color: 0xd8d0c2,
+      vertexColors: true,
+      roughness: 0.87,
+      metalness: 0.02,
+      envMapIntensity: 0.36,
+    })),
+    {
+      procMode: 'masonry',
+      scale: 1.38,
+      topScaleRatio: 0.88,
+      masonryMood: 0.22,
+      bumpStrength: 0.94,
+      pbrNormalScale: 1.0,
+      pbrGain: 1.16,
+      topMoss: 0.34,
+      mossSlope: 0.56,
+      wetY: brBaseY + 0.14,
+      microGrain: 0.32,
+      mossColor: [0.16, 0.24, 0.05],
+      groundBlend: 0.92,
+      groundBlendHeight: 0.28,
+      pbrSet: textures.pbr.stoneWall,
+      topPbrSet: textures.pbr.stoneFlagstone,
+    }
+  );
+
   const bridgeGeo = track(createSculptedArchBridgeGeometry({
     span,
     width: archW,
@@ -1292,64 +1969,66 @@ export function buildArchitecture(
     soffitAt,
     paraTopAt,
   }));
-  const bridgeMesh = new THREE.Mesh(bridgeGeo, sculptedMasonryMat);
+  const bridgeMesh = new THREE.Mesh(bridgeGeo, bridgeMasonryMat);
   bridgeMesh.name = 'sculptedArchBridge';
   bridgeMesh.castShadow = true;
   bridgeMesh.receiveShadow = true;
   bridge.add(bridgeMesh);
 
-  // 4 sculpted flared stone abutment corner piers framing both bridge entrances!
-  const pierGeo = track(createSculptedMasonryBox(0.24, 0.72, 0.24, {
-    courseH: 0.082,
-    stoneW: 0.13,
+  // 4 sculpted flared stone abutment corner piers sharing bridgeMasonryMat (bases melt organically into riverbank grass!)
+  const pierGeo = track(createSculptedMasonryBox(0.24, 0.70, 0.24, {
+    courseH: 0.088,
+    stoneW: 0.14,
     relief: 0.018,
-    mossTop: 0.65,
+    mossTop: 0.52,
     seed: 517,
     stepDens: 0.036,
   }));
   for (const sx of [-1, 1]) {
     for (const sz of [-1, 1]) {
-      const pier = new THREE.Mesh(pierGeo, sculptedMasonryMat);
-      pier.position.set(sx * (halfSpan + 0.04), 0.30, sz * (archW * 0.5 - 0.075));
+      const pier = new THREE.Mesh(pierGeo, bridgeMasonryMat);
+      pier.position.set(sx * (halfSpan + 0.03), 0.28, sz * (archW * 0.5 - 0.075));
       pier.castShadow = true;
       pier.receiveShadow = true;
       bridge.add(pier);
     }
   }
 
-  // Dense fine clinging moss flecks draping across bridge parapet crests & spandrel flanks (matching bridge reference!)
+  // Delicate botanical 3D English Ivy embracing the damp lower bridge abutments & banks (2 draw calls, zero clutter!)
+  const bridgeIvy = buildCastleBotanicalIvy(
+    [
+      { x0: -halfSpan + 0.26, yTop: deckAt(0.08) + 0.10, yBot: -0.18, z0: archW * 0.5 + 0.008, nx: 0, nz: 1, spreadX: 0.34, spreadZ: 0, stems: 5, diagX: 0.10 },
+      { x0: halfSpan - 0.28, yTop: deckAt(0.92) + 0.08, yBot: -0.16, z0: archW * 0.5 + 0.008, nx: 0, nz: 1, spreadX: 0.30, spreadZ: 0, stems: 5, diagX: -0.09 },
+      { x0: -halfSpan + 0.38, yTop: deckAt(0.12) + 0.06, yBot: -0.15, z0: -(archW * 0.5 + 0.008), nx: 0, nz: -1, spreadX: 0.28, spreadZ: 0, stems: 4, diagX: 0.08 },
+      { x0: halfSpan - 0.36, yTop: deckAt(0.90) + 0.05, yBot: -0.14, z0: -(archW * 0.5 + 0.008), nx: 0, nz: -1, spreadX: 0.26, spreadZ: 0, stems: 4, diagX: -0.08 },
+    ],
+    track,
+    8451
+  );
+  bridge.add(bridgeIvy);
+
+  // Subtle low velvet moss cushion flecks nestled gently into weathered parapet crevices
   const brRng = mulberry32(4412);
-  const brMossGeo = track(createCrossedLeafGeo(0.11));
-  const brMossMat = track(new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    map: textures.leafCluster,
-    alphaTest: 0.32,
-    alphaToCoverage: true,
-    side: THREE.FrontSide,
-    roughness: 0.94,
-  }));
+  const brMossGeo = track(createCrossedLeafGeo(0.068));
   const brMossPts: Array<{ mat: THREE.Matrix4; col: THREE.Color }> = [];
-  for (let i = 0; i < 240; i++) {
-    const u = brRng();
+  for (let i = 0; i < 72; i++) {
+    const u = 0.04 + brRng() * 0.92;
     const x = -halfSpan + u * span;
-    const onFront = brRng() > 0.34;
-    const zBase = onFront ? (archW * 0.5 + 0.006) : (-archW * 0.5 - 0.006);
-    const onCrest = brRng() > 0.45;
-    const yBase = onCrest
-      ? (paraTopAt(u) + 0.018)
-      : (paraTopAt(u) - 0.05 - brRng() * (Math.abs(u - 0.5) > 0.22 ? 0.48 : 0.24));
-    const sc = 0.45 + brRng() * 0.58;
-    dummy.position.set(x, yBase, zBase + (onCrest ? (onFront ? -0.08 : 0.08) : 0) + (brRng() - 0.5) * 0.06);
-    dummy.rotation.set((brRng() - 0.5) * 0.5, brRng() * Math.PI * 2, (brRng() - 0.5) * 0.5);
-    dummy.scale.set(sc, sc * 0.58, sc);
+    const onFront = brRng() > 0.38;
+    const zMid = (onFront ? 1 : -1) * (archW * 0.5 - 0.085);
+    const yBase = paraTopAt(u) + 0.016;
+    const sc = 0.44 + brRng() * 0.46;
+    dummy.position.set(x, yBase, zMid + (brRng() - 0.5) * 0.11);
+    dummy.rotation.set((brRng() - 0.5) * 0.25, brRng() * Math.PI * 2, (brRng() - 0.5) * 0.25);
+    dummy.scale.set(sc, sc * 0.36, sc);
     dummy.updateMatrix();
     brMossPts.push({
       mat: dummy.matrix.clone(),
-      col: new THREE.Color().setHSL(0.21 + brRng() * 0.05, 0.44 + brRng() * 0.18, onCrest ? (0.22 + brRng() * 0.15) : (0.14 + brRng() * 0.14)),
+      col: new THREE.Color().setHSL(0.22 + brRng() * 0.04, 0.44 + brRng() * 0.14, 0.18 + brRng() * 0.12),
     });
   }
-  const brMossInst = new THREE.InstancedMesh(brMossGeo, brMossMat, brMossPts.length);
-  brMossInst.name = 'bridgeMoss';
+  const brMossInst = new THREE.InstancedMesh(brMossGeo, roofFlockMat, brMossPts.length);
+  brMossInst.name = 'bridgeCopingMoss';
   brMossInst.receiveShadow = true;
   brMossPts.forEach((mp, i) => {
     brMossInst.setMatrixAt(i, mp.mat);
@@ -1452,15 +2131,29 @@ export function buildArchitecture(
   addSculptedWall(keepX - keepW * 0.5 - ov + beltT * 0.5, beltY, keepZ, beltT, beltH, keepD - kt * 1.7, { courseH: 0.064, mossTop: 0.22, relief: 0.016 });
   addSculptedWall(keepX + keepW * 0.5 + ov - beltT * 0.5, beltY, keepZ, beltT, beltH, keepD - kt * 1.7, { courseH: 0.064, mossTop: 0.22, relief: 0.016 });
 
-  // Warm weathered limestone trim material for coping stones, quoins & sills (warm limestone, NEVER smooth green jade!)
+  // Ancient fractured weathered monolithic limestone slabs for coping stones, quoins & sills (ZERO tiled mortar grid!)
   const copingStoneMat = applyTriplanarPBR(
     track(new THREE.MeshStandardMaterial({
-      color: 0xe6dfd0,
-      roughness: 0.86,
+      color: 0xe2dbcc,
+      roughness: 0.87,
       metalness: 0.02,
       envMapIntensity: 0.34,
     })),
-    { procMode: 'rock', scale: 3.1, bumpStrength: 1.05, topMoss: 0.14, mossSlope: 0.78, microGrain: 0.44, mossColor: [0.16, 0.23, 0.05] }
+    {
+      procMode: 'rock',
+      scale: 1.50,
+      topScaleRatio: 1.0,
+      bumpStrength: 0.92,
+      pbrNormalScale: 0.98,
+      pbrGain: 1.18,
+      topMoss: 0.14,
+      mossSlope: 0.74,
+      microGrain: 0.32,
+      mossColor: [0.16, 0.23, 0.05],
+      groundBlend: 0.30,
+      groundBlendHeight: 0.08,
+      pbrSet: textures.pbr.naturalStone,
+    }
   );
   // 3 distinct sculpted 3D chiseled, beveled & physically cracked stone block templates (ZERO razor-sharp 90° cubes!)
   const stoneBlockA = track(createChiseledStoneBlockGeo({ bevel: 0.18, crack: false, chipCorner: 0, seed: 501 }));
@@ -2056,11 +2749,21 @@ export function buildArchitecture(
   const stepRockGeo = track(createFracturedRockGeo(0.21, 913, 3, 0.36));
   const stepRockMat = applyTriplanarPBR(
     track(new THREE.MeshStandardMaterial({
-      color: 0xc9c6bc,
-      roughness: 0.92,
+      color: 0xd4d0c5,
+      roughness: 0.90,
       metalness: 0.02,
     })),
-    { procMode: 'rock', scale: 3.6, bumpStrength: 1.15, topMoss: 0.34, mossSlope: 0.76, microGrain: 0.45, mossColor: [0.16, 0.25, 0.05] }
+    {
+      procMode: 'rock',
+      scale: 3.6,
+      bumpStrength: 1.15,
+      topMoss: 0.24,
+      mossSlope: 0.78,
+      microGrain: 0.45,
+      mossColor: [0.16, 0.25, 0.05],
+      groundBlend: 0.92,
+      groundBlendHeight: 0.055,
+    }
   );
   castle.updateMatrixWorld(true);
   const invCastleMat = castle.matrixWorld.clone().invert();
@@ -2116,12 +2819,12 @@ export function buildArchitecture(
   mergeStaticMeshesByMaterial(mainHouse, track);
   mergeStaticMeshesByMaterial(frontHouse, track);
   mergeStaticMeshesByMaterial(wheelGroup, track);
-  mergeStaticMeshesByMaterial(mill, track, new Set([wheelGroup]));
+  mergeStaticMeshesByMaterial(mill, track, new Set([wheelGroup, flumeWater, pourMesh]));
   mergeStaticMeshesByMaterial(bridge, track);
   mergeStaticMeshesByMaterial(castle, track);
 
-  // Flush batched handcrafted cottage windows, doors, stone surrounds/quoins & iron hardware (4 draw calls total!)
-  const wfInst = new THREE.InstancedMesh(unitBoxGeo, woodMat, woodFrameMats.length);
+  // Flush batched handcrafted cottage windows, doors, stone surrounds/quoins, sill moss & iron hardware!
+  const wfInst = new THREE.InstancedMesh(unitBoxGeo, frameWoodMat, woodFrameMats.length);
   wfInst.name = 'cottageWoodTrim';
   wfInst.castShadow = true;
   wfInst.receiveShadow = true;
@@ -2145,7 +2848,19 @@ export function buildArchitecture(
   ironMats.forEach((m, i) => irInst.setMatrixAt(i, m));
   irInst.instanceMatrix.needsUpdate = true;
 
-  scene.add(wfInst, gpInst, sfInst, irInst);
+  const sillMossInst = new THREE.InstancedMesh(roofFlockGeo, roofFlockMat, sillMossMats.length);
+  sillMossInst.name = 'windowSillMoss';
+  sillMossInst.receiveShadow = true;
+  const smCol = new THREE.Color();
+  sillMossMats.forEach((m, i) => {
+    sillMossInst.setMatrixAt(i, m);
+    smCol.setHSL(0.24 + (i % 3) * 0.02, 0.52, 0.22 + (i % 2) * 0.06);
+    sillMossInst.setColorAt(i, smCol);
+  });
+  sillMossInst.instanceMatrix.needsUpdate = true;
+  if (sillMossInst.instanceColor) sillMossInst.instanceColor.needsUpdate = true;
+
+  scene.add(wfInst, gpInst, sfInst, irInst, sillMossInst);
 
   // Helper: exact world Y of arched bridge cobblestone deck for wandering hikers crossing the bridge!
   const brCos = Math.cos(0.32);
@@ -2163,15 +2878,23 @@ export function buildArchitecture(
     return null;
   };
 
+  let nightAmt = 0;
+
   return {
     waterwheel: wheelGroup,
     chimney1Top,
     chimney2Top,
     getBridgeDeckY,
+    setNight: (nightE: number) => {
+      nightAmt = nightE;
+      windowGlowUniforms.uNight.value = nightE;
+    },
     update: (time: number, dt: number) => {
       wheelGroup.rotation.x -= dt * 1.15;
       windowGlowUniforms.uTime.value = time;
-      villageGlow.intensity = 0.30 + Math.sin(time * 4.8) * 0.03 + Math.cos(time * 7.3) * 0.02;
+      const baseGlow = 0.04 + nightAmt * 2.35;
+      villageGlow.intensity = baseGlow + Math.sin(time * 4.8) * (0.01 + nightAmt * 0.10) + Math.cos(time * 7.3) * (0.01 + nightAmt * 0.06);
+      villageGlow.distance = 3.2 + nightAmt * 2.4;
       updateMillSplash(time);
     },
   };

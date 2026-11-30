@@ -3,7 +3,8 @@ import { cellular2DWrapped, clamp, distanceToPolyline, fbm2D, lerp, ridged2D, sm
 import { SCENE_PARAMS } from './params';
 import { plateTopHeightAt } from './plateAndTable';
 import type { ProceduralTextureSet } from './textures';
-import { LAYOUT, TAILRACE, TAILRACE_HALF_WIDTH } from './layout';
+import { HEADRACE, HEADRACE_HALF_WIDTH, LAYOUT, MILL_POND, TAILRACE, TAILRACE_HALF_WIDTH } from './layout';
+import { setGlobalTerrainGroundMap } from './triplanarPBR';
 
 // S-curve river centerline aligned from iter15 silhouette_iou (lower reach +0.28 right to fix lower_river dxPx=-13.7!)
 export const RIVER_CENTERLINE: ReadonlyArray<[number, number]> = [
@@ -150,7 +151,17 @@ function groundBeforeTailrace(x: number, z: number): number {
 
   // 6. Carve the S-curve river gorge cleanly!
   const riv = getRiverSample(x, z);
-  const bankFactor = 1 - smoothstep(riv.halfWidth * 0.58, riv.halfWidth * 1.42, riv.dist);
+  // Ensure upper-reach riverbanks rise naturally above the elevated rear waterline so water is always
+  // contained inside solid mossy banks with zero overhanging fin or empty gap at the rear cutaway!
+  if (riv.t < 0.30) {
+    const upperW = 1 - smoothstep(0.14, 0.30, riv.t);
+    const bankShoulder = 1 - smoothstep(riv.halfWidth * 1.15, riv.halfWidth * 2.55, riv.dist);
+    const minBankY = riv.waterY + 0.18 + (nDetail - 0.5) * 0.06;
+    if (h < minBankY) {
+      h = lerp(h, minBankY, upperW * bankShoulder);
+    }
+  }
+  const bankFactor = 1 - smoothstep(riv.halfWidth * 0.58, riv.halfWidth * 1.38, riv.dist);
   const bedDepth = 0.42 + 0.16 * (1 - smoothstep(0, riv.halfWidth * 0.6, riv.dist));
   const targetBedY = riv.waterY - bedDepth;
   h = lerp(h, targetBedY, bankFactor);
@@ -227,13 +238,44 @@ export function getTailraceWaterY(t: number): number {
   return lerp(lv[k], lv[k + 1], u - k);
 }
 
+/** Water level of the mill headrace leat at polyline parameter t (0 upper river intake .. 1 mill chute). */
+export function getHeadraceWaterY(t: number): number {
+  const startY = getRiverSample(HEADRACE[0][0], HEADRACE[0][1]).waterY - 0.008; // ~1.15m matching upper river!
+  const endY = 1.055; // gently slopes downhill into the breastshot wooden sluice chute!
+  return lerp(startY, endY, clamp(t, 0, 1));
+}
+
 export function getTerrainHeight(x: number, z: number): number {
   let h = groundBeforeTailrace(x, z);
-  // 8. Mill tailrace: a shallow channel from the wheel pit, cut through the bank down to the river.
+  // 8a. Carved mill headrace leat from the upper river (above upper waterfall) straight to the waterwheel chute!
+  const hr = distanceToPolyline(x, z, HEADRACE);
+  if (hr.dist < HEADRACE_HALF_WIDTH * 2.5) {
+    const wY = getHeadraceWaterY(hr.t);
+    // Keep outer earthen leat embankments smoothly above waterline so water is always neatly contained in mossy banks
+    const bankEnv = smoothstep(HEADRACE_HALF_WIDTH * 0.85, HEADRACE_HALF_WIDTH * 1.40, hr.dist)
+                  * (1 - smoothstep(HEADRACE_HALF_WIDTH * 1.40, HEADRACE_HALF_WIDTH * 2.45, hr.dist))
+                  * smoothstep(0.06, 0.16, hr.t);
+    const minEmbankY = wY + 0.11;
+    if (h < minEmbankY) h = lerp(h, minEmbankY, bankEnv * 0.92);
+    // Carve wide, deep water channel bed cleanly below headrace surface (zero terrain bridge poke-through!)
+    if (hr.dist < HEADRACE_HALF_WIDTH * 1.32) {
+      const bed = wY - 0.28;
+      const chan = 1 - smoothstep(0.18, HEADRACE_HALF_WIDTH * 1.32, hr.dist);
+      if (bed < h) h = lerp(h, bed, chan);
+    }
+  }
+  // 8b. Carved millpond / wheelpit basin directly under the wooden waterwheel
+  const pondDist = Math.hypot(x - MILL_POND.x, z - MILL_POND.z);
+  if (pondDist < MILL_POND.r) {
+    const pondBed = getTailraceWaterY(0.0) - 0.24;
+    const pondCarve = 1 - smoothstep(MILL_POND.r * 0.44, MILL_POND.r, pondDist);
+    if (pondBed < h) h = lerp(h, pondBed, pondCarve);
+  }
+  // 8c. Mill tailrace: continuous carved channel from the millpond down to the river (zero grass poke-through!)
   const tr = distanceToPolyline(x, z, TAILRACE);
-  if (tr.dist < TAILRACE_HALF_WIDTH) {
-    const bed = getTailraceWaterY(tr.t) - 0.07;
-    const chan = (1 - smoothstep(0.12, TAILRACE_HALF_WIDTH, tr.dist)) * smoothstep(0.0, 0.1, tr.t);
+  if (tr.dist < TAILRACE_HALF_WIDTH * 1.15) {
+    const bed = getTailraceWaterY(tr.t) - 0.14;
+    const chan = 1 - smoothstep(0.14, TAILRACE_HALF_WIDTH * 1.15, tr.dist);
     if (bed < h) h = lerp(h, bed, chan);
   }
   return h;
@@ -547,13 +589,50 @@ export function buildTerrain(
     const pathM = getPathMask(x, z);
     tmp.lerp(cPathOchre, pathM * (0.78 + 0.2 * n2));
 
-    // Wet dark banks and submerged teal-slate riverbed
+    // Wet dark banks and submerged bright limestone riverbed (river, eddy cove, millpond & tailrace!)
     const riv = getRiverSample(x, z);
-    const wetMask = 1 - smoothstep(riv.halfWidth * 0.72, riv.halfWidth * 1.38, riv.dist);
-    const bedMask = 1 - smoothstep(riv.halfWidth * 0.35, riv.halfWidth * 0.95, riv.dist);
+    const pondD = Math.hypot(x - MILL_POND.x, z - MILL_POND.z);
+    const pondBedM = 1 - smoothstep(MILL_POND.r * 0.46, MILL_POND.r * 0.96, pondD);
+    const pondWetM = 1 - smoothstep(MILL_POND.r * 0.72, MILL_POND.r * 1.28, pondD);
+    const trC = distanceToPolyline(x, z, TAILRACE);
+    const tailBedM = 1 - smoothstep(TAILRACE_HALF_WIDTH * 0.45, TAILRACE_HALF_WIDTH * 1.05, trC.dist);
+    const tailWetM = 1 - smoothstep(TAILRACE_HALF_WIDTH * 0.72, TAILRACE_HALF_WIDTH * 1.48, trC.dist);
+    const wetMask = Math.max(1 - smoothstep(riv.halfWidth * 0.72, riv.halfWidth * 1.38, riv.dist), pondWetM, tailWetM);
+    const bedMask = Math.max(1 - smoothstep(riv.halfWidth * 0.35, riv.halfWidth * 0.95, riv.dist), pondBedM, tailBedM * 0.92);
     tmp.lerp(cWetBank, wetMask * 0.55);
-    tmp.lerp(cRiverBed, Math.max(bedMask * 0.85, riv.inEddy * 0.85));
+    tmp.lerp(cRiverBed, Math.max(bedMask * 0.86, riv.inEddy * 0.85));
   };
+
+  // Bake 256x256 GPU Terrain Heightfield + Linear Albedo Ground-Blend Map (~5 ms!) for seamless rock/dirt transitions!
+  {
+    const gSize = 256;
+    const gSpan = 18.4; // [-9.2, +9.2]
+    const gData = new Uint8Array(gSize * gSize * 4);
+    for (let iz = 0; iz < gSize; iz++) {
+      const wz = ((iz + 0.5) / gSize - 0.5) * gSpan;
+      const row = iz * gSize;
+      for (let ix = 0; ix < gSize; ix++) {
+        const wx = ((ix + 0.5) / gSize - 0.5) * gSpan;
+        terrainColorAt(wx, wz);
+        const hy = getTerrainHeight(wx, wz);
+        const idx = (row + ix) * 4;
+        // Match rendered terrain brightness (topMat multiplies vertex color by terrainDetail avg ~0.88)
+        gData[idx] = Math.round(clamp(tmp.r * 0.88, 0, 1) * 255);
+        gData[idx + 1] = Math.round(clamp(tmp.g * 0.88, 0, 1) * 255);
+        gData[idx + 2] = Math.round(clamp(tmp.b * 0.88, 0, 1) * 255);
+        gData[idx + 3] = Math.round(clamp(hy / 3.0, 0, 1) * 255);
+      }
+    }
+    const groundMapTex = track(new THREE.DataTexture(gData, gSize, gSize, THREE.RGBAFormat));
+    groundMapTex.colorSpace = THREE.NoColorSpace;
+    groundMapTex.wrapS = THREE.ClampToEdgeWrapping;
+    groundMapTex.wrapT = THREE.ClampToEdgeWrapping;
+    groundMapTex.minFilter = THREE.LinearFilter;
+    groundMapTex.magFilter = THREE.LinearFilter;
+    groundMapTex.generateMipmaps = false;
+    groundMapTex.needsUpdate = true;
+    setGlobalTerrainGroundMap(groundMapTex);
+  }
 
   let ptr = 0;
   let uvPtr = 0;
@@ -587,6 +666,12 @@ export function buildTerrain(
         const twy = getTailraceWaterY(trW.t);
         const wTail = (1 - smoothstep(twy + 0.01, twy + 0.14, y)) * (1 - smoothstep(TAILRACE_HALF_WIDTH * 0.55, TAILRACE_HALF_WIDTH * 1.55, trW.dist));
         wBank = Math.max(wBank, wTail);
+      }
+      const pondWDist = Math.hypot(x - MILL_POND.x, z - MILL_POND.z);
+      if (pondWDist < MILL_POND.r * 1.35) {
+        const pwy = getTailraceWaterY(0.0);
+        const wPond = (1 - smoothstep(pwy + 0.01, pwy + 0.16, y)) * (1 - smoothstep(MILL_POND.r * 0.65, MILL_POND.r * 1.32, pondWDist));
+        wBank = Math.max(wBank, wPond);
       }
       if (rivW.inEddy > 0.01) {
         wBank = Math.max(wBank, (1 - smoothstep(0.58, 0.74, y)) * rivW.inEddy);
