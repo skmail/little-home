@@ -13,14 +13,14 @@ export const LAYOUT = {
   yard: { x: -1.7, z: 0.6 },
 } as const;
 
-// Mill headrace leat: branches directly off the upper river above the upper waterfall (waterY ~1.15m)
+// Mill headrace leat: branches cleanly off the calm upper river pool WELL ABOVE the upper waterfall lip (z ~ -5.95)
 // and flows downhill across the meadow straight into the mill's wooden breastshot sluice chute!
 export const HEADRACE: ReadonlyArray<[number, number]> = [
-  [2.55, -5.25],
-  [1.75, -4.65],
-  [0.95, -3.75],
-  [0.25, -2.65],
-  [-0.14, -1.80],
+  [2.72, -5.95],
+  [1.92, -5.12],
+  [1.05, -3.95],
+  [0.32, -2.75],
+  [-0.12, -1.85],
   [-0.39, -1.13],
 ];
 export const HEADRACE_HALF_WIDTH = 0.34;

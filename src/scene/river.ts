@@ -1,10 +1,10 @@
 import * as THREE from 'three';
 import { getIslandRadiusAtAngle, getRiverSample, getTerrainHeight, RIVER_CENTERLINE, RIVER_FALLS } from './terrain';
 import { plateTopHeightAt } from './plateAndTable';
-import { clamp, fbm2D, mulberry32, ridged2D, smoothstep } from './noise';
+import { clamp, distanceToPolyline, fbm2D, mulberry32, ridged2D, smoothstep } from './noise';
 import { applyTriplanarPBR, createFracturedRockGeo } from './triplanarPBR';
 import type { ProceduralTextureSet } from './textures';
-import { LAYOUT } from './layout';
+import { HEADRACE, HEADRACE_HALF_WIDTH, LAYOUT } from './layout';
 import type { WaterMaterial } from './water';
 import type { ParticleField } from './particles';
 
@@ -167,12 +167,25 @@ export function buildRiver(
       }
 
       // Exact signed depth above riverbed (negative where mesh tucks inside sloped bank -> vDepth == 0 right at the bank line!)
-      // Also fade out cleanly if the river ribbon wing overlaps the carved side eddy pool!
+      // Also fade out cleanly where the river ribbon wing meets the side eddy pool OR the carved headrace leat opening!
       const bedY = getTerrainHeight(wx, wz);
       const eddyOverlap = getRiverSample(wx, wz).inEddy;
       const rawDepth = Math.max(-0.28, wy - bedY);
       const eddyCut = smoothstep(0.04, 0.36, eddyOverlap);
-      const waterDepth = eddyOverlap > 0.04 ? rawDepth * (1 - eddyCut) - 0.08 * eddyCut : rawDepth;
+      let waterDepth = eddyOverlap > 0.04 ? rawDepth * (1 - eddyCut) - 0.08 * eddyCut : rawDepth;
+
+      // Feather river outer polygon boundary smoothly where the headrace leat carves through the left bank
+      // (eliminates any exposed straight whitewater polygon edge at the sluice headgate junction!)
+      const hrSample = distanceToPolyline(wx, wz, HEADRACE);
+      const hrOpening = (1 - smoothstep(HEADRACE_HALF_WIDTH * 1.1, HEADRACE_HALF_WIDTH * 2.4, hrSample.dist))
+                      * smoothstep(0.02, 0.14, hrSample.t);
+      const wingEdge = smoothstep(0.58, 0.96, Math.abs(across));
+      const junctionFade = Math.max(hrOpening * smoothstep(0.42, 0.88, Math.abs(across)), smoothstep(0.88, 1.0, Math.abs(across)));
+      if (junctionFade > 0.001 && waterDepth > -0.06) {
+        waterDepth = waterDepth * (1 - junctionFade) - 0.08 * junctionFade;
+      }
+      // Also calm foam right along the feathered wing edge so bright whitewater never terminates in a hard line
+      const wingCalm = 1 - Math.max(hrOpening * 0.92, wingEdge * 0.85);
 
       positions[vp] = wx;
       positions[vp + 1] = wy;
@@ -202,7 +215,7 @@ export function buildRiver(
         if (d < 1.8) tb = Math.max(tb, 0.85 * (1 - smoothstep(0.9, 1.8, d)));
       }
       if (eddyOverlap > 0.04) tb *= (1 - eddyCut);
-      turb[sp] = tb;
+      turb[sp] = tb * wingCalm;
 
       vp += 3;
       uvP += 2;
@@ -224,15 +237,18 @@ export function buildRiver(
   }
 
   // Carry turbulence downstream: swirling whitewater foam lace from both waterfalls sweeps gracefully through the front pool!
+  // Smoothly taper carried foam to zero toward the ribbon's outer wing edges so whitewater never shows a hard polygon cut!
   const FOAM_DRIFT = 2.05;
   const stride0 = widthSegs + 1;
   for (let j = 0; j <= widthSegs; j++) {
+    const acrossJ = Math.abs((j / widthSegs - 0.5) * 2);
+    const edgeFoamMask = 1 - smoothstep(0.76, 0.98, acrossJ);
     let carry = 0;
     for (let i = 0; i <= lengthSegs; i++) {
       const k = i * stride0 + j;
       if (i > 0) carry *= Math.exp(-(rowArc[i] - rowArc[i - 1]) / FOAM_DRIFT);
       carry = Math.max(turb[k], carry);
-      turb[k] = depths[k] <= 0 ? 0 : carry;
+      turb[k] = depths[k] <= 0 ? 0 : carry * edgeFoamMask * smoothstep(0.0, 0.10, depths[k]);
     }
   }
 

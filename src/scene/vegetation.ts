@@ -1315,6 +1315,7 @@ export function buildVegetation(
     if (insideFootprint(x, z, LAYOUT.bridge, 2.15, 0.92)) continue;
     if (insideFootprint(x, z, LAYOUT.mill, 1.55, 0.85)) continue;
     if (Math.hypot(x - MILL_POND.x, z - MILL_POND.z) < MILL_POND.r * 0.92) continue;
+    if (distanceToPolyline(x, z, HEADRACE).dist < 0.56) continue;
     if (getPathMask(x, z) > 0.48) continue;
     const y = getTerrainHeight(x, z) - 0.02;
     const sc = 0.68 + botRng() * 0.56;

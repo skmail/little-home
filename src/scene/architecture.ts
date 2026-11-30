@@ -1598,11 +1598,12 @@ export function buildArchitecture(
     headCurve.getTangent(t, tt).normalize();
     ts.set(-tt.z, 0, tt.x);
     const wy = getHeadraceWaterY(t);
-    const halfW = HEADRACE_HALF_WIDTH * (t < 0.14 ? 0.96 + t * 0.28 : (t > 0.84 ? 1.0 - (t - 0.84) * 2.4 : 1.0));
+    // Extend ribbon wider than carved channel so outer edges tuck cleanly under mossy embankments (ZERO hard quad edge!)
+    const halfW = HEADRACE_HALF_WIDTH * (t > 0.86 ? 1.48 - (t - 0.86) * 5.2 : 1.48);
     for (let j = 0; j <= headCols; j++) {
       const f = j / headCols;
       const lat = (f - 0.5) * 2 * halfW;
-      headPos.push(tp.x + ts.x * lat, wy + 0.012, tp.z + ts.z * lat);
+      headPos.push(tp.x + ts.x * lat, wy + 0.002, tp.z + ts.z * lat);
       headUvs.push(f, t * 4.2);
     }
     if (i < headSegs) {
@@ -1641,7 +1642,7 @@ export function buildArchitecture(
     width: HEADRACE_HALF_WIDTH * 2.0,
     length: headCurve.getLength() / 4.2,
   });
-  // Exact signed depth above carved headrace bed + smooth mouth feather into the upper river!
+  // Exact signed depth above carved headrace bed + invisible feather into the calm upper river pool!
   {
     const hPosAttr = headGeo.attributes.position;
     const hUvAttr = headGeo.attributes.uv;
@@ -1652,9 +1653,11 @@ export function buildArchitecture(
       const hz = hPosAttr.getZ(k);
       const along = hUvAttr.getY(k) / 4.2;
       const bed = getTerrainHeight(hx, hz);
-      const dRaw = Math.max(-0.16, hy - bed);
-      const intakeFade = smoothstep(0.0, 0.12, along);
-      hDepthAttr.setX(k, dRaw > 0 ? dRaw * intakeFade : dRaw);
+      const dRaw = Math.max(-0.18, hy - bed);
+      // Seamless feathered overlap right inside the calm upper river pool (matches riverSurface's feathered wing!)
+      const intakeFade = smoothstep(0.0, 0.14, along);
+      const dOut = dRaw > 0 ? (-0.06 * (1 - intakeFade) + dRaw * intakeFade) : dRaw;
+      hDepthAttr.setX(k, dOut);
     }
     hDepthAttr.needsUpdate = true;
   }
@@ -1664,9 +1667,9 @@ export function buildArchitecture(
   headMesh.renderOrder = 0;
   scene.add(headMesh);
 
-  // Rustic weathered oak sluice headgate right where the headrace branches off the upper river!
+  // Rustic weathered oak sluice headgate cleanly straddling the carved headrace banks just past the upper river intake!
   {
-    const gt = 0.15;
+    const gt = 0.22;
     headCurve.getPoint(gt, tp);
     headCurve.getTangent(gt, tt).normalize();
     ts.set(-tt.z, 0, tt.x);
