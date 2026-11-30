@@ -1,0 +1,103 @@
+import { chromium } from 'playwright-core';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const OUT_PATH = process.argv[2] || 'renders/latest.png';
+const MEASURE_FRAMES = Number(process.argv[3] || 45);
+fs.mkdirSync(path.dirname(OUT_PATH), { recursive: true });
+
+const distDir = path.resolve('dist');
+const mimeTypes = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.wasm': 'application/wasm',
+};
+
+const candidates = [
+  process.env.HOME + '/Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing',
+  process.env.HOME + '/Library/Caches/ms-playwright/chromium-1248/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing',
+  process.env.HOME + '/Library/Caches/ms-playwright/chromium-1234/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing',
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+];
+const executablePath = candidates.find(p => fs.existsSync(p));
+
+let browser;
+try {
+  browser = await chromium.launch({
+    executablePath,
+    headless: true,
+    args: [
+      '--use-gl=angle',
+      '--use-angle=metal',
+      '--enable-webgl',
+      '--ignore-gpu-blocklist',
+      '--no-sandbox',
+    ],
+  });
+
+  const context = await browser.newContext({
+    viewport: { width: 1024, height: 571 },
+    deviceScaleFactor: 1,
+  });
+  const page = await context.newPage();
+
+  await page.route('http://local.app/**', async (route) => {
+    const reqUrl = new URL(route.request().url());
+    let pathname = reqUrl.pathname;
+    if (pathname === '/' || pathname === '') pathname = '/index.html';
+    const filePath = path.join(distDir, pathname);
+    if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
+      const ext = path.extname(filePath);
+      await route.fulfill({
+        status: 200,
+        contentType: mimeTypes[ext] || 'application/octet-stream',
+        body: fs.readFileSync(filePath),
+      });
+    } else {
+      await route.fulfill({ status: 404, body: 'Not found' });
+    }
+  });
+
+  const errors = [];
+  page.on('pageerror', err => errors.push(String(err)));
+  page.on('console', msg => {
+    if (msg.type() === 'error') errors.push(msg.text());
+  });
+
+  await page.goto('http://local.app/?capture=1', { waitUntil: 'load' });
+  await page.waitForFunction(() => window.__SCENE_READY__ === true, { timeout: 15000 });
+  await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+
+  await page.screenshot({ path: OUT_PATH, type: 'png' });
+
+  const perf = await page.evaluate(async (nFrames) => {
+    const times = [];
+    let last = performance.now();
+    for (let i = 0; i < nFrames; i++) {
+      await new Promise(r => requestAnimationFrame(r));
+      const now = performance.now();
+      times.push(now - last);
+      last = now;
+    }
+    const sorted = [...times].sort((a, b) => a - b);
+    const avg = times.reduce((a, b) => a + b, 0) / times.length;
+    const p95 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))];
+    const cpuTimes = window.__CPU_FRAME_MS__ || [];
+    const cpuAvg = cpuTimes.length ? cpuTimes.reduce((a, b) => a + b, 0) / cpuTimes.length : 0;
+    return {
+      genTimeMs: window.__GEN_TIME_MS__ ?? null,
+      avgFrameMs: +avg.toFixed(2),
+      p95FrameMs: +p95.toFixed(2),
+      cpuRenderMs: +cpuAvg.toFixed(2),
+      rendererInfo: window.__RENDERER_INFO__ ?? null,
+    };
+  }, MEASURE_FRAMES);
+
+  console.log(JSON.stringify({ outPath: OUT_PATH, perf, errors }, null, 2));
+} finally {
+  if (browser) await browser.close();
+}

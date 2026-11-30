@@ -1,0 +1,565 @@
+import * as THREE from 'three';
+import { getRiverSample, getTerrainHeight, RIVER_CENTERLINE, RIVER_FALLS } from './terrain';
+import { clamp, fbm2D, mulberry32, ridged2D, smoothstep } from './noise';
+import { applyTriplanarPBR, createFracturedRockGeo } from './triplanarPBR';
+import type { ProceduralTextureSet } from './textures';
+import { LAYOUT } from './layout';
+import type { WaterMaterial } from './water';
+import type { ParticleField } from './particles';
+
+export interface RiverSystem {
+  update: (time: number) => void;
+}
+
+// Boulders that stand in the falls: [x, y, z, scaleX, scaleY, scaleZ]. The water reads these for foam wakes.
+// The fall boulders stand on the lip line (the middle of each RIVER_FALLS window), so the water pours past them.
+const WET_ROCKS: ReadonlyArray<[number, number, number, number, number, number]> = [
+  [3.29, 1.0, -4.58, 1.32, 1.22, 1.12], // Hero boulder splitting upper waterfall
+  [2.05, 0.96, -5.25, 0.95, 0.85, 0.92], // Upper waterfall left wet ledge rock
+  [0.32, 0.64, 4.13, 1.12, 1.08, 1.02],  // Lower waterfall CENTRAL-LEFT wet granite rock!
+  [1.03, 0.62, 4.47, 0.95, 0.94, 0.90],  // Lower waterfall RIGHT wet granite rock!
+  [-0.24, 0.54, 4.6, 0.70, 0.56, 0.72], // Submerged splash rock at lower plunge base
+  [-0.55, 0.40, 6.6, 0.66, 0.50, 0.70], // Wet stepping boulder in front turquoise pool
+];
+
+// Length of a fall face in river t (about 0.27 world units). The bed ramps over about 1 unit; the water
+// holds level to a lip, drops over this run, and lands in a foam pile.
+const FALL_RUN = 0.015;
+const PILE_RUN = 0.016;
+// The whole river is quick water: a few white flecks ride the crests even far from a fall.
+const RAPIDS_TURB = 0.16;
+
+interface WaterSurface {
+  y: number;
+  face: number; // 0 off the fall face .. 1 at mid face
+  prog: number; // 0 above the lip .. 1 at the foot and below it
+  pile: number; // 1 at the foot of a fall, fading over PILE_RUN downstream
+  slope: number;
+}
+
+function waterSurface(x: number, z: number): WaterSurface {
+  const s = getRiverSample(x, z);
+  // The lip is an irregular ledge, not a ruled line across the river.
+  const jitter = (fbm2D(x * 1.9, z * 1.9, 2, 97) - 0.5) * 0.012;
+  let y = s.waterY;
+  let face = 0;
+  let prog = 0;
+  let pile = 0;
+  for (const f of RIVER_FALLS) {
+    const lip = (f.t0 + f.t1) / 2 + jitter - FALL_RUN / 2;
+    const d = clamp((s.t - lip) / FALL_RUN, 0, 1);
+    y += f.drop * (smoothstep(f.t0, f.t1, s.t) - d * d * (3 - 2 * d));
+    if (d > 0 && d < 1) {
+      face = Math.max(face, 4 * d * (1 - d));
+      prog = Math.max(prog, d);
+    } else if (d >= 1) {
+      const after = (s.t - lip - FALL_RUN) / PILE_RUN;
+      pile = Math.max(pile, Math.exp(-after * after));
+    }
+  }
+  return { y, face, prog, pile, slope: s.slope };
+}
+
+export function buildRiver(
+  scene: THREE.Scene,
+  textures: ProceduralTextureSet,
+  track: <T extends { dispose: () => void }>(obj: T) => T,
+  water: WaterMaterial,
+  particles: ParticleField
+): RiverSystem {
+  const curvePts = RIVER_CENTERLINE.map(([x, z]) => new THREE.Vector3(x, 0, z));
+  const curve = new THREE.CatmullRomCurve3(curvePts);
+
+  // Sculpted water surface: standing waves, sharp fall faces, and a foam pile at the foot of each fall.
+  const lengthSegs = 240;
+  const widthSegs = 30;
+
+  // Rows are packed at the falls (8x), so the short drop gets a smooth face instead of three facets.
+  const rowT = new Float32Array(lengthSegs + 1);
+  {
+    const fine = 1200;
+    const cum = new Float32Array(fine + 1);
+    const q = new THREE.Vector3();
+    let px = 0;
+    let pz = 0;
+    let pw = 1;
+    for (let i = 0; i <= fine; i++) {
+      curve.getPoint(i / fine, q);
+      const ft = getRiverSample(q.x, q.z).t;
+      let w = 1;
+      for (const f of RIVER_FALLS) w += 7 * Math.exp(-Math.pow((ft - (f.t0 + f.t1) / 2) / 0.02, 2));
+      if (i > 0) cum[i] = cum[i - 1] + Math.hypot(q.x - px, q.z - pz) * (w + pw) * 0.5;
+      px = q.x;
+      pz = q.z;
+      pw = w;
+    }
+    let k = 0;
+    for (let r = 0; r <= lengthSegs; r++) {
+      const target = (cum[fine] * r) / lengthSegs;
+      while (k < fine - 1 && cum[k + 1] < target) k++;
+      const span = cum[k + 1] - cum[k];
+      rowT[r] = (k + (span > 0 ? (target - cum[k]) / span : 0)) / fine;
+    }
+    rowT[lengthSegs] = 1;
+  }
+  const rowArc = new Float32Array(lengthSegs + 1);
+  const vCount = (lengthSegs + 1) * (widthSegs + 1);
+  const positions = new Float32Array(vCount * 3);
+  const uvs = new Float32Array(vCount * 2);
+  const depths = new Float32Array(vCount);
+  const turb = new Float32Array(vCount);
+  const fall = new Float32Array(vCount);
+  const riverUV = new Float32Array(vCount * 2);
+
+  const p = new THREE.Vector3();
+  const tan = new THREE.Vector3();
+  const side = new THREE.Vector3();
+
+  let vp = 0;
+  let uvP = 0;
+  let sp = 0;
+  let arc = 0;
+  let prevX = 0;
+  let prevZ = 0;
+
+  for (let i = 0; i <= lengthSegs; i++) {
+    const t = rowT[i];
+    curve.getPoint(t, p);
+    curve.getTangent(t, tan);
+    tan.y = 0;
+    tan.normalize();
+    side.set(-tan.z, 0, tan.x);
+
+    const sample = getRiverSample(p.x, p.z);
+    const hw = sample.halfWidth * 1.18;
+    if (i > 0) arc += Math.hypot(p.x - prevX, p.z - prevZ);
+    rowArc[i] = arc;
+    prevX = p.x;
+    prevZ = p.z;
+
+    for (let j = 0; j <= widthSegs; j++) {
+      const u = j / widthSegs;
+      const across = (u - 0.5) * 2;
+      const wx = p.x + side.x * across * hw;
+      const wz = p.z + side.z * across * hw;
+      const surf = waterSurface(wx, wz);
+
+      // Standing waves (damped on the smooth fall face) + the boiling pile at the foot of each fall
+      const waveBroad = (fbm2D(wx * 2.4, wz * 2.8, 3, 701) - 0.5) * 0.055;
+      const waveRidge = (ridged2D(wx * 5.2, wz * 5.8, 2, 809) - 0.45) * 0.065;
+      const boil = surf.pile * (0.035 + ridged2D(wx * 4.8, wz * 4.8, 2, 311) * 0.08);
+      const calmBridge = 1.0 - Math.exp(-Math.pow((wz - 1.55) / 1.15, 2)) * 0.75;
+      const centerMask = 1.0 - Math.min(1, Math.abs(across) * 0.85);
+
+      const waves = (waveBroad + waveRidge * (0.45 + surf.slope * 1.4)) * calmBridge * (1 - 0.85 * surf.face);
+      const wy = surf.y + 0.035 + waves + boil * centerMask;
+
+      // Approximate optical depth from terrain bed below water surface
+      const bedY = getTerrainHeight(wx, wz);
+      const waterDepth = Math.max(0.02, wy - bedY);
+
+      positions[vp] = wx;
+      positions[vp + 1] = wy;
+      positions[vp + 2] = wz;
+
+      uvs[uvP] = u;
+      uvs[uvP + 1] = t;
+
+      depths[sp] = waterDepth;
+      riverUV[sp * 2] = across * hw;
+      riverUV[sp * 2 + 1] = arc;
+
+      // Turbulence sources: quick water on the approach, the fall face (smooth at the lip, breaking toward
+      // the foot), the pile at the foot, and the water piling up on each boulder.
+      // The foot of a fall throws droplets, and mist rises from it and drifts downstream.
+      if (surf.pile > 0.8 && Math.abs(across) < 0.8) {
+        particles.addSplash(wx, wy, wz, 0.06, 3, 1.0, tan.x, tan.z);
+        // Mist starts downstream of the foot, so it never veils the falling sheet or the boulders on the lip.
+        // Mid-river only: over the dark banks a mist sprite reads as a grey smudge.
+        if (sp % 6 === 0 && Math.abs(across) < 0.5) particles.addMist(wx + tan.x * 0.25, wy + 0.05, wz + tan.z * 0.25, 0.15, 1, tan.x, tan.z);
+      }
+
+      let tb = Math.max(RAPIDS_TURB, surf.slope * 0.24, surf.prog > 0 ? 0.22 + 0.78 * surf.prog : 0, surf.pile);
+      fall[sp] = surf.face;
+      for (const [rx, , rz, rsx] of WET_ROCKS) {
+        const d = Math.hypot(wx - rx, wz - rz) / (0.34 * rsx);
+        if (d < 1.8) tb = Math.max(tb, 0.85 * (1 - smoothstep(0.9, 1.8, d)));
+      }
+      turb[sp] = tb;
+
+      vp += 3;
+      uvP += 2;
+      sp++;
+    }
+  }
+
+  const indices: number[] = [];
+  const stride = widthSegs + 1;
+  for (let i = 0; i < lengthSegs; i++) {
+    for (let j = 0; j < widthSegs; j++) {
+      const a = i * stride + j;
+      const b = (i + 1) * stride + j;
+      const c = (i + 1) * stride + (j + 1);
+      const d = i * stride + (j + 1);
+      indices.push(a, d, b);
+      indices.push(b, d, c);
+    }
+  }
+
+  // Carry turbulence downstream: foam made at a fall or a rock drifts on and thins out (1/e in FOAM_DRIFT units).
+  const FOAM_DRIFT = 1.7;
+  const stride0 = widthSegs + 1;
+  for (let j = 0; j <= widthSegs; j++) {
+    let carry = 0;
+    for (let i = 0; i <= lengthSegs; i++) {
+      const k = i * stride0 + j;
+      if (i > 0) carry *= Math.exp(-(rowArc[i] - rowArc[i - 1]) / FOAM_DRIFT);
+      carry = Math.max(turb[k], carry);
+      turb[k] = carry;
+    }
+  }
+
+  const geo = track(new THREE.BufferGeometry());
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setAttribute('aTurb', new THREE.BufferAttribute(turb, 1));
+  geo.setAttribute('aDepth', new THREE.BufferAttribute(depths, 1));
+  geo.setAttribute('aFall', new THREE.BufferAttribute(fall, 1));
+  geo.setAttribute('aRiverUV', new THREE.BufferAttribute(riverUV, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+
+  const mat = water.material;
+
+  const riverMesh = new THREE.Mesh(geo, mat);
+  riverMesh.name = 'riverSurface';
+  riverMesh.receiveShadow = true;
+  scene.add(riverMesh);
+
+  // Cut face of the water at the island rim: matte resin in the body colour of the river.
+  const capMat = track(new THREE.MeshStandardMaterial({ color: 0x5d8b80, roughness: 0.6, metalness: 0 }));
+  const capPos: number[] = [];
+  const capIdx: number[] = [];
+  const addWaterEndCap = (angStart: number, angEnd: number, steps = 28) => {
+    const baseV = capPos.length / 3;
+    for (let i = 0; i <= steps; i++) {
+      const ang = angStart + (i / steps) * (angEnd - angStart);
+      const rad = 8.58;
+      const wx = Math.cos(ang) * rad;
+      const wz = Math.sin(ang) * rad;
+      const s = getRiverSample(wx, wz);
+      const bedY = getTerrainHeight(wx, wz) - 0.05;
+      const topY = s.dist < s.halfWidth * 1.18 ? Math.max(bedY, s.waterY + 0.04) : bedY;
+      capPos.push(wx, topY, wz);
+      capPos.push(wx, bedY, wz);
+    }
+    for (let i = 0; i < steps; i++) {
+      const a = baseV + i * 2;
+      capIdx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
+    }
+  };
+  // Back river inlet arc (~atan2(-8.5, 4.18) = -1.11 rad) & front river outlet arc (~atan2(8.7, -1.02) = 1.69 rad)
+  addWaterEndCap(-1.38, -0.84, 28);
+  addWaterEndCap(1.38, 2.02, 28);
+  const capGeo = track(new THREE.BufferGeometry());
+  capGeo.setAttribute('position', new THREE.Float32BufferAttribute(capPos, 3));
+  capGeo.setIndex(capIdx);
+  capGeo.computeVertexNormals();
+  const capMesh = new THREE.Mesh(capGeo, capMat);
+  capMesh.name = 'riverWaterEndCaps';
+  scene.add(capMesh);
+
+  // =========================================================================
+  // 2. VOLUMETRIC 3D WATERFALL SPRAY MIST & POURING FOAM CURTAINS (1 draw call!)
+  // =========================================================================
+  // Soft feathered frothy spray particles + delicate arching plunge mist (zero solid clay snowballs!)
+  const rng = mulberry32(5511);
+  const sprayCoords: number[] = [];
+  const spraySizes: number[] = [];
+  const sprayAlphas: number[] = [];
+
+  const pushSprayCluster = (cx: number, cz: number, spreadX: number, spreadZ: number, count: number, baseSize: number, maxAlpha: number, yBoost = 0.07) => {
+    for (let i = 0; i < count; i++) {
+      const fx = cx + (rng() - 0.5) * spreadX;
+      const fz = cz + (rng() - 0.5) * spreadZ;
+      sprayCoords.push(fx, waterSurface(fx, fz).y + yBoost + (rng() - 0.2) * 0.09, fz);
+      spraySizes.push(baseSize * (0.65 + rng() * 0.85));
+      sprayAlphas.push(maxAlpha * (0.55 + rng() * 0.45));
+    }
+  };
+
+  // Mist sits at the foot of each chute and over the pile, never on the face: the falling sheet must stay readable.
+  // The particle total stays at 138: the boulders below draw from the same random stream, so a different
+  // total would re-roll every bank rock.
+  // Lower waterfall: three chutes past the two boulders, the pile, and the cove sill.
+  pushSprayCluster(0.0, 4.27, 0.4, 0.3, 16, 0.28, 0.26, 0.06);
+  pushSprayCluster(0.56, 4.55, 0.4, 0.3, 16, 0.28, 0.28, 0.06);
+  pushSprayCluster(1.15, 4.8, 0.32, 0.28, 10, 0.26, 0.24, 0.06);
+  pushSprayCluster(0.42, 4.88, 1.3, 0.5, 32, 0.34, 0.3, 0.05);
+  pushSprayCluster(-0.75, 5.55, 0.55, 0.72, 14, 0.28, 0.22, 0.05);
+  // Upper waterfall: a chute on each side of the hero boulder, and the pile.
+  pushSprayCluster(2.62, -4.62, 0.6, 0.3, 18, 0.28, 0.26, 0.06);
+  pushSprayCluster(3.7, -4.3, 0.4, 0.3, 12, 0.26, 0.24, 0.06);
+  pushSprayCluster(2.9, -4.25, 1.3, 0.5, 20, 0.34, 0.3, 0.05);
+
+  // Animated ballistic waterfall spray & plunge mist particles (zero allocations per frame!)
+  const sprayCount = sprayCoords.length / 3;
+  const sprayBaseCoords = new Float32Array(sprayCoords);
+  const sprayLiveCoords = new Float32Array(sprayCoords);
+  const sprayBaseSizes = new Float32Array(spraySizes);
+  const sprayLiveSizes = new Float32Array(spraySizes);
+  const sprayBaseAlphas = new Float32Array(sprayAlphas);
+  const sprayLiveAlphas = new Float32Array(sprayAlphas);
+  const sprayPhases = new Float32Array(sprayCount);
+  for (let i = 0; i < sprayCount; i++) sprayPhases[i] = rng();
+
+  const sprayGeo = track(new THREE.BufferGeometry());
+  const sprayPosAttr = new THREE.BufferAttribute(sprayLiveCoords, 3);
+  const spraySizeAttr = new THREE.BufferAttribute(sprayLiveSizes, 1);
+  const sprayAlphaAttr = new THREE.BufferAttribute(sprayLiveAlphas, 1);
+  sprayGeo.setAttribute('position', sprayPosAttr);
+  sprayGeo.setAttribute('aSize', spraySizeAttr);
+  sprayGeo.setAttribute('aAlpha', sprayAlphaAttr);
+
+  function updateWaterfallSpray(time: number) {
+    for (let i = 0; i < sprayCount; i++) {
+      const ph = (sprayPhases[i] + time * 0.85) % 1.0;
+      const bx = sprayBaseCoords[i * 3];
+      const by = sprayBaseCoords[i * 3 + 1];
+      const bz = sprayBaseCoords[i * 3 + 2];
+      // Gentle rising mist puff + slight downstream drift with smooth bell alpha!
+      sprayLiveCoords[i * 3] = bx + Math.sin(ph * 6.28 + i) * 0.05;
+      sprayLiveCoords[i * 3 + 1] = by + Math.sin(ph * Math.PI) * 0.14 - ph * 0.06;
+      sprayLiveCoords[i * 3 + 2] = bz + ph * 0.18;
+      sprayLiveSizes[i] = sprayBaseSizes[i] * (0.72 + ph * 0.65);
+      sprayLiveAlphas[i] = sprayBaseAlphas[i] * (0.35 + 0.65 * Math.sin(ph * Math.PI));
+    }
+    sprayPosAttr.needsUpdate = true;
+    spraySizeAttr.needsUpdate = true;
+    sprayAlphaAttr.needsUpdate = true;
+  }
+
+  const sprayMat = track(new THREE.ShaderMaterial({
+    uniforms: { uMap: { value: textures.smokeSprite } },
+    transparent: true,
+    depthWrite: false,
+    vertexShader: /* glsl */ `
+      attribute float aSize;
+      attribute float aAlpha;
+      varying float vAlpha;
+      void main() {
+        vAlpha = aAlpha;
+        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        gl_PointSize = aSize * (920.0 / max(1.0, -mvPos.z));
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D uMap;
+      varying float vAlpha;
+      void main() {
+        vec4 tex = texture2D(uMap, gl_PointCoord);
+        float a = tex.a * vAlpha;
+        if (a < 0.02) discard;
+        // Soft sunlit whitewater spray tint (subtle cool aqua edge, bright frothy white core)
+        vec3 col = mix(vec3(0.84, 0.93, 0.94), vec3(1.0, 1.0, 0.99), tex.a);
+        gl_FragColor = vec4(col, a);
+      }
+    `,
+  }));
+  const sprayPoints = new THREE.Points(sprayGeo, sprayMat);
+  sprayPoints.name = 'waterfallSpray3D';
+  sprayPoints.renderOrder = 4;
+  scene.add(sprayPoints);
+
+  const dummy = new THREE.Object3D();
+
+  // =========================================================================
+  // 3. OPEN ROCK-RIMMED FRONT-LEFT EDDY POOL (-1.92, 4.45) — 3D Optical Rippled Water!
+  // =========================================================================
+  const eddyGeo = track(new THREE.CircleGeometry(0.92, 40));
+  eddyGeo.rotateX(-Math.PI / 2);
+  {
+    // Still, deep side pool: no turbulence, pattern coordinates in the pool's own plane.
+    const n = eddyGeo.attributes.position.count;
+    const eTurb = new Float32Array(n).fill(0.04);
+    const eDepth = new Float32Array(n).fill(0.9);
+    const eUV = new Float32Array(n * 2);
+    for (let i = 0; i < n; i++) {
+      eUV[i * 2] = eddyGeo.attributes.position.getX(i) + 11.0;
+      eUV[i * 2 + 1] = eddyGeo.attributes.position.getZ(i) + 5.0;
+    }
+    eddyGeo.setAttribute('aTurb', new THREE.BufferAttribute(eTurb, 1));
+    eddyGeo.setAttribute('aDepth', new THREE.BufferAttribute(eDepth, 1));
+    eddyGeo.setAttribute('aFall', new THREE.BufferAttribute(new Float32Array(n), 1));
+    eddyGeo.setAttribute('aRiverUV', new THREE.BufferAttribute(eUV, 2));
+  }
+  const eddyMesh = new THREE.Mesh(eddyGeo, mat);
+  eddyMesh.name = 'eddyPoolSurface';
+  eddyMesh.position.set(LAYOUT.eddy.x, 0.56, LAYOUT.eddy.z);
+  eddyMesh.scale.set(1.12, 1.0, 0.88);
+  eddyMesh.receiveShadow = true;
+  scene.add(eddyMesh);
+
+  // =========================================================================
+  // 4. REALISTIC FRACTURED CLEAVAGE BOULDERS + WORLD-SPACE TRIPLANAR PBR (2 draw calls!)
+  // =========================================================================
+  // Planar-cleavage angular fractured granite rock (detail=4 welded -> crisp chiseled granite ridges, ZERO mud!)
+  const rockBaseGeo = track(createFracturedRockGeo(0.28, 777, 4, 0.72));
+
+  // Wet gleaming dark-slate granite boulders inside waterfalls & splash zone
+  const wetRockMat = applyTriplanarPBR(
+    track(new THREE.MeshStandardMaterial({
+      color: 0xd0d6dc,
+      roughness: 0.44,
+      metalness: 0.06,
+    })),
+    { procMode: 'rock', scale: 1.45, bumpStrength: 1.0, topMoss: 0.34, mossSlope: 0.62, wetY: 0.85, microGrain: 0.40 }
+  );
+
+  // Cool silver-grey fractured granite bank rocks with tufted olive-green moss caps strictly on flat top ledges!
+  const bankRockMat = applyTriplanarPBR(
+    track(new THREE.MeshStandardMaterial({
+      color: 0xd8dce0,
+      roughness: 0.86,
+      metalness: 0.03,
+    })),
+    { procMode: 'rock', scale: 1.35, bumpStrength: 1.0, topMoss: 0.58, mossSlope: 0.58, wetY: 0.46, microGrain: 0.42, mossColor: [0.16, 0.27, 0.05] }
+  );
+
+  const wetRocks: Array<{ pos: THREE.Vector3; rot: THREE.Euler; scl: THREE.Vector3; col: THREE.Color }> = [];
+  const bankRocks: Array<{ pos: THREE.Vector3; rot: THREE.Euler; scl: THREE.Vector3; col: THREE.Color }> = [];
+
+  for (const [rx, ry, rz, sx, sy, sz] of WET_ROCKS) {
+    // Water piles up on each boulder and throws a few droplets.
+    const flow = getRiverSample(rx, rz);
+    if (flow.dist < flow.halfWidth) particles.addSplash(rx, waterSurface(rx, rz).y, rz, 0.5 * sx, 40, 0.7, 0, 0);
+    wetRocks.push({
+      pos: new THREE.Vector3(rx, ry, rz),
+      rot: new THREE.Euler(rng() * 0.4, rng() * Math.PI * 2, rng() * 0.4),
+      scl: new THREE.Vector3(sx, sy, sz),
+      col: new THREE.Color().setHSL(0.18, 0.10, 0.64 + rng() * 0.14),
+    });
+  }
+
+  // Continuous interlocking mossy limestone rock cove encircling the eddy pool (-1.65, 5.45)
+  // Every rock is seated solidly INTO the riverbed & earthen bank (ZERO floating rocks above water!)
+  const coveRocks = 22;
+  for (let i = 0; i < coveRocks; i++) {
+    const a = (i / coveRocks) * Math.PI * 2 + (rng() - 0.5) * 0.14;
+    const isRiverSide = Math.cos(a) > 0.25 && Math.sin(a) > -0.35; // facing main river rapids -> grounded submerged sill
+    const radX = (isRiverSide ? 0.96 : 1.06) + (rng() - 0.5) * 0.12;
+    const radZ = (isRiverSide ? 0.80 : 0.88) + (rng() - 0.5) * 0.10;
+    const rx = LAYOUT.eddy.x + Math.cos(a) * radX;
+    const rz = LAYOUT.eddy.z + Math.sin(a) * radZ;
+    const bedY = getTerrainHeight(rx, rz);
+    const rivS = getRiverSample(rx, rz);
+    const baseS = isRiverSide ? (0.85 + rng() * 0.34) : (1.05 + rng() * 0.40);
+    // River-side rocks sit deeply anchored INTO the riverbed below waterline; bank rocks seat solidly into dirt slope!
+    const ry = isRiverSide
+      ? Math.min(rivS.waterY - 0.04, bedY + 0.10) + rng() * 0.05
+      : Math.min(bedY + 0.02, 0.58 + rng() * 0.10);
+    const syScale = isRiverSide ? (1.08 + rng() * 0.24) : (0.95 + rng() * 0.22);
+    bankRocks.push({
+      pos: new THREE.Vector3(rx, ry, rz),
+      rot: new THREE.Euler((rng() - 0.5) * 0.28, a + rng() * 1.4, (rng() - 0.5) * 0.28),
+      scl: new THREE.Vector3(baseS * 1.15, baseS * syScale, baseS * 1.05),
+      col: new THREE.Color().setHSL(0.14 + rng() * 0.06, 0.12 + rng() * 0.10, 0.54 + rng() * 0.20),
+    });
+    // Second upper terraced limestone shelf behind the back & left cove rim (anchored firmly into slope!)
+    if (!isRiverSide && i % 2 === 0) {
+      const rx2 = LAYOUT.eddy.x + Math.cos(a) * (radX + 0.36);
+      const rz2 = LAYOUT.eddy.z + Math.sin(a) * (radZ + 0.32);
+      const ty2 = getTerrainHeight(rx2, rz2);
+      const s2 = 0.92 + rng() * 0.34;
+      bankRocks.push({
+        pos: new THREE.Vector3(rx2, ty2 - 0.08, rz2),
+        rot: new THREE.Euler((rng() - 0.5) * 0.26, a + rng() * 2.0, (rng() - 0.5) * 0.26),
+        scl: new THREE.Vector3(s2 * 1.22, s2 * 0.88, s2 * 1.08),
+        col: new THREE.Color().setHSL(0.14 + rng() * 0.06, 0.14 + rng() * 0.10, 0.50 + rng() * 0.22),
+      });
+    }
+  }
+
+  // Front river mouth mossy rocks cleanly framing both corners where river meets ceramic plate
+  const rimHeroRocks: Array<[number, number, number, number]> = [
+    [-2.52, 0.56, 6.75, 1.12],
+    [-2.42, 0.42, 7.82, 1.24],
+    [-2.12, 0.34, 8.28, 1.15],
+    [0.52, 0.52, 6.85, 0.96],
+    [0.72, 0.40, 7.88, 1.18],
+    [0.88, 0.32, 8.25, 1.12],
+  ];
+  for (const [rx, ry, rz, s] of rimHeroRocks) {
+    bankRocks.push({
+      pos: new THREE.Vector3(rx, ry, rz),
+      rot: new THREE.Euler(rng() * 0.5, rng() * Math.PI * 2, rng() * 0.5),
+      scl: new THREE.Vector3(s * (0.9 + rng() * 0.3), s * (0.65 + rng() * 0.25), s * (0.9 + rng() * 0.3)),
+      col: new THREE.Color().setHSL(0.18 + rng() * 0.08, 0.18 + rng() * 0.14, 0.48 + rng() * 0.24),
+    });
+  }
+
+  // Organic varied smaller mossy bank stones tucked naturally along both riverbanks
+  for (let i = 0; i < 96; i++) {
+    const t = 0.02 + (i / 95) * 0.95;
+    if (Math.abs(t - 0.50) < 0.06) continue;
+    curve.getPoint(t, p);
+    curve.getTangent(t, tan);
+    tan.y = 0;
+    tan.normalize();
+    side.set(-tan.z, 0, tan.x);
+    const sHere = getRiverSample(p.x, p.z);
+    const dir = i % 2 === 0 ? 1 : -1;
+    const offset = sHere.halfWidth * (0.94 + rng() * 0.38) * dir;
+    const rx = p.x + side.x * offset;
+    const rz = p.z + side.z * offset;
+    if (Math.hypot(rx, rz) > 8.45) continue;
+    const ty = getTerrainHeight(rx, rz);
+    // Smaller, more natural varied rock sizes so banks look organic rather than lined with big round boulders!
+    const sc = 0.36 + rng() * 0.56;
+    bankRocks.push({
+      pos: new THREE.Vector3(rx, Math.max(sHere.waterY - 0.02, ty - 0.06), rz),
+      rot: new THREE.Euler(rng() * 0.8, rng() * Math.PI * 2, rng() * 0.8),
+      scl: new THREE.Vector3(sc * (0.85 + rng() * 0.45), sc * (0.55 + rng() * 0.32), sc * (0.85 + rng() * 0.45)),
+      col: new THREE.Color().setHSL(0.19 + rng() * 0.08, 0.18 + rng() * 0.18, 0.42 + rng() * 0.26),
+    });
+  }
+
+  const wetInst = new THREE.InstancedMesh(rockBaseGeo, wetRockMat, wetRocks.length);
+  wetInst.name = 'waterfallWetBoulders';
+  wetInst.castShadow = true;
+  wetInst.receiveShadow = true;
+  wetRocks.forEach((rt, idx) => {
+    dummy.position.copy(rt.pos);
+    dummy.rotation.copy(rt.rot);
+    dummy.scale.copy(rt.scl);
+    dummy.updateMatrix();
+    wetInst.setMatrixAt(idx, dummy.matrix);
+    wetInst.setColorAt(idx, rt.col);
+  });
+  wetInst.instanceMatrix.needsUpdate = true;
+  if (wetInst.instanceColor) wetInst.instanceColor.needsUpdate = true;
+
+  const bankInst = new THREE.InstancedMesh(rockBaseGeo, bankRockMat, bankRocks.length);
+  bankInst.name = 'riverbankStones';
+  bankInst.castShadow = true;
+  bankInst.receiveShadow = true;
+  bankRocks.forEach((rt, idx) => {
+    dummy.position.copy(rt.pos);
+    dummy.rotation.copy(rt.rot);
+    dummy.scale.copy(rt.scl);
+    dummy.updateMatrix();
+    bankInst.setMatrixAt(idx, dummy.matrix);
+    bankInst.setColorAt(idx, rt.col);
+  });
+  bankInst.instanceMatrix.needsUpdate = true;
+  if (bankInst.instanceColor) bankInst.instanceColor.needsUpdate = true;
+
+  scene.add(wetInst, bankInst);
+
+  return {
+    update: (time: number) => {
+      updateWaterfallSpray(time);
+    },
+  };
+}

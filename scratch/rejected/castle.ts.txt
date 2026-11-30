@@ -1,0 +1,449 @@
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { mulberry32 } from './noise';
+import { LAYOUT } from './layout';
+import type { ProceduralTextureSet } from './textures';
+
+// Ruined castle, modelled on the reference: a tall square keep with a crenellated top, an outer stair
+// along its left face, low courtyard walls with an arched gate, a lower crenellated tower on the right,
+// and mats of ivy over the wall heads.
+//
+// Every wall is ONE extruded silhouette (crenellations, breaches and arch openings are part of the
+// outline, the edges are bevelled and slightly uneven), so there are no stacked cubes and no razor
+// edges. The stonework is a procedural shader in castle space, so courses run true around corners.
+
+export const CASTLE_PARAMS = {
+  rotY: 0.6,
+  wallThickness: 0.2,
+  foundation: 0.7, // walls continue this far below the castle base so no gap shows on the crag
+  bevel: 0.016,
+  merlonW: 0.15,
+  crenelW: 0.11,
+  merlonH: 0.17,
+  courseH: 0.075,
+  stoneW: 0.15,
+  stone: 0xa29b8b,
+  mortar: 0x3b372e,
+  moss: 0x4d5c24,
+  bump: 0.9,
+  ivyDensity: 150, // cards per square unit of covered wall
+};
+
+interface Arch {
+  x: number; // centre along the wall
+  y0: number; // sill height
+  w: number;
+  h: number; // total height including the round head
+}
+
+interface PanelSpec {
+  from: [number, number];
+  to: [number, number];
+  h: number; // top height at `to`
+  hFrom?: number; // top height at `from` (defaults to h)
+  thick?: number;
+  crenel?: boolean;
+  ruin?: number; // 0 intact .. 1 heavily broken
+  holes?: Arch[];
+  seed: number;
+}
+
+interface Panel {
+  spec: PanelSpec;
+  len: number;
+  thick: number;
+  matrix: THREE.Matrix4; // wall-local (x along, y up, z out) -> castle space
+  topAt: (x: number) => number;
+}
+
+function buildPanel(spec: PanelSpec, out: THREE.BufferGeometry[]): Panel {
+  const P = CASTLE_PARAMS;
+  const rng = mulberry32(spec.seed);
+  const [x0, z0] = spec.from;
+  const [x1, z1] = spec.to;
+  const len = Math.hypot(x1 - x0, z1 - z0);
+  const thick = spec.thick ?? P.wallThickness;
+  const ruin = spec.ruin ?? 0.25;
+  const hA = spec.hFrom ?? spec.h;
+  const hB = spec.h;
+  const half = len / 2;
+  const topAt = (x: number) => hA + (hB - hA) * THREE.MathUtils.clamp((x + half) / len, 0, 1);
+  const j = (a: number) => (rng() - 0.5) * a;
+
+  // Outline, counter-clockwise: base, right edge, top (right to left), left edge.
+  const pts: THREE.Vector2[] = [];
+  pts.push(new THREE.Vector2(-half, -P.foundation), new THREE.Vector2(half, -P.foundation));
+  for (let y = -P.foundation + 0.3; y < hB - 0.1; y += 0.24) pts.push(new THREE.Vector2(half + j(0.014), y));
+
+  if (spec.crenel) {
+    const n = Math.max(2, Math.round((len + P.crenelW) / (P.merlonW + P.crenelW)));
+    const s = len / (n * P.merlonW + (n - 1) * P.crenelW);
+    const mw = P.merlonW * s;
+    const gw = P.crenelW * s;
+    let x = half;
+    for (let k = 0; k < n; k++) {
+      // Ruin: some merlons are gone, the rest are chipped to uneven heights.
+      const gone = rng() < ruin * 0.45 && k !== 0 && k !== n - 1;
+      const mh = gone ? 0 : P.merlonH * (1 - ruin * 0.5 * rng());
+      const base = topAt(x - mw * 0.5) - (rng() < ruin * 0.3 ? P.courseH : 0);
+      if (mh > 0) {
+        pts.push(new THREE.Vector2(x + j(0.01), base + mh + j(0.012)));
+        pts.push(new THREE.Vector2(x - mw + j(0.01), base + mh + j(0.012)));
+      }
+      x -= mw;
+      if (k < n - 1) {
+        pts.push(new THREE.Vector2(x, base + j(0.01)));
+        x -= gw;
+        pts.push(new THREE.Vector2(x, topAt(x) + j(0.01)));
+      } else {
+        pts.push(new THREE.Vector2(-half, base));
+      }
+    }
+  } else {
+    // Broken wall head: an uneven stepped line.
+    let dip = 0;
+    for (let x = half; x > -half; x -= 0.13) {
+      if (rng() < 0.4) dip = Math.round(rng() * ruin * 3) * P.courseH;
+      pts.push(new THREE.Vector2(x, topAt(x) - dip + j(0.012)));
+    }
+    pts.push(new THREE.Vector2(-half, topAt(-half) - dip));
+  }
+  for (let y = hA - 0.24; y > -P.foundation + 0.2; y -= 0.24) pts.push(new THREE.Vector2(-half + j(0.014), y));
+
+  const shape = new THREE.Shape(pts);
+  for (const a of spec.holes ?? []) {
+    const r = a.w / 2;
+    const spring = a.y0 + a.h - r;
+    const hole = new THREE.Path();
+    hole.moveTo(a.x - r, a.y0);
+    hole.lineTo(a.x - r, spring);
+    hole.absarc(a.x, spring, r, Math.PI, 0, true);
+    hole.lineTo(a.x + r, a.y0);
+    hole.lineTo(a.x - r, a.y0);
+    shape.holes.push(hole);
+  }
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: thick - P.bevel * 2,
+    bevelEnabled: true,
+    bevelThickness: P.bevel,
+    bevelSize: P.bevel,
+    bevelOffset: -P.bevel,
+    bevelSegments: 2,
+    curveSegments: 8,
+  });
+  geo.translate(0, 0, -thick / 2 + P.bevel);
+
+  const angle = Math.atan2(-(z1 - z0), x1 - x0);
+  const matrix = new THREE.Matrix4()
+    .makeRotationY(angle)
+    .setPosition((x0 + x1) / 2, 0, (z0 + z1) / 2);
+  geo.applyMatrix4(matrix);
+  out.push(geo);
+  return { spec, len, thick, matrix, topAt };
+}
+
+/** Square hollow tower from four panels; the side panels fit between the front and back ones. */
+function buildTower(
+  cx: number,
+  cz: number,
+  size: number,
+  h: number,
+  seed: number,
+  ruin: number,
+  holes: { front?: Arch[]; back?: Arch[]; left?: Arch[]; right?: Arch[] },
+  out: THREE.BufferGeometry[]
+): { front: Panel; back: Panel; left: Panel; right: Panel } {
+  const t = CASTLE_PARAMS.wallThickness;
+  const a = size / 2;
+  const b = a - t / 2; // wall centre line
+  const inner = a - t + 0.012; // side panels reach just inside the front/back panels
+  const front = buildPanel({ from: [cx - a, cz + b], to: [cx + a, cz + b], h, crenel: true, ruin, holes: holes.front, seed }, out);
+  const back = buildPanel({ from: [cx + a, cz - b], to: [cx - a, cz - b], h, crenel: true, ruin, holes: holes.back, seed: seed + 1 }, out);
+  const left = buildPanel({ from: [cx - b, cz - inner], to: [cx - b, cz + inner], h, crenel: true, ruin, holes: holes.left, seed: seed + 2 }, out);
+  const right = buildPanel({ from: [cx + b, cz + inner], to: [cx + b, cz - inner], h, crenel: true, ruin, holes: holes.right, seed: seed + 3 }, out);
+  // Wall-walk deck just below the battlements, so the tower does not read as an empty box from above.
+  const deck = new THREE.BoxGeometry(size - t * 2 + 0.02, 0.08, size - t * 2 + 0.02).toNonIndexed();
+  deck.translate(cx, h - 0.2, cz);
+  out.push(deck);
+  return { front, back, left, right };
+}
+
+function stoneMaterial(): THREE.MeshStandardMaterial {
+  const P = CASTLE_PARAMS;
+  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.94, metalness: 0 });
+  const uniforms = {
+    uStone: { value: new THREE.Color(P.stone) },
+    uMortar: { value: new THREE.Color(P.mortar) },
+    uMoss: { value: new THREE.Color(P.moss) },
+    uCourse: { value: new THREE.Vector2(P.stoneW, P.courseH) },
+    uBump: { value: P.bump },
+  };
+  mat.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, uniforms);
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vCP;\nvarying vec3 vCN;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvCP = position;\nvCN = normal;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform vec3 uStone;
+        uniform vec3 uMortar;
+        uniform vec3 uMoss;
+        uniform vec2 uCourse;
+        uniform float uBump;
+        varying vec3 vCP;
+        varying vec3 vCN;
+        float cHash(vec2 p) {
+          p = fract(p * vec2(233.34, 851.73));
+          p += dot(p, p + 23.45);
+          return fract(p.x * p.y);
+        }
+        float cNoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(mix(cHash(i), cHash(i + vec2(1.0, 0.0)), f.x),
+                     mix(cHash(i + vec2(0.0, 1.0)), cHash(i + vec2(1.0, 1.0)), f.x), f.y);
+        }`
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        // Project the stonework on the dominant face axis, in castle space.
+        vec3 an = abs(normalize(vCN));
+        float upFace = smoothstep(0.6, 0.8, an.y);
+        vec2 sp = an.y > 0.7 ? vCP.xz : (an.x > an.z ? vec2(vCP.z, vCP.y) : vec2(vCP.x, vCP.y));
+
+        // Coursed rubble: each course has its own stone width and offset; joints wander a little.
+        float rowF = sp.y / uCourse.y + cNoise(sp * 2.2) * 0.22;
+        float row = floor(rowF);
+        float rh = cHash(vec2(row, 3.1));
+        float sw = uCourse.x * mix(0.7, 1.6, rh);
+        float xw = sp.x / sw + rh * 13.7 + cNoise(vec2(sp.y * 5.0, row)) * 0.1;
+        float colI = floor(xw);
+        float fx = fract(xw);
+        float fy = fract(rowF);
+        float sid = cHash(vec2(colI, row));
+        float edge = min(min(fx, 1.0 - fx) * sw, min(fy, 1.0 - fy) * uCourse.y);
+        float gap = 0.004 + 0.007 * cHash(vec2(colI + 4.0, row + 9.0)); // uneven joint width
+        float joint = smoothstep(gap, gap + 0.012, edge);
+        float dome = smoothstep(0.0, 0.03, edge);
+
+        float grain = cNoise(sp * 46.0) * 0.6 + cNoise(sp * 120.0) * 0.4;
+        float macro = cNoise(vCP.xy * 1.6 + vCP.z * 1.1);
+        vec3 stone = uStone * mix(0.66, 1.14, sid);
+        stone = mix(stone, stone * vec3(1.08, 0.98, 0.86), cHash(vec2(colI + 9.0, row + 2.0)));
+        stone *= (0.82 + 0.34 * grain) * (0.8 + 0.4 * macro);
+        vec3 c = mix(uMortar, stone, joint);
+
+        // Moss: on wall heads and ledges, in the joints, and in damp patches.
+        float mossN = cNoise(vCP.xz * 3.1 + vCP.y * 2.3) * 0.65 + cNoise(sp * 9.0) * 0.35;
+        float moss = upFace * smoothstep(0.2, 0.5, mossN + 0.2);
+        moss = max(moss, (1.0 - joint) * smoothstep(0.35, 0.6, mossN) * 0.7);
+        moss = max(moss, smoothstep(0.6, 0.75, mossN) * 0.75);
+        c = mix(c, uMoss * (0.6 + 0.8 * grain), moss);
+
+        // Rising damp: the wall foot is darker.
+        c *= mix(0.62, 1.0, smoothstep(-0.25, 0.8, vCP.y));
+        diffuseColor.rgb = c;
+        float castleH = dome * 0.7 + grain * 0.3 + moss * 0.15;`
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+        {
+          vec3 sx = normalize(dFdx(-vViewPosition));
+          vec3 sy = normalize(dFdy(-vViewPosition));
+          vec3 r1 = cross(sy, normal);
+          vec3 r2 = cross(normal, sx);
+          float det = dot(sx, r1);
+          vec2 dH = vec2(dFdx(castleH), dFdy(castleH)) * uBump;
+          vec3 grad = sign(det) * (dH.x * r1 + dH.y * r2);
+          normal = normalize(abs(det) * normal - grad);
+        }`
+      );
+  };
+  mat.customProgramCacheKey = () => 'castle_stone_v1';
+  return mat;
+}
+
+/** Ivy mat on the outer face of a panel: dense at the wall head, breaking into ragged trails below. */
+function pushIvy(
+  panel: Panel,
+  xFrom: number, // 0..1 along the wall
+  xTo: number,
+  drop: number, // how far the mat hangs below the wall head
+  rng: () => number,
+  out: Array<{ mat: THREE.Matrix4; col: THREE.Color }>
+): void {
+  const P = CASTLE_PARAMS;
+  const half = panel.len / 2;
+  const a = -half + xFrom * panel.len;
+  const b = -half + xTo * panel.len;
+  const count = Math.round((b - a) * drop * P.ivyDensity);
+  const pos = new THREE.Vector3();
+  const q = new THREE.Quaternion();
+  const e = new THREE.Euler();
+  const s = new THREE.Vector3();
+  const rot = new THREE.Quaternion().setFromRotationMatrix(panel.matrix);
+  for (let i = 0; i < count; i++) {
+    const x = a + rng() * (b - a);
+    // Trails: the hang length changes along the wall, and cards thin out toward the tip.
+    const trail = 0.35 + 0.65 * Math.abs(Math.sin(x * 9.0 + panel.spec.seed) * Math.cos(x * 4.3 + 1.7));
+    const k = Math.pow(rng(), 1.5);
+    const y = panel.topAt(x) + 0.1 - k * drop * trail * 1.15;
+    if (y < 0.02) continue;
+    const overTop = y > panel.topAt(x) - 0.03;
+    pos.set(x, y, overTop ? (rng() - 0.3) * panel.thick : panel.thick / 2 + 0.012 + rng() * 0.035);
+    pos.applyMatrix4(panel.matrix);
+    // Cards lie on the wall with a loose tilt; on the wall head they lie flatter.
+    e.set(overTop ? -1.0 + rng() * 0.8 : (rng() - 0.5) * 0.9, (rng() - 0.5) * 0.9, rng() * Math.PI * 2);
+    q.setFromEuler(e).premultiply(rot);
+    const size = 0.13 + rng() * 0.13;
+    s.set(size, size, size);
+    const col = new THREE.Color().setHSL(
+      0.24 + rng() * 0.07,
+      0.42 + rng() * 0.2,
+      (0.1 + rng() * 0.13) * (0.75 + 0.5 * (1 - k))
+    );
+    out.push({ mat: new THREE.Matrix4().compose(pos, q, s), col });
+  }
+}
+
+function leafCardGeometry(): THREE.BufferGeometry {
+  // Two-sided card facing +Z; corner normals are domed so a card shades like a small cushion.
+  const pos: number[] = [];
+  const nor: number[] = [];
+  const uv: number[] = [];
+  for (const [x, y] of [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]] as const) {
+    pos.push(x, y, 0);
+    const n = new THREE.Vector3(x * 0.9, y * 0.9 + 0.5, 1).normalize();
+    nor.push(n.x, n.y, n.z);
+    uv.push(x + 0.5, y + 0.5);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex([0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2]);
+  return g;
+}
+
+export function buildCastle(
+  scene: THREE.Scene,
+  textures: ProceduralTextureSet,
+  track: <T extends { dispose: () => void }>(obj: T) => T
+): void {
+  const P = CASTLE_PARAMS;
+  const parts: THREE.BufferGeometry[] = [];
+  const rng = mulberry32(48113);
+
+  // ---- plan (castle space: +z is the front, the keep stands at the back left) ----
+  const keep = buildTower(-0.38, -0.52, 1.25, 2.5, 100, 0.3, {
+    front: [{ x: 0.12, y0: 1.2, w: 0.17, h: 0.32 }],
+    left: [
+      { x: -0.05, y0: 1.62, w: 0.15, h: 0.28 },
+      { x: -0.36, y0: 0.95, w: 0.2, h: 0.4 }, // door at the head of the stair
+    ],
+  }, parts);
+
+  const tower = buildTower(1.0, 0.47, 0.96, 1.5, 200, 0.4, {
+    front: [{ x: 0.0, y0: 0.62, w: 0.24, h: 0.42 }],
+    left: [{ x: 0.0, y0: 0.05, w: 0.3, h: 0.56 }],
+  }, parts);
+
+  const frontWall = buildPanel({
+    from: [-1.42, 0.95], to: [0.56, 0.95], hFrom: 0.92, h: 1.05, thick: 0.22,
+    crenel: true, ruin: 0.55, seed: 301,
+    holes: [{ x: -0.1, y0: -0.03, w: 0.36, h: 0.62 }],
+  }, parts);
+
+  const leftWall = buildPanel({
+    from: [-1.31, 0.02], to: [-1.31, 1.05], hFrom: 1.25, h: 0.95, thick: 0.22,
+    crenel: true, ruin: 0.6, seed: 302,
+  }, parts);
+
+  const linkWall = buildPanel({
+    from: [0.2, -0.56], to: [0.6, 0.02], hFrom: 1.5, h: 1.25, thick: 0.2,
+    crenel: false, ruin: 0.7, seed: 303,
+    holes: [{ x: 0.02, y0: 0.2, w: 0.26, h: 0.52 }],
+  }, parts);
+
+  // Outer stair along the keep's left face, climbing toward the back to the door.
+  const steps = 8;
+  for (let k = 0; k < steps; k++) {
+    const y = 0.16 + k * 0.105;
+    const g = new THREE.BoxGeometry(0.3, y + P.foundation, 0.15, 1, 1, 1).toNonIndexed();
+    g.translate(-1.16 + (rng() - 0.5) * 0.012, (y - P.foundation) / 2, 0.02 - k * 0.135);
+    parts.push(g);
+  }
+
+  // Fallen blocks in the courtyard and at the wall feet.
+  const rubble: Array<[number, number, number]> = [
+    [-0.75, 0.55, 0.11], [-0.45, 0.72, 0.08], [0.25, 0.5, 0.1], [0.42, 0.75, 0.07],
+    [-1.62, 0.4, 0.1], [-0.2, 1.25, 0.09], [0.75, 1.15, 0.1], [1.62, 0.2, 0.09],
+  ];
+  for (const [rx, rz, rs] of rubble) {
+    const g = new THREE.BoxGeometry(rs * 1.5, rs, rs * 1.1).toNonIndexed();
+    g.rotateY(rng() * 3.1);
+    g.rotateX((rng() - 0.5) * 0.5);
+    g.translate(rx, rs * 0.3, rz);
+    parts.push(g);
+  }
+
+  const merged = mergeGeometries(parts.map((g) => {
+    // ExtrudeGeometry and BoxGeometry must expose the same attributes to merge.
+    g.deleteAttribute('uv');
+    return g;
+  }), false);
+  parts.forEach((g) => g.dispose());
+  const stoneGeo = track(merged);
+
+  const group = new THREE.Group();
+  group.name = 'castle';
+  group.position.set(LAYOUT.castle.x, LAYOUT.castle.baseY, LAYOUT.castle.z);
+  group.rotation.y = P.rotY;
+
+  const walls = new THREE.Mesh(stoneGeo, track(stoneMaterial()));
+  walls.name = 'castleMasonry';
+  walls.castShadow = true;
+  walls.receiveShadow = true;
+  group.add(walls);
+
+  // ---- ivy, placed where the reference shows it ----
+  const ivy: Array<{ mat: THREE.Matrix4; col: THREE.Color }> = [];
+  pushIvy(keep.front, 0.0, 0.42, 1.5, rng, ivy); // down the keep's front-left corner
+  pushIvy(keep.front, 0.62, 1.0, 0.9, rng, ivy);
+  pushIvy(keep.left, 0.55, 1.0, 1.3, rng, ivy);
+  pushIvy(keep.left, 0.0, 0.3, 0.6, rng, ivy);
+  pushIvy(leftWall, 0.0, 1.0, 1.0, rng, ivy); // the left wall is almost buried
+  pushIvy(frontWall, 0.0, 0.36, 0.85, rng, ivy);
+  pushIvy(frontWall, 0.58, 1.0, 0.95, rng, ivy);
+  pushIvy(tower.front, 0.0, 1.0, 0.75, rng, ivy);
+  pushIvy(tower.left, 0.0, 0.7, 0.8, rng, ivy);
+  pushIvy(tower.right, 0.0, 1.0, 1.1, rng, ivy);
+  pushIvy(linkWall, 0.0, 1.0, 0.7, rng, ivy);
+
+  const ivyMat = track(new THREE.MeshStandardMaterial({
+    map: textures.leafCluster,
+    alphaTest: 0.4,
+    alphaToCoverage: true,
+    roughness: 0.95,
+    metalness: 0,
+  }));
+  const ivyInst = new THREE.InstancedMesh(track(leafCardGeometry()), ivyMat, ivy.length);
+  ivyInst.name = 'castleIvy';
+  ivyInst.castShadow = true;
+  ivyInst.receiveShadow = true;
+  ivy.forEach((it, i) => {
+    ivyInst.setMatrixAt(i, it.mat);
+    ivyInst.setColorAt(i, it.col);
+  });
+  ivyInst.instanceMatrix.needsUpdate = true;
+  if (ivyInst.instanceColor) ivyInst.instanceColor.needsUpdate = true;
+  group.add(ivyInst);
+
+  scene.add(group);
+}

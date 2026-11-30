@@ -1,0 +1,32 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Close-up shots from the harness (local only)
+scratch/closeups/
+
+# Test output images (local only); reference inputs stay in analysis/ and scratch/ref/
+renders/
+scratch/**/*.png
+!scratch/ref/*.png

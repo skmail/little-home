@@ -1,0 +1,271 @@
+import * as THREE from 'three';
+import { mulberry32 } from './noise';
+
+// Every free particle in the scene, in one draw call: splash droplets at the falls, the boulders and the
+// wheel pit, slow mist over the falls, pollen motes in the light, and a few leaves that fall in the forest.
+// Each particle is a loop: its motion is a pure function of the time uniform, computed in the vertex
+// shader, so a frame costs one uniform write and no buffer upload. Every kind fades in and out; none pops.
+// None of them is a disc. A droplet is a torn shard of water, always longer than it is wide and drawn out
+// along its own velocity over the shutter time; most are far under a pixel, so a splash reads as fine
+// spray with a few larger pieces in it. Mist is a warped, noise-eroded wisp with no round outline. Dust is
+// a flake or a fibre that shows only up close and glints as it turns. A leaf is a pointed blade with a
+// light and a dark side.
+
+const DROPLET = 0;
+const MIST = 1;
+const MOTE = 2;
+const LEAF = 3;
+const GRAVITY = 2.6; // world units / s^2, tuned to the diorama scale: a splash goes up about 0.1-0.2 units
+const SHUTTER = 1 / 20; // seconds of motion a droplet is drawn out over
+
+export interface ParticleField {
+  /** Droplets thrown up from a point on the water; dir is the flow direction (they lean downstream). */
+  addSplash: (x: number, y: number, z: number, spread: number, count: number, strength: number, dirX: number, dirZ: number) => void;
+  /** Soft mist that rises from a point and drifts along dir. */
+  addMist: (x: number, y: number, z: number, spread: number, count: number, dirX: number, dirZ: number) => void;
+  /** Pollen motes over a disc of ground. */
+  addMotes: (count: number, radius: number, heightAt: (x: number, z: number) => number) => void;
+  /** Leaves that fall from canopy height inside a rectangle of ground. */
+  addLeaves: (count: number, x0: number, x1: number, z0: number, z1: number, heightAt: (x: number, z: number) => number) => void;
+  build: (scene: THREE.Scene, track: <T extends { dispose: () => void }>(obj: T) => T) => void;
+  setTime: (t: number) => void;
+}
+
+export function createParticleField(): ParticleField {
+  const rng = mulberry32(90417);
+  const origin: number[] = [];
+  const vel: number[] = [];
+  const lifeData: number[] = []; // phase, life (s), size (world units), kind
+  const tint: number[] = []; // linear rgb, alpha
+  const uniforms = { uTime: { value: 0 }, uView: { value: new THREE.Vector2(1376, 768) } };
+
+  const push = (
+    x: number, y: number, z: number,
+    vx: number, vy: number, vz: number,
+    life: number, size: number, kind: number,
+    r: number, g: number, b: number, a: number
+  ) => {
+    origin.push(x, y, z);
+    vel.push(vx, vy, vz);
+    lifeData.push(rng(), life, size, kind);
+    tint.push(r, g, b, a);
+  };
+
+  return {
+    addSplash: (x, y, z, spread, count, strength, dirX, dirZ) => {
+      for (let i = 0; i < count; i++) {
+        const vy = strength * (0.45 + 0.55 * rng());
+        const lean = 0.3 * strength * rng();
+        push(
+          x + (rng() - 0.5) * spread, y, z + (rng() - 0.5) * spread,
+          dirX * lean + (rng() - 0.5) * 0.3 * strength, vy, dirZ * lean + (rng() - 0.5) * 0.3 * strength,
+          (2 * vy) / GRAVITY, // back at the water level at the end of the loop
+          0.014 + 0.034 * Math.pow(rng(), 2), DROPLET, // mostly fine spray, a few larger drops
+          0.9, 0.95, 0.96, 0.7 + rng() * 0.25
+        );
+      }
+    },
+    addMist: (x, y, z, spread, count, dirX, dirZ) => {
+      for (let i = 0; i < count; i++) {
+        const drift = 0.07 + rng() * 0.07;
+        push(
+          x + (rng() - 0.5) * spread, y + rng() * 0.1, z + (rng() - 0.5) * spread,
+          dirX * drift, 0.025 + rng() * 0.035, dirZ * drift, // it stays low over the water
+          5 + rng() * 3, 0.35 + rng() * 0.35, MIST,
+          0.9, 0.94, 0.95, 0.1 + rng() * 0.06
+        );
+      }
+    },
+    addMotes: (count, radius, heightAt) => {
+      for (let i = 0; i < count; i++) {
+        const a = rng() * Math.PI * 2;
+        const r = Math.sqrt(rng()) * radius;
+        const x = Math.cos(a) * r;
+        const z = Math.sin(a) * r;
+        push(
+          x, heightAt(x, z) + 0.25 + rng() * 1.8, z,
+          0.02 + rng() * 0.03, (rng() - 0.4) * 0.02, (rng() - 0.5) * 0.03,
+          9 + rng() * 5, 0.02 + rng() * 0.016, MOTE,
+          1.0, 0.9, 0.66, 0.55 + rng() * 0.3
+        );
+      }
+    },
+    addLeaves: (count, x0, x1, z0, z1, heightAt) => {
+      for (let i = 0; i < count; i++) {
+        const x = x0 + rng() * (x1 - x0);
+        const z = z0 + rng() * (z1 - z0);
+        const ground = heightAt(x, z);
+        const top = ground + 2.0 + rng() * 1.2;
+        const life = 7 + rng() * 3;
+        const yellow = rng();
+        push(
+          x, top, z,
+          (rng() - 0.5) * 0.08, -(top - ground - 0.1) / life, (rng() - 0.5) * 0.08,
+          life, 0.055 + rng() * 0.025, LEAF,
+          0.16 + 0.22 * yellow, 0.22 + 0.05 * yellow, 0.035, 0.95
+        );
+      }
+    },
+    build: (scene, track) => {
+      const geo = track(new THREE.BufferGeometry());
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(origin, 3));
+      geo.setAttribute('aVel', new THREE.Float32BufferAttribute(vel, 3));
+      geo.setAttribute('aLife', new THREE.Float32BufferAttribute(lifeData, 4));
+      geo.setAttribute('aTint', new THREE.Float32BufferAttribute(tint, 4));
+      // The shader moves the points away from their origins; the bounds of the origins would cull them wrongly.
+      geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 1.5, 0), 12);
+
+      const mat = track(new THREE.ShaderMaterial({
+        uniforms,
+        transparent: true,
+        depthWrite: false,
+        vertexShader: /* glsl */ `
+          uniform float uTime;
+          uniform vec2 uView;
+          attribute vec3 aVel;
+          attribute vec4 aLife;
+          attribute vec4 aTint;
+          varying vec4 vTint;
+          varying float vKind;
+          varying float vSpin;
+          varying vec2 vDir;   // droplet: screen direction of travel
+          varying vec3 vShape; // sprite size, droplet radius, droplet half streak length (all in px)
+          varying vec2 vSeed;  // per-particle noise offset, and age
+          void main() {
+            float life = aLife.y;
+            float age = fract(uTime / life + aLife.x); // 0..1 through the loop
+            float tau = age * life;
+            float kind = aLife.w;
+            float ph = aLife.x * 41.0;
+            vec3 p = position + aVel * tau;
+            vec3 v = aVel;
+            float fade;
+            float grow = 1.0;
+            if (kind < 0.5) {
+              p.y -= 0.5 * ${GRAVITY.toFixed(2)} * tau * tau;
+              v.y -= ${GRAVITY.toFixed(2)} * tau;
+              fade = smoothstep(0.0, 0.1, age) * (1.0 - smoothstep(0.7, 1.0, age));
+            } else {
+              // Mist, dust and leaves sway slowly about their path.
+              float sway = kind < 1.5 ? 0.05 : (kind < 2.5 ? 0.12 : 0.2);
+              p.x += sin(tau * 0.9 + ph) * sway;
+              p.z += cos(tau * 0.7 + ph * 1.7) * sway;
+              fade = sin(age * 3.14159265);
+              if (kind < 1.5) grow = 1.0 + age * 1.3;
+              // Dust glints as it turns in the light (period about 4 s).
+              if (kind > 1.5 && kind < 2.5) fade *= 0.45 + 0.55 * (0.5 + 0.5 * sin(tau * 1.6 + ph * 7.0));
+            }
+            vec4 mv = modelViewMatrix * vec4(p, 1.0);
+            gl_Position = projectionMatrix * mv;
+            float px = aLife.z * grow * projectionMatrix[1][1] * uView.y * 0.5 / max(0.1, -mv.z);
+            // A point under 2 px flickers as it moves: hold 2 px and fade it instead. The fade is linear in
+            // size, not in area: with the full area correction the spray is invisible from the hero camera.
+            float held = max(px, 2.0);
+            float alpha = aTint.a * fade * px / held;
+            vec2 dir = vec2(0.0, 1.0);
+            float streak = 0.0;
+            if (kind < 0.5) {
+              // Motion blur: the droplet covers the path it travels while the shutter is open.
+              vec4 ahead = projectionMatrix * modelViewMatrix * vec4(p + v * ${SHUTTER.toFixed(5)}, 1.0);
+              vec2 d = (ahead.xy / ahead.w - gl_Position.xy / gl_Position.w) * uView * 0.5;
+              streak = length(d);
+              if (streak > 1e-3) dir = d / streak;
+              alpha *= held / (held + streak); // the same water over a longer mark
+              streak = max(streak, held * 0.9); // a flying drop is a ligament, never a ball
+            }
+            gl_PointSize = held + streak;
+            vTint = vec4(aTint.rgb, alpha);
+            vKind = kind;
+            vSpin = tau * 1.7 + ph;
+            vDir = vec2(dir.x, -dir.y); // gl_PointCoord runs down the screen
+            vShape = vec3(held + streak, held * 0.5, streak * 0.5);
+            vSeed = vec2(ph, age);
+          }
+        `,
+        fragmentShader: /* glsl */ `
+          varying vec4 vTint;
+          varying float vKind;
+          varying float vSpin;
+          varying vec2 vDir;
+          varying vec3 vShape;
+          varying vec2 vSeed;
+
+          float pHash(vec2 p) {
+            p = fract(p * vec2(123.34, 456.21));
+            p += dot(p, p + 45.32);
+            return fract(p.x * p.y);
+          }
+          float pNoise(vec2 p) {
+            vec2 i = floor(p);
+            vec2 f = fract(p);
+            f = f * f * (3.0 - 2.0 * f);
+            return mix(mix(pHash(i), pHash(i + vec2(1.0, 0.0)), f.x),
+                       mix(pHash(i + vec2(0.0, 1.0)), pHash(i + vec2(1.0, 1.0)), f.x), f.y);
+          }
+
+          void main() {
+            vec2 c = gl_PointCoord - 0.5;
+            vec3 col = vTint.rgb;
+            float a;
+            vec2 seed = vec2(vSeed.x, vSeed.x * 1.7);
+            if (vKind < 0.5) {
+              // Droplet: a ligament along the direction of travel, thick at the head and thin at the tail,
+              // with a torn outline and uneven thickness.
+              vec2 q = c * vShape.x;
+              float along = dot(q, vDir);
+              float across = dot(q, vec2(-vDir.y, vDir.x));
+              float taper = mix(0.45, 1.0, smoothstep(-vShape.z, vShape.z, along));
+              float d = length(vec2(max(abs(along) - vShape.z, 0.0), across / taper));
+              vec2 nq = q / vShape.y;
+              d += (pNoise(nq * 1.4 + seed) - 0.5) * vShape.y * 1.2;
+              a = 1.0 - smoothstep(vShape.y * 0.25, vShape.y * 0.8, d);
+              // Water, not paper: the body is clear and takes the water's tone; only the glints are white.
+              float glint = smoothstep(0.5, 0.75, pNoise(nq * 1.9 + seed * 3.1));
+              col = mix(vec3(0.62, 0.8, 0.82), col, glint);
+              a *= mix(0.4, 1.0, glint);
+            } else if (vKind < 1.5) {
+              // Mist: a warped body (no round outline) eaten into wisps by noise that drifts through it.
+              vec2 w = c + (vec2(pNoise(c * 2.3 + seed), pNoise(c * 2.3 + seed + 7.3)) - 0.5) * 0.5;
+              float body = 1.0 - smoothstep(0.0, 0.8, length(w) * 2.0);
+              vec2 n = c * 3.2 + seed + vec2(0.0, -vSeed.y * 0.9);
+              float wisp = pNoise(n) * 0.6 + pNoise(n * 2.3 + 3.1) * 0.4;
+              a = body * body * smoothstep(0.3, 0.72, wisp + body * 0.35);
+            } else if (vKind < 2.5) {
+              // Dust: a flake or a fibre (its own aspect, 1.5:1 to 4:1), with a ragged edge.
+              float ang = vSpin * 0.25;
+              vec2 q = vec2(c.x * cos(ang) - c.y * sin(ang), c.x * sin(ang) + c.y * cos(ang));
+              q.y *= 1.5 + 2.5 * fract(vSeed.x * 0.37);
+              a = 1.0 - smoothstep(0.15, 0.9, length(q) * 2.0 + (pNoise(q * 7.0 + seed) - 0.5) * 0.7);
+            } else {
+              // Leaf: a blade with pointed tips that turns as it falls, lighter on the side that faces up.
+              float cs = cos(vSpin);
+              float sn = sin(vSpin);
+              vec2 q = vec2(c.x * cs - c.y * sn, c.x * sn + c.y * cs);
+              float lx = q.x / 0.46; // -1 tip .. 1 tip
+              float halfW = 0.17 * (1.0 - lx * lx);
+              a = abs(lx) < 1.0 ? 1.0 - smoothstep(0.7, 1.0, abs(q.y) / max(halfW, 1e-3)) : 0.0;
+              float face = 0.5 + 0.5 * sin(vSpin * 0.83);
+              // darker along the midrib
+              col *= mix(0.55, 1.25, face) * (0.7 + 0.3 * smoothstep(0.0, 0.035, abs(q.y)));
+            }
+            gl_FragColor = vec4(col, vTint.a * a);
+          }
+        `,
+      }));
+
+      const points = new THREE.Points(geo, mat);
+      points.name = 'particleField';
+      points.renderOrder = 5;
+      // Point size is in pixels of the target being drawn (the composer's target, not the canvas).
+      points.onBeforeRender = (renderer) => {
+        const target = renderer.getRenderTarget();
+        if (target) uniforms.uView.value.set(target.width, target.height);
+        else uniforms.uView.value.set(renderer.domElement.width, renderer.domElement.height);
+      };
+      scene.add(points);
+    },
+    setTime: (t) => {
+      uniforms.uTime.value = t;
+    },
+  };
+}
