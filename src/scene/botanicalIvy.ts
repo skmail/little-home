@@ -355,15 +355,12 @@ export function buildCastleBotanicalIvy(
   // 2. Instanced 3D miniature sculpted veined waxy English Ivy leaves (1 draw call!)
   const sprigGeo = track(createBotanicalIvySprigGeo());
   const sunDir = new THREE.Vector3(...SCENE_PARAMS.lights.keyPosition).normalize();
-  const ivyLeafMat = track(new THREE.MeshStandardMaterial({
+  const ivyLeafMat = track(new THREE.MeshLambertMaterial({
     color: 0xffffff,
     vertexColors: true,
-    roughness: 0.72, // natural waxy English Ivy leaf cuticle without white back-view specular blowout!
-    metalness: 0.02,
-    envMapIntensity: 0.28,
     side: THREE.DoubleSide,
   }));
-  applyWindSway(ivyLeafMat, { amplitude: 0.014, flutter: 1.85, canopyMode: true, foliageSpec: 0.30 });
+  applyWindSway(ivyLeafMat, { amplitude: 0.014, flutter: 1.85, canopyMode: true });
   const prevCompile = ivyLeafMat.onBeforeCompile;
   ivyLeafMat.onBeforeCompile = (shader, renderer) => {
     prevCompile(shader, renderer);

@@ -163,7 +163,9 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
           float oscAmp = mix(0.05, 0.24, flowMask);
           vec3 w1 = wNoiseGrad(pA * 6.4 + vec2(sin(t * 0.95) * oscAmp, cos(t * 0.72) * (oscAmp * 0.72) - t * driftSpd));
           vec3 w2 = wNoiseGrad(pB * 8.6 + vec2(-cos(t * 0.88) * oscAmp, sin(t * 0.68) * (oscAmp * 0.78) - t * driftSpd * 0.85 + 3.7));
-          vec3 w3 = wNoiseGrad(p * vec2(18.0, 15.0) + vec2(w1.x * 0.85 - w2.x * 0.85, -t * (0.24 * flowMask) + 7.1));
+          vec3 w3 = fineW > 0.01
+            ? wNoiseGrad(p * vec2(18.0, 15.0) + vec2(w1.x * 0.85 - w2.x * 0.85, -t * (0.24 * flowMask) + 7.1))
+            : vec3(0.5, 0.0, 0.0);
           float relief = w1.x * 0.34 + w2.x * 0.34 + w3.x * 0.32 * fineW;
           // Delicate crisp capillary slopes (zero bulbous plastic/resin bumps!)
           float slopeScale = mix(0.22, 1.0, flowMask);
@@ -171,8 +173,8 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
           return vec3(relief, grad);
         }
         // Swirling turbulent whitewater foam & froth fields (evaluated with eddy curl & organic breakup!)
-        // x: foam lace network (ridged), y: froth clump field, z: fine aerated bubble grain.
-        vec3 wFoamFields(vec2 p, float t, float flowMask) {
+        // x: foam lace network (ridged), y: froth clump field.
+        vec2 wFoamFields(vec2 p, float t, float flowMask) {
           // Completely stationary micro-breathing in still pool (flowMask == 0); gentle turbulent curl in flowing river
           vec2 curlOffA = flowMask > 0.01 ? vec2(t * 0.14, -t * 0.18) : vec2(sin(t * 0.35) * 0.04, cos(t * 0.31) * 0.04);
           vec2 curlOffB = flowMask > 0.01 ? vec2(-t * 0.16 + 4.3, t * 0.12 + 2.1) : vec2(cos(t * 0.28) * 0.04 + 4.3, sin(t * 0.33) * 0.04 + 2.1);
@@ -185,8 +187,7 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
           float lace = r1 * 0.56 + r2 * 0.44;
           vec2 c = p * vec2(5.4, 4.4) + eddyWarp * 1.25;
           float clump = wNoise(c) * 0.56 + wNoise(c * 2.25 + vec2(5.3, -3.1)) * 0.44;
-          float grain = wNoise(p * 30.0 + eddyWarp * 2.5);
-          return vec3(lace, clump, grain);
+          return vec2(lace, clump);
         }`
       )
       .replace(
@@ -212,7 +213,7 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
         vec2 wAnalyticGrad = chop.yz * (1.0 - vFall * 0.72);
 
         // 2. Smooth cosine-blended, velocity-profiled eddy advection for flowing river; 100% still in rock pool (flowMask == 0)!
-        vec3 wf;
+        vec2 wf;
         if (flowMask < 0.01) {
           wf = wFoamFields(vRiverUV, uTime, 0.0);
         } else {
@@ -225,17 +226,17 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
           float drift = (0.08 + chanSpeed * 0.68) * flowMask;
           float latSwirl0 = sin(vRiverUV.y * 2.1 + p0 * 4.2) * 0.14 * (0.30 + turb) * flowMask;
           float latSwirl1 = cos(vRiverUV.y * 2.3 - p1 * 4.2) * 0.14 * (0.30 + turb) * flowMask;
-          vec3 f0 = wFoamFields(vec2(vRiverUV.x + latSwirl0, vRiverUV.y - drift * p0), uTime, flowMask);
-          vec3 f1 = wFoamFields(vec2(vRiverUV.x + 3.7 + latSwirl1, vRiverUV.y - drift * p1 + 1.9), uTime + 1.7, flowMask);
+          vec2 f0 = wFoamFields(vec2(vRiverUV.x + latSwirl0, vRiverUV.y - drift * p0), uTime, flowMask);
+          vec2 f1 = wFoamFields(vec2(vRiverUV.x + 3.7 + latSwirl1, vRiverUV.y - drift * p1 + 1.9), uTime + 1.7, flowMask);
           float normGain = inversesqrt(wMix * wMix + (1.0 - wMix) * (1.0 - wMix));
           wf = mix(f0, f1, wMix);
-          vec3 wMean = vec3(0.60, 0.50, 0.50);
+          vec2 wMean = vec2(0.60, 0.50);
           wf = wMean + (wf - wMean) * normGain;
         }
 
         float lace = wf.x;
         float clump = wf.y;
-        float grain = mix(0.5, wf.z, grainFade);
+        float grain = grainFade > 0.01 ? mix(0.5, wNoise(vRiverUV * 30.0 + vec2(lace * 1.4, -uTime * (0.28 * flowMask))), grainFade) : 0.5;
 
         // Organic noise-perturbed water depth for soft feathered shoreline contact (ZERO hard polygon cut!)
         float edgeWobble = (relief - 0.5) * 0.050 + (clump - 0.5) * 0.032;

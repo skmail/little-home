@@ -63,65 +63,55 @@ function createFernRosetteGeo(): THREE.BufferGeometry {
   const colors: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
-  const fronds = 10;
+  const fronds = 8;
 
   for (let f = 0; f < fronds; f++) {
     const isInner = f % 3 === 0;
-    const ang = (f / fronds) * Math.PI * 2 + (f % 2) * 0.21;
+    const ang = (f / fronds) * Math.PI * 2 + (f % 2) * 0.24;
     const cos = Math.cos(ang), sin = Math.sin(ang);
-    const len = isInner ? (0.34 + (f % 2) * 0.06) : (0.48 + (f % 3) * 0.09);
+    const len = isInner ? (0.36 + (f % 2) * 0.06) : (0.50 + (f % 3) * 0.09);
     const archH = isInner ? 0.27 : (0.21 + (f % 2) * 0.06);
-    const maxW = isInner ? 0.105 : 0.145;
-    const steps = 4;
+    const maxW = isInner ? 0.115 : 0.155;
+    const steps = 3;
 
-    for (const flip of [false, true]) {
-      const baseIdx = positions.length / 3;
-      const yOff = flip ? -0.002 : 0;
-      const sideShade = flip ? 0.84 : 1.0;
+    const baseIdx = positions.length / 3;
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const r = 0.015 + t * len;
+      // Arching frond with a natural graceful drooping tip at t > 0.72
+      const yMid = Math.sin(t * Math.PI * 0.84) * archH - Math.pow(t, 3.0) * 0.055;
+      // Subtle 3D V-trough fold: outer pinnae rise slightly above central rachis stem!
+      const yEdge = yMid + Math.sin(t * Math.PI) * 0.018;
+      const halfW = maxW * (0.28 + 0.72 * Math.sin(Math.pow(t, 0.72) * Math.PI));
+      const px = -sin * halfW;
+      const pz = cos * halfW;
 
-      for (let i = 0; i <= steps; i++) {
-        const t = i / steps;
-        const r = 0.015 + t * len;
-        // Arching frond with a natural graceful drooping tip at t > 0.72
-        const yMid = Math.sin(t * Math.PI * 0.84) * archH - Math.pow(t, 3.0) * 0.055 + yOff;
-        // Subtle 3D V-trough fold: outer pinnae rise slightly above central rachis stem!
-        const yEdge = yMid + Math.sin(t * Math.PI) * 0.018;
-        const halfW = maxW * (0.28 + 0.72 * Math.sin(Math.pow(t, 0.72) * Math.PI));
-        const px = -sin * halfW;
-        const pz = cos * halfW;
+      // 3 vertices across each frond rib (left pinna, central rachis, right pinna)
+      positions.push(cos * r + px, yEdge, sin * r + pz);
+      positions.push(cos * r, yMid, sin * r);
+      positions.push(cos * r - px, yEdge, sin * r - pz);
 
-        // 3 vertices across each frond rib (left pinna, central rachis, right pinna)
-        positions.push(cos * r + px, yEdge, sin * r + pz);
-        positions.push(cos * r, yMid, sin * r);
-        positions.push(cos * r - px, yEdge, sin * r - pz);
+      const nxL = (cos * 0.18 - sin * 0.24), nzL = (sin * 0.18 + cos * 0.24);
+      const nxR = (cos * 0.18 + sin * 0.24), nzR = (sin * 0.18 - cos * 0.24);
+      normals.push(nxL, 0.94, nzL, cos * 0.16, 0.98, sin * 0.16, nxR, 0.94, nzR);
 
-        const nxL = (cos * 0.18 - sin * 0.24), nzL = (sin * 0.18 + cos * 0.24);
-        const nxR = (cos * 0.18 + sin * 0.24), nzR = (sin * 0.18 - cos * 0.24);
-        normals.push(nxL, 0.94, nzL, cos * 0.16, 0.98, sin * 0.16, nxR, 0.94, nzR);
+      // Rich botanical base-to-tip lighting gradient (grounded shaded stem -> luminous sunlit frond tip)
+      const grad = 0.48 + 0.58 * Math.pow(t, 0.75);
+      const tipWarm = t * t * 0.06;
+      colors.push(
+        grad + tipWarm, grad * 1.02 + tipWarm * 0.6, grad * 0.88,
+        grad * 0.92, grad * 0.96, grad * 0.82,
+        grad + tipWarm, grad * 1.02 + tipWarm * 0.6, grad * 0.88
+      );
 
-        // Rich botanical base-to-tip lighting gradient (grounded shaded stem -> luminous sunlit frond tip)
-        const grad = (0.48 + 0.58 * Math.pow(t, 0.75)) * sideShade;
-        const tipWarm = t * t * 0.06;
-        colors.push(
-          grad + tipWarm, grad * 1.02 + tipWarm * 0.6, grad * 0.88,
-          grad * 0.92, grad * 0.96, grad * 0.82,
-          grad + tipWarm, grad * 1.02 + tipWarm * 0.6, grad * 0.88
-        );
+      uvs.push(0.0, t, 0.5, t, 1.0, t);
+    }
 
-        uvs.push(0.0, t, 0.5, t, 1.0, t);
-      }
-
-      for (let i = 0; i < steps; i++) {
-        const a = baseIdx + i * 3;
-        const b = a + 3;
-        if (!flip) {
-          indices.push(a, b, a + 1, a + 1, b, b + 1);
-          indices.push(a + 1, b + 1, a + 2, a + 2, b + 1, b + 2);
-        } else {
-          indices.push(a, a + 1, b, a + 1, b + 1, b);
-          indices.push(a + 1, a + 2, b + 1, a + 2, b + 2, b + 1);
-        }
-      }
+    for (let i = 0; i < steps; i++) {
+      const a = baseIdx + i * 3;
+      const b = a + 3;
+      indices.push(a, b, a + 1, a + 1, b, b + 1);
+      indices.push(a + 1, b + 1, a + 2, a + 2, b + 1, b + 2);
     }
   }
 
@@ -134,62 +124,51 @@ function createFernRosetteGeo(): THREE.BufferGeometry {
   return geo;
 }
 
-// Fine arching 3-segment curved meadow grass tuft with root-to-tip botanical vertex color shading!
+// Fine arching 2-segment curved meadow grass tuft with root-to-tip botanical vertex color shading (21 tris/tuft)!
 function createGrassTuftGeo(): THREE.BufferGeometry {
   const positions: number[] = [];
   const normals: number[] = [];
   const colors: number[] = [];
   const indices: number[] = [];
-  const blades = 10;
-  const segs = 3;
+  const blades = 7;
+  const segs = 2;
   for (let b = 0; b < blades; b++) {
     const a = (b / blades) * Math.PI * 2 + (b % 3) * 0.25;
     const c = Math.cos(a), s = Math.sin(a);
     const px = -s, pz = c;
-    const h = 0.105 + (b % 5) * 0.025;
-    const arch = 0.052 + (b % 3) * 0.028;
+    const h = 0.11 + (b % 5) * 0.025;
+    const arch = 0.055 + (b % 3) * 0.028;
     const baseR = 0.012 + (b % 3) * 0.014;
-    const baseW = 0.0135;
+    const baseW = 0.0165;
 
-    for (const flip of [false, true]) {
-      const vStart = positions.length / 3;
-      const sideShade = flip ? 0.88 : 1.0;
-      for (let i = 0; i <= segs; i++) {
-        const t = i / segs;
-        const r = baseR + arch * Math.pow(t, 1.65);
-        const y = h * (t * 1.18 - t * t * 0.30);
-        const hw = baseW * (1 - Math.pow(t, 1.15) * 0.90);
-        // Dark mossy root base -> vibrant emerald mid-blade -> warm sunlit golden-tipped crest!
-        const cr = (0.34 + 0.78 * Math.pow(t, 0.85)) * sideShade;
-        const cg = (0.40 + 0.72 * Math.pow(t, 0.75)) * sideShade;
-        const cb = (0.24 + 0.56 * Math.pow(t, 0.95)) * sideShade;
-        if (i < segs) {
-          positions.push(c * r + px * hw, y, s * r + pz * hw);
-          positions.push(c * r - px * hw, y, s * r - pz * hw);
-          normals.push(0.14 + c * 0.14, 0.96, 0.12 + s * 0.14, 0.14 + c * 0.14, 0.96, 0.12 + s * 0.14);
-          colors.push(cr, cg, cb, cr, cg, cb);
-        } else {
-          positions.push(c * r, y, s * r);
-          normals.push(0.14 + c * 0.20, 0.94, 0.12 + s * 0.20);
-          colors.push(cr * 1.04, cg * 1.02, cb * 0.94);
-        }
-      }
-      for (let i = 0; i < segs - 1; i++) {
-        const k = vStart + i * 2;
-        if (!flip) {
-          indices.push(k, k + 1, k + 2, k + 1, k + 3, k + 2);
-        } else {
-          indices.push(k, k + 2, k + 1, k + 1, k + 2, k + 3);
-        }
-      }
-      const kLast = vStart + (segs - 1) * 2;
-      const tip = kLast + 2;
-      if (!flip) {
-        indices.push(kLast, kLast + 1, tip);
+    const vStart = positions.length / 3;
+    for (let i = 0; i <= segs; i++) {
+      const t = i / segs;
+      const r = baseR + arch * Math.pow(t, 1.65);
+      const y = h * (t * 1.18 - t * t * 0.30);
+      const hw = baseW * (1 - Math.pow(t, 1.15) * 0.90);
+      // Dark mossy root base -> vibrant emerald mid-blade -> warm sunlit golden-tipped crest!
+      const cr = 0.34 + 0.78 * Math.pow(t, 0.85);
+      const cg = 0.40 + 0.72 * Math.pow(t, 0.75);
+      const cb = 0.24 + 0.56 * Math.pow(t, 0.95);
+      if (i < segs) {
+        positions.push(c * r + px * hw, y, s * r + pz * hw);
+        positions.push(c * r - px * hw, y, s * r - pz * hw);
+        normals.push(0.14 + c * 0.14, 0.96, 0.12 + s * 0.14, 0.14 + c * 0.14, 0.96, 0.12 + s * 0.14);
+        colors.push(cr, cg, cb, cr, cg, cb);
       } else {
-        indices.push(kLast, tip, kLast + 1);
+        positions.push(c * r, y, s * r);
+        normals.push(0.14 + c * 0.20, 0.94, 0.12 + s * 0.20);
+        colors.push(cr * 1.04, cg * 1.02, cb * 0.94);
       }
     }
+    for (let i = 0; i < segs - 1; i++) {
+      const k = vStart + i * 2;
+      indices.push(k, k + 1, k + 2, k + 1, k + 3, k + 2);
+    }
+    const kLast = vStart + (segs - 1) * 2;
+    const tip = kLast + 2;
+    indices.push(kLast, kLast + 1, tip);
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
@@ -500,9 +479,9 @@ function createBotanicalFlowerGeos(): { stemGeo: THREE.BufferGeometry; blossomGe
     [-0.048, 0.21, -0.036, 0.82,  0.24, -0.22],
   ];
 
-  // Build slender 3-sided curved stems + 2 small basal leaflets
+  // Build slender 3-sided curved stems (2 segs) + 3 small basal leaflets
   for (const [tx, ty, tz] of stalks) {
-    const segs = 3;
+    const segs = 2;
     const rBot = 0.008;
     const rTop = 0.0045;
     const ringBase = sPos.length / 3;
@@ -561,57 +540,37 @@ function createBotanicalFlowerGeos(): { stemGeo: THREE.BufferGeometry; blossomGe
     const cBase = bPos.length / 3;
     const cRad = 0.024;
     const cH = 0.016;
-    const cSegs = 6;
+    const cSegs = 5;
     pushVert(0, cH, 0, 0, 1, 0, 0.96, 0.72, 0.14);
     for (let k = 0; k < cSegs; k++) {
       const a = (k / cSegs) * Math.PI * 2;
       pushVert(Math.cos(a) * cRad, 0.002, Math.sin(a) * cRad, Math.cos(a) * 0.45, 0.88, Math.sin(a) * 0.45, 0.78, 0.56, 0.12);
     }
     for (let k = 0; k < cSegs; k++) {
-      // In XZ plane, increasing angle a goes clockwise viewed from +Y, so (center, k+1, k) is CCW from +Y!
       bIdx.push(cBase, cBase + 1 + ((k + 1) % cSegs), cBase + 1 + k);
     }
 
-    // 2. Six fuller overlapping cupped teardrop petals (lush continuous corolla -> zero sub-pixel MSAA popping!)
+    // 2. Six crisp cupped teardrop petals (2 tris/petal, DoubleSide -> 51 tris/spray, -68% flower tris!)
     const petals = 6;
-    const pLen = 0.052;
-    const pMaxW = 0.029;
+    const pLen = 0.054;
+    const pMaxW = 0.031;
     for (let p = 0; p < petals; p++) {
       const a = (p / petals) * Math.PI * 2;
       const cos = Math.cos(a), sin = Math.sin(a);
       const px = -sin, pz = cos;
 
-      const r0 = cRad * 0.62;
-      const r1 = r0 + pLen * 0.40;
-      const r2 = r0 + pLen * 0.78;
-      const r3 = r0 + pLen;
+      const r0 = cRad * 0.60;
+      const rMid = r0 + pLen * 0.58;
+      const rTip = r0 + pLen;
 
-      for (const flip of [false, true]) {
-        const pBase = bPos.length / 3;
-        const yOff = flip ? -0.0015 : 0;
-        const shade = flip ? 0.82 : 1.0;
+      const pBase = bPos.length / 3;
+      pushVert(cos * r0, 0.001, sin * r0, cos * 0.12, 0.99, sin * 0.12, 0.84, 0.84, 0.82);
+      pushVert(cos * rMid + px * pMaxW, 0.022, sin * rMid + pz * pMaxW, cos * 0.22 - px * 0.20, 0.94, sin * 0.22 - pz * 0.20, 1.0, 1.0, 0.98);
+      pushVert(cos * rMid - px * pMaxW, 0.022, sin * rMid - pz * pMaxW, cos * 0.22 + px * 0.20, 0.94, sin * 0.22 + pz * 0.20, 1.0, 1.0, 0.98);
+      pushVert(cos * rTip, 0.019, sin * rTip, cos * 0.38, 0.92, sin * 0.38, 1.0, 1.0, 1.0);
 
-        pushVert(cos * r0, 0.001 + yOff, sin * r0, cos * 0.12, 0.99, sin * 0.12, 0.84 * shade, 0.84 * shade, 0.82 * shade);
-        pushVert(cos * r1 + px * pMaxW * 0.78, 0.017 + yOff, sin * r1 + pz * pMaxW * 0.78, cos * 0.18 - px * 0.22, 0.95, sin * 0.18 - pz * 0.22, 0.97 * shade, 0.97 * shade, 0.96 * shade);
-        pushVert(cos * r1 - px * pMaxW * 0.78, 0.017 + yOff, sin * r1 - pz * pMaxW * 0.78, cos * 0.18 + px * 0.22, 0.95, sin * 0.18 + pz * 0.22, 0.97 * shade, 0.97 * shade, 0.96 * shade);
-        pushVert(cos * r2 + px * pMaxW, 0.025 + yOff, sin * r2 + pz * pMaxW, cos * 0.25 - px * 0.20, 0.93, sin * 0.25 - pz * 0.20, shade, shade, shade);
-        pushVert(cos * r2 - px * pMaxW, 0.025 + yOff, sin * r2 - pz * pMaxW, cos * 0.25 + px * 0.20, 0.93, sin * 0.25 + pz * 0.20, shade, shade, shade);
-        pushVert(cos * r3, 0.019 + yOff, sin * r3, cos * 0.38, 0.92, sin * 0.38, shade, shade, shade);
-
-        if (!flip) {
-          // Verified CCW upward (+Y) winding: cross(p1 - p0, p2 - p0) = +Y!
-          bIdx.push(pBase, pBase + 1, pBase + 2);
-          bIdx.push(pBase + 1, pBase + 3, pBase + 2);
-          bIdx.push(pBase + 2, pBase + 3, pBase + 4);
-          bIdx.push(pBase + 3, pBase + 5, pBase + 4);
-        } else {
-          // Explicit underside face (also shaded with upward ambient normal, FrontSide -> zero black flip!)
-          bIdx.push(pBase, pBase + 2, pBase + 1);
-          bIdx.push(pBase + 1, pBase + 2, pBase + 3);
-          bIdx.push(pBase + 2, pBase + 4, pBase + 3);
-          bIdx.push(pBase + 3, pBase + 4, pBase + 5);
-        }
-      }
+      bIdx.push(pBase, pBase + 1, pBase + 2);
+      bIdx.push(pBase + 1, pBase + 3, pBase + 2);
     }
   }
 
@@ -666,25 +625,22 @@ export function buildVegetation(
 
   const pineGeo = track(createPineWhorlGeo());
   const pineMat = applyWindSway(
-    track(new THREE.MeshStandardMaterial({
+    track(new THREE.MeshLambertMaterial({
       color: 0xffffff,
       map: textures.spruceWhorl,
       alphaTest: 0.3,
       alphaToCoverage: true,
       side: THREE.FrontSide,
-      roughness: 0.92,
-      envMapIntensity: 0.20,
     })),
-    { amplitude: 0.085, flutter: 0.9, canopyMode: true, foliageSpec: 0.12, translucency: 0.10 }
+    { amplitude: 0.085, flutter: 0.9, canopyMode: true, translucency: 0.12 }
   );
 
   // Inner plush evergreen core cone inside each spruce so silhouettes look full and never skeletal!
   const coreGeo = track(new THREE.ConeGeometry(0.42, 0.86, 7));
   coreGeo.translate(0, 0.50, 0);
   const coreMat = applyWindSway(
-    track(new THREE.MeshStandardMaterial({
+    track(new THREE.MeshLambertMaterial({
       color: 0x203014,
-      roughness: 0.96,
     })),
     { amplitude: 0.075, flutter: 0.65, anchorY: 0.0, heightSpan: 0.90 }
   );
@@ -693,9 +649,8 @@ export function buildVegetation(
   const trunkGeo = track(new THREE.CylinderGeometry(0.05, 0.12, 1.0, 6));
   trunkGeo.translate(0, 0.5, 0);
   const trunkMat = applyWindSway(
-    track(new THREE.MeshStandardMaterial({
+    track(new THREE.MeshLambertMaterial({
       color: 0x423121,
-      roughness: 0.95,
     })),
     { amplitude: 0.048, flutter: 0.55, anchorY: 0.0, heightSpan: 1.0 }
   );
@@ -760,16 +715,14 @@ export function buildVegetation(
 
   const leafSprigGeo = track(createCrossedLeafGeo(0.42));
   const leafSprigMat = applyWindSway(
-    track(new THREE.MeshStandardMaterial({
+    track(new THREE.MeshLambertMaterial({
       color: 0xffffff,
       map: textures.leafCluster,
       alphaTest: 0.32,
       alphaToCoverage: true,
       side: THREE.FrontSide,
-      roughness: 0.88,
-      envMapIntensity: 0.24,
     })),
-    { amplitude: 0.072, flutter: 1.35, canopyMode: true, foliageSpec: 0.18, translucency: 0.16 }
+    { amplitude: 0.072, flutter: 1.35, canopyMode: true, translucency: 0.18 }
   );
 
   const foliageSprigs: Array<{ mat: THREE.Matrix4; col: THREE.Color }> = [];
@@ -1064,14 +1017,12 @@ export function buildVegetation(
   // =========================================================================
   const grassGeo = track(createGrassTuftGeo());
   const grassMat = applyWindSway(
-    track(new THREE.MeshStandardMaterial({
+    track(new THREE.MeshLambertMaterial({
       color: 0xffffff,
       vertexColors: true,
-      roughness: 0.86,
-      envMapIntensity: 0.22,
-      side: THREE.FrontSide,
+      side: THREE.DoubleSide,
     })),
-    { amplitude: 0.052, flutter: 1.55, anchorY: 0.0, heightSpan: 0.16, foliageSpec: 0.18, translucency: 0.20 }
+    { amplitude: 0.052, flutter: 1.55, anchorY: 0.0, heightSpan: 0.16, translucency: 0.22 }
   );
   const grassList: Array<{ mat: THREE.Matrix4; col: THREE.Color }> = [];
   for (let i = 0; i < 1150; i++) {
@@ -1121,17 +1072,15 @@ export function buildVegetation(
   // Botanical serrated pinnate ferns (true 3D V-trough fronds mapped 1:1 to textures.fernFrond + sunlit SSS!)
   const fernGeo = track(createFernRosetteGeo());
   const fernMat = applyWindSway(
-    track(new THREE.MeshStandardMaterial({
+    track(new THREE.MeshLambertMaterial({
       color: 0xffffff,
       map: textures.fernFrond,
       vertexColors: true,
       alphaTest: 0.24,
       alphaToCoverage: true,
-      roughness: 0.82,
-      envMapIntensity: 0.24,
-      side: THREE.FrontSide,
+      side: THREE.DoubleSide,
     })),
-    { amplitude: 0.048, flutter: 1.15, anchorY: 0.0, heightSpan: 0.28, foliageSpec: 0.20, translucency: 0.24 }
+    { amplitude: 0.048, flutter: 1.15, anchorY: 0.0, heightSpan: 0.28, translucency: 0.26 }
   );
   const fernList: Array<{ mat: THREE.Matrix4; col: THREE.Color }> = [];
   const heroFerns: Array<[number, number, number, number]> = [
@@ -1205,25 +1154,20 @@ export function buildVegetation(
   track(flowerBlossomGeo);
 
   const flowerStemMat = applyWindSway(
-    track(new THREE.MeshStandardMaterial({
+    track(new THREE.MeshLambertMaterial({
       color: 0x3b581e,
-      roughness: 0.78,
-      metalness: 0.0,
       side: THREE.DoubleSide,
     })),
     { amplitude: 0.046, flutter: 1.45, anchorY: 0.0, heightSpan: 0.26 }
   );
 
   const flowerPetalMat = applyWindSway(
-    track(new THREE.MeshStandardMaterial({
+    track(new THREE.MeshLambertMaterial({
       color: 0xffffff,
       vertexColors: true,
-      roughness: 0.56,
-      metalness: 0.0,
-      envMapIntensity: 0.25,
-      side: THREE.FrontSide,
+      side: THREE.DoubleSide,
     })),
-    { amplitude: 0.046, flutter: 1.45, anchorY: 0.0, heightSpan: 0.26 }
+    { amplitude: 0.046, flutter: 1.45, anchorY: 0.0, heightSpan: 0.26, translucency: 0.16 }
   );
 
   const flowerList: Array<{ mat: THREE.Matrix4; col: THREE.Color }> = [];
@@ -1276,11 +1220,11 @@ export function buildVegetation(
 
   const stemInst = new THREE.InstancedMesh(flowerStemGeo, flowerStemMat, flowerList.length);
   stemInst.name = 'wildflowerStems';
-  stemInst.receiveShadow = true;
+  stemInst.receiveShadow = false; // tiny stems grounded by GTAO & Contact Shadows -> avoids PCF shadow cost!
   const flowerInst = new THREE.InstancedMesh(flowerBlossomGeo, flowerPetalMat, flowerList.length);
   flowerInst.name = 'wildflowerBlossoms3D';
   flowerInst.castShadow = false; // avoids blotchy shadow-acne dots across sunlit wildflower beds!
-  flowerInst.receiveShadow = true;
+  flowerInst.receiveShadow = false;
   flowerList.forEach((fl, i) => {
     stemInst.setMatrixAt(i, fl.mat);
     flowerInst.setMatrixAt(i, fl.mat);
@@ -1299,14 +1243,11 @@ export function buildVegetation(
   // A) Wild Foxglove / Lavender / Lupine Botanical Spires (vertical cottage-garden floral rhythm!)
   const spireGeo = track(createFloralSpireGeo());
   const spireMat = applyWindSway(
-    track(new THREE.MeshStandardMaterial({
+    track(new THREE.MeshLambertMaterial({
       color: 0xffffff,
       vertexColors: true,
-      roughness: 0.68,
-      metalness: 0.0,
-      envMapIntensity: 0.28,
     })),
-    { amplitude: 0.056, flutter: 1.4, anchorY: 0.0, heightSpan: 0.34, foliageSpec: 0.22, translucency: 0.16 }
+    { amplitude: 0.056, flutter: 1.4, anchorY: 0.0, heightSpan: 0.34, translucency: 0.18 }
   );
   const spireList: Array<{ mat: THREE.Matrix4; col: THREE.Color }> = [];
   const spireZones: Array<[number, number, number, number, number[]]> = [
@@ -1339,7 +1280,7 @@ export function buildVegetation(
   const spireInst = new THREE.InstancedMesh(spireGeo, spireMat, spireList.length);
   spireInst.name = 'wildflowerSpires';
   spireInst.castShadow = false;
-  spireInst.receiveShadow = true;
+  spireInst.receiveShadow = false;
   spireList.forEach((s, i) => {
     spireInst.setMatrixAt(i, s.mat);
     spireInst.setColorAt(i, s.col);
@@ -1351,15 +1292,12 @@ export function buildVegetation(
   // B) Riverbank Sedge Reeds & Velvet Cattails hugging the river edges, eddy cove & tailrace!
   const reedGeo = track(createRiverReedGeo());
   const reedMat = applyWindSway(
-    track(new THREE.MeshStandardMaterial({
+    track(new THREE.MeshLambertMaterial({
       color: 0xffffff,
       vertexColors: true,
-      roughness: 0.80,
-      metalness: 0.0,
-      envMapIntensity: 0.22,
       side: THREE.FrontSide,
     })),
-    { amplitude: 0.064, flutter: 1.35, anchorY: 0.0, heightSpan: 0.45, foliageSpec: 0.18, translucency: 0.18 }
+    { amplitude: 0.064, flutter: 1.35, anchorY: 0.0, heightSpan: 0.45, translucency: 0.20 }
   );
   const reedList: Array<{ mat: THREE.Matrix4; col: THREE.Color }> = [];
   for (let i = 0; i < 420 && reedList.length < 92; i++) {
@@ -1391,7 +1329,7 @@ export function buildVegetation(
   const reedInst = new THREE.InstancedMesh(reedGeo, reedMat, reedList.length);
   reedInst.name = 'riverbankReedsAndCattails';
   reedInst.castShadow = false; // GTAO contact shadows ground reeds cleanly at 0 shadow-map cost!
-  reedInst.receiveShadow = true;
+  reedInst.receiveShadow = false;
   reedList.forEach((rd, i) => {
     reedInst.setMatrixAt(i, rd.mat);
     reedInst.setColorAt(i, rd.col);
@@ -1402,12 +1340,9 @@ export function buildVegetation(
 
   // C) Woodland Mushrooms / Toadstools tucked into shady mossy forest roots & damp stones!
   const mushGeo = track(createMushroomClusterGeo());
-  const mushMat = track(new THREE.MeshStandardMaterial({
+  const mushMat = track(new THREE.MeshLambertMaterial({
     color: 0xffffff,
     vertexColors: true,
-    roughness: 0.62,
-    metalness: 0.0,
-    envMapIntensity: 0.30,
   }));
   const mushList: Array<{ mat: THREE.Matrix4; col: THREE.Color }> = [];
   for (let i = 0; i < 260 && mushList.length < 72; i++) {
@@ -1431,7 +1366,7 @@ export function buildVegetation(
   const mushInst = new THREE.InstancedMesh(mushGeo, mushMat, mushList.length);
   mushInst.name = 'woodlandMushrooms';
   mushInst.castShadow = false;
-  mushInst.receiveShadow = true;
+  mushInst.receiveShadow = false;
   mushList.forEach((m, i) => {
     mushInst.setMatrixAt(i, m.mat);
     mushInst.setColorAt(i, m.col);

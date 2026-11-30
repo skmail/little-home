@@ -28,7 +28,7 @@ export interface WindOptions {
   translucency?: number;
 }
 
-export function applyWindSway<T extends THREE.MeshStandardMaterial>(mat: T, opts: WindOptions): T {
+export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshLambertMaterial>(mat: T, opts: WindOptions): T {
   const amp = opts.amplitude;
   const flutter = opts.flutter ?? 1.0;
   const anchorY = opts.anchorY ?? 0.0;
@@ -36,6 +36,7 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial>(mat: T, opts
   const canopyMode = opts.canopyMode ? 1.0 : 0.0;
   const foliageSpec = opts.foliageSpec ?? 0.22;
   const translucency = opts.translucency ?? 0.0;
+  const isStandard = mat instanceof THREE.MeshStandardMaterial;
 
   const prevCompile = mat.onBeforeCompile;
   mat.onBeforeCompile = (shader, renderer) => {
@@ -120,9 +121,10 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial>(mat: T, opts
       .replace(
         '#include <lights_fragment_end>',
         `#include <lights_fragment_end>
+        ${isStandard ? `
         // Botanical specular control: diffuses harsh white GGX forward-angle glare when orbiting behind trees toward the sun!
         reflectedLight.directSpecular *= uFoliageSpec;
-        reflectedLight.indirectSpecular *= mix(0.24, 1.0, uFoliageSpec);
+        reflectedLight.indirectSpecular *= mix(0.24, 1.0, uFoliageSpec);` : ''}
         // Subtle sunlit chlorophyll subsurface translucency (warm golden-green glow through thin leaves & ferns!)
         if (uFoliageSSS > 0.001) {
           float sunLum = dot(reflectedLight.directDiffuse, vec3(0.30, 0.58, 0.12));
@@ -131,7 +133,7 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial>(mat: T, opts
         }`
       );
   };
-  // All parameters are shader uniforms -> share ONE compiled GPU program across all wind-swaying materials!
-  mat.customProgramCacheKey = () => 'wind_v3';
+  // All parameters are shader uniforms -> share ONE compiled GPU program per material class!
+  mat.customProgramCacheKey = () => (isStandard ? 'wind_std_v3' : 'wind_lambert_v3');
   return mat;
 }

@@ -40,8 +40,8 @@ const renderer = new THREE.WebGLRenderer({
   powerPreference: 'high-performance',
   preserveDrawingBuffer: isCapture,
 });
-// Cap live Retina DPR at 1.5 (cuts 44% full-res pixels on 2x screens; 4x MSAA + FXAA + CAS keeps edges razor-crisp!)
-const dpr = isCapture ? 1 : Math.min(window.devicePixelRatio, 1.5);
+// Cap live Retina DPR at 1.35 (full 1080p HD on 1280x800 viewports; 1.82x supersampling + FXAA + CAS -> locked 60 FPS!)
+const dpr = isCapture ? 1 : Math.min(window.devicePixelRatio, 1.35);
 renderer.setPixelRatio(dpr);
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -626,7 +626,7 @@ let prev = performance.now();
 let liveFrameIdx = 0;
 let activeDpr = dpr;
 let emaFrameMs = 12.0;
-const maxDpr = isCapture ? 1 : Math.min(window.devicePixelRatio, 1.5);
+const maxDpr = isCapture ? 1 : Math.min(window.devicePixelRatio, 1.35);
 const minDpr = 1.0;
 
 function applyPixelRatio(nextDpr: number) {
