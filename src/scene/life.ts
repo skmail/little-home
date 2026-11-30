@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { getTerrainHeight } from './terrain';
 import { fbm2D } from './noise';
+import { WIND_UNIFORMS } from './wind';
 import {
   buildSDFSurfaceNetsGeometry,
   sdCapsule,
@@ -1345,15 +1346,17 @@ export function buildLifeAndAtmosphere(
   smokeGeo.setAttribute('aOrigin', new THREE.InstancedBufferAttribute(aOrigin, 3));
   smokeGeo.setAttribute('aKin', new THREE.InstancedBufferAttribute(aKin, 4));
   smokeGeo.setAttribute('aDrift', new THREE.InstancedBufferAttribute(aDrift, 4));
-  // Generous bounding sphere around both chimneys so frustum culling never clips rising smoke
+  // Generous bounding sphere around both chimneys (shifted downwind) so frustum culling never clips wind-swept smoke
   smokeGeo.boundingSphere = new THREE.Sphere(
-    chimney1Top.clone().add(new THREE.Vector3(0.4, 1.8, 0.0)),
-    5.5
+    chimney1Top.clone().add(new THREE.Vector3(1.2, 1.8, 0.7)),
+    7.5
   );
 
   const smokeUniforms = {
     uTime: { value: 0 },
     uSunDir: { value: new THREE.Vector3(16.5, 18.5, 6.5).normalize() },
+    uWindDir: WIND_UNIFORMS.uWindDir,
+    uWindStrength: WIND_UNIFORMS.uWindStrength,
   };
 
   const smokeMat = track(new THREE.ShaderMaterial({
@@ -1368,6 +1371,8 @@ export function buildLifeAndAtmosphere(
       attribute vec4 aDrift; // x=driftX, y=driftZ, z=baseRadius, w=maxOpacity
 
       uniform float uTime;
+      uniform vec2 uWindDir;
+      uniform float uWindStrength;
 
       varying vec2 vUv;
       varying float vAge;
@@ -1386,34 +1391,46 @@ export function buildLifeAndAtmosphere(
         float t = fract(phase + uTime * speed);
         float age = t;
 
-        // Smooth breezy gust modulation coupled to global time
-        float gust = sin(uTime * 0.55 + seed * 0.13) * 0.18 + sin(uTime * 1.15 - t * 4.2) * 0.08;
+        // Synchronized traveling wind gust wave (exact same phase/speed as wind.ts foliage sway!)
+        vec2 windDir = normalize(uWindDir);
+        vec2 windPerp = vec2(-windDir.y, windDir.x);
+        float gustPhase = dot(aOrigin.xz, windDir) * 0.52 - uTime * 1.75;
+        // Traveling ripple propagates upward along the rising plume as each gust sweeps across the roof!
+        float travelGust = 0.55 * sin(gustPhase + t * 3.4) + 0.30 * sin(gustPhase * 1.85 + t * 5.6 + 1.3);
+        float puffGust = sin(uTime * 0.68 + seed * 0.17) * 0.14;
+        float windEff = max(0.35, uWindStrength * (1.0 + travelGust * 0.34 + puffGust));
 
-        // Helical buoyant eddies + graceful S-curve plume meander as breeze catches the rising smoke!
+        // Cross-wind von Karman vortex shedding + buoyant helical eddies (organic curling S-ribbons!)
         float swirlFreq = 5.8 + fract(seed * 0.71) * 2.6;
-        float swirlR = (0.012 + pow(t, 1.32) * 0.34) * (0.72 + 0.55 * fract(seed * 0.37));
+        float swirlR = (0.012 + pow(t, 1.30) * (0.30 + 0.14 * windEff)) * (0.72 + 0.55 * fract(seed * 0.37));
         float ang = t * swirlFreq + seed * 6.2831;
-        float meanderX = sin(t * 4.6 - uTime * 0.65) * 0.16 * pow(t, 1.25);
-        float meanderZ = cos(t * 3.9 - uTime * 0.52) * 0.11 * pow(t, 1.25);
-        float curlX = cos(ang) * swirlR + meanderX + sin(t * 10.2 + seed * 3.1) * 0.055 * t;
-        float curlZ = sin(ang) * swirlR + meanderZ + cos(t * 8.8 + seed * 2.3) * 0.055 * t;
+        float crossWave = (sin(t * 5.2 - uTime * 1.35 + gustPhase * 0.5) * 0.22 + cos(t * 3.1 - uTime * 0.72) * 0.12) * pow(t, 1.25) * windEff;
+        vec2 curlXZ = vec2(
+          cos(ang) * swirlR + sin(t * 10.2 + seed * 3.1) * 0.05 * t,
+          sin(ang) * swirlR + cos(t * 8.8 + seed * 2.3) * 0.05 * t
+        ) + windPerp * crossWave;
 
-        // Buoyant rise decelerates gently as smoke cools and bends into the wind
-        float riseY = maxH * pow(t, 0.85);
-        float windBend = pow(t, 1.48);
+        // Buoyant rise clears the flue vertically, then bends smoothly along uWindDir; strong gusts lean the plume lower!
+        float riseLean = mix(1.0, 0.80, clamp((windEff - 0.65) * 0.85, 0.0, 1.0));
+        float riseY = maxH * pow(t, 0.84) * mix(1.0, riseLean, smoothstep(0.08, 0.75, t));
+        float windBend = pow(t, 1.38);
+        float driftScale = length(aDrift.xy);
+        // Advect plume cleanly along the live global wind vector + subtle per-puff lateral spread
+        vec2 windAdvect = windDir * (driftScale * 1.48 * windBend * windEff)
+                        + windPerp * (aDrift.y * 0.65 * windBend);
         vec3 center = aOrigin + vec3(
-          aDrift.x * windBend * (1.0 + gust) + curlX,
+          windAdvect.x + curlXZ.x,
           riseY,
-          aDrift.y * windBend + curlZ
+          windAdvect.y + curlXZ.y
         );
 
-        // Smooth expansion from tight chimney-pot throat -> sculpted billowing lobes -> lacy dissolving trails
-        float expand = 0.44 + pow(t, 0.82) * 3.45;
+        // Smooth expansion from tight chimney-pot throat -> sculpted billowing lobes -> wind-stretched trailing wisps
+        float expand = 0.44 + pow(t, 0.82) * (3.35 + 0.55 * windEff);
         float radius = aDrift.z * expand;
 
-        // Subtle vertical draft stretch right out of the flue, relaxing to round billowing clouds aloft
-        float stretchY = mix(1.38, 0.96, smoothstep(0.0, 0.32, t));
-        float stretchX = mix(0.84, 1.08, smoothstep(0.0, 0.40, t));
+        // Vertical draft stretch right out of flue -> gentle horizontal wind shear aloft!
+        float stretchY = mix(1.36, 0.88, smoothstep(0.0, 0.38, t));
+        float stretchX = mix(0.84, 1.14 + 0.16 * clamp(windEff - 0.8, 0.0, 0.8), smoothstep(0.0, 0.45, t));
 
         // Gentle rolling rotation unique to each puff
         float spinDir = (fract(seed * 1.93) > 0.5) ? 1.0 : -1.0;
