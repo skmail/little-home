@@ -7,6 +7,77 @@ function hash2(x: number, y: number): number {
 }
 
 /**
+ * Welds coincident vertices across split box/patch seams (averaging vertex colors smoothly)
+ * so computeVertexNormals() wraps smoothly across beveled stone edges instead of creating
+ * razor-sharp 90° flat-shaded normal cuts!
+ */
+function weldSmoothGeometry(geo: THREE.BufferGeometry, tol = 2e-4): THREE.BufferGeometry {
+  const pos = geo.attributes.position;
+  const col = geo.attributes.color;
+  const srcIdx = geo.index;
+  const inv = 1 / tol;
+
+  const map = new Map<string, number>();
+  const outPos: number[] = [];
+  const outCol: number[] = [];
+  const counts: number[] = [];
+  const remap = new Uint32Array(pos.count);
+
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    const key = `${Math.round(x * inv)}_${Math.round(y * inv)}_${Math.round(z * inv)}`;
+    let idx = map.get(key);
+    if (idx === undefined) {
+      idx = outPos.length / 3;
+      map.set(key, idx);
+      outPos.push(x, y, z);
+      counts.push(1);
+      if (col) outCol.push(col.getX(i), col.getY(i), col.getZ(i));
+    } else {
+      counts[idx]++;
+      if (col) {
+        outCol[idx * 3] += col.getX(i);
+        outCol[idx * 3 + 1] += col.getY(i);
+        outCol[idx * 3 + 2] += col.getZ(i);
+      }
+    }
+    remap[i] = idx;
+  }
+
+  if (col) {
+    for (let i = 0; i < counts.length; i++) {
+      const invC = 1 / counts[i];
+      outCol[i * 3] *= invC;
+      outCol[i * 3 + 1] *= invC;
+      outCol[i * 3 + 2] *= invC;
+    }
+  }
+
+  const newIndices: number[] = [];
+  if (srcIdx) {
+    for (let i = 0; i < srcIdx.count; i += 3) {
+      const a = remap[srcIdx.getX(i)];
+      const b = remap[srcIdx.getX(i + 1)];
+      const c = remap[srcIdx.getX(i + 2)];
+      if (a !== b && b !== c && c !== a) newIndices.push(a, b, c);
+    }
+  } else {
+    for (let i = 0; i < pos.count; i += 3) {
+      const a = remap[i], b = remap[i + 1], c = remap[i + 2];
+      if (a !== b && b !== c && c !== a) newIndices.push(a, b, c);
+    }
+  }
+
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.Float32BufferAttribute(outPos, 3));
+  if (col) out.setAttribute('color', new THREE.Float32BufferAttribute(outCol, 3));
+  out.setIndex(newIndices);
+  out.computeVertexNormals();
+  geo.dispose();
+  return out;
+}
+
+/**
  * Evaluates a continuous 3D running-bond ashlar stone-course field at surface coordinates (u, v):
  * - Returns stone face height (0 = shallow recessed mortar groove, 1 = raised chiseled stone face)
  * - Plus deterministic per-stone shade & warm tint so every stone reads as an individual sculpted block
@@ -92,7 +163,6 @@ export function createSculptedMasonryBox(
 
   const geo = new THREE.BoxGeometry(w, h, d, segX, segY, segZ);
   const pos = geo.attributes.position;
-  const norm = geo.attributes.normal;
   const colors = new Float32Array(pos.count * 3);
 
   // Pure position-only 3D displacement helper: ALL split vertices sharing a box edge or corner
@@ -101,8 +171,6 @@ export function createSculptedMasonryBox(
     const x0 = pos.getX(i);
     const y0 = pos.getY(i);
     const z0 = pos.getZ(i);
-    const nx = norm.getX(i);
-    const ny = norm.getY(i);
 
     let x = x0;
     let y = y0;
@@ -150,29 +218,29 @@ export function createSculptedMasonryBox(
 
     pos.setXYZ(i, x, y, z);
 
-    // Per-vertex natural weathered pale limestone + warm lime mortar + subtle clinging top moss!
-    const sc = Math.abs(ny) > 0.5 ? scY : (Math.abs(nx) > 0.5 ? scX : scZ);
-    const mMix = sc.mortar;
-    const stoneBase = sc.shade * (1 - mMix * 0.30);
-    let r = stoneBase + sc.warm;
-    let g = stoneBase + sc.warm * 0.5;
-    let b = stoneBase - sc.warm * 0.6 - 0.02;
+    // Pure continuous 3D position-based weathering tint (ZERO binary ny > 0.5 green paint cap cut!)
+    // Rich stone blocks & fibrous moss are rendered seamlessly by the triplanar shader across welded beveled edges.
+    const stoneVar = 0.84 + 0.16 * fbm2D(x * 3.2 + z * 2.4 + seed, y * 3.6 - seed * 0.7, 2, seed + 41);
+    const warmShift = (fbm2D(x * 2.1 - z * 1.9, y * 2.5 + seed, 2, seed + 67) - 0.48) * 0.06;
+    let r = stoneVar + warmShift;
+    let g = stoneVar + warmShift * 0.45;
+    let b = stoneVar - warmShift * 0.55 - 0.015;
 
-    const topBias = ny > 0.5 ? mossTop : (y0 > h * 0.5 - courseH * 1.4 ? mossTop * 0.32 : 0.0);
-    const mossNoise = fbm2D(x * 3.6 + z * 2.1 + seed, y * 3.4 - seed, 3, seed + 83);
-    const mossK = Math.max(0, Math.min(0.75, (mossNoise - 0.36 + topBias * 0.55) * (ny > 0.5 ? 1.25 : 0.65)));
-    r = r * (1 - mossK) + 0.34 * mossK;
-    g = g * (1 - mossK) + 0.48 * mossK;
-    b = b * (1 - mossK) + 0.14 * mossK;
+    // Gentle continuous moss creep near the upper 16 cm of the wall (identical on both top & side vertices at shared edges!)
+    const topRamp = Math.max(0, Math.min(1, (y0 - (h * 0.5 - 0.16)) / 0.16));
+    const mossNoise = fbm2D(x * 3.4 + z * 2.6 + seed, y * 3.2 - seed, 3, seed + 83);
+    const mossK = Math.max(0, Math.min(0.32, (mossNoise - 0.34) * topRamp * mossTop * 1.15));
+    r = r * (1 - mossK) + 0.42 * mossK;
+    g = g * (1 - mossK) + 0.54 * mossK;
+    b = b * (1 - mossK) + 0.24 * mossK;
 
-    colors[i * 3] = Math.max(0.18, Math.min(1.0, r));
-    colors[i * 3 + 1] = Math.max(0.18, Math.min(1.0, g));
-    colors[i * 3 + 2] = Math.max(0.15, Math.min(1.0, b));
+    colors[i * 3] = Math.max(0.28, Math.min(1.0, r));
+    colors[i * 3 + 1] = Math.max(0.28, Math.min(1.0, g));
+    colors[i * 3 + 2] = Math.max(0.24, Math.min(1.0, b));
   }
 
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  geo.computeVertexNormals();
-  return geo;
+  return weldSmoothGeometry(geo, 2e-4);
 }
 
 /**
@@ -267,8 +335,7 @@ export function createChiseledStoneBlockGeo(opts: {
     pos.setXYZ(i, x, y, z);
   }
 
-  geo.computeVertexNormals();
-  return geo;
+  return weldSmoothGeometry(geo, 2e-4);
 }
 
 export interface ArchWindowHole {
@@ -372,11 +439,11 @@ export function createSculptedArchWall(
     const z = z0 + onZ * disp * edgeFade * archFade;
     pos.setXYZ(i, x0, y0, z);
 
-    const base = sc.shade * (1 - sc.mortar * 0.28);
-    const mossK = ny > 0.55 ? 0.35 : 0.08;
-    colors[i * 3] = base * (1 - mossK) + 0.34 * mossK;
-    colors[i * 3 + 1] = base * (1 - mossK) + 0.46 * mossK;
-    colors[i * 3 + 2] = (base - 0.02) * (1 - mossK) + 0.14 * mossK;
+    const base = 0.86 + (sc.shade - 0.85) * 0.35;
+    const mossK = Math.max(0, Math.min(0.24, (ny - 0.12) * 0.28));
+    colors[i * 3] = base * (1 - mossK) + 0.44 * mossK;
+    colors[i * 3 + 1] = base * (1 - mossK) + 0.54 * mossK;
+    colors[i * 3 + 2] = (base - 0.015) * (1 - mossK) + 0.24 * mossK;
   }
 
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
@@ -430,25 +497,24 @@ export function createSculptedArchBridgeGeometry(opts: {
       isVoussoir ? 0.12 : 0.145,
       seed
     );
-    const disp = (sc.height - 0.35) * (isVoussoir ? 0.026 : 0.019);
-    const mMix = sc.mortar;
-    const base = (0.70 + sc.shade * 0.24) * (1 - mMix * 0.30);
-    let r = base + sc.warm;
-    let g = base + sc.warm * 0.5;
-    let b = base - sc.warm * 0.5 - 0.02;
+    const disp = (sc.height - 0.35) * (isVoussoir ? 0.024 : 0.017);
+    // Pure continuous 3D position-based weathering + damp water-line darkening near the river springing!
+    const stoneVar = 0.80 + 0.16 * fbm2D(worldX * 2.4 + worldZ * 2.1, worldY * 2.8 + 1.3, 2, seed + 41);
+    const waterDamp = Math.max(0, Math.min(1, (0.28 - worldY) / 0.45));
+    const dampMul = 1.0 - waterDamp * 0.34;
+    let r = (stoneVar + sc.warm * 0.55) * dampMul;
+    let g = (stoneVar + sc.warm * 0.25) * dampMul;
+    let b = (stoneVar - sc.warm * 0.35 - 0.015) * (dampMul + waterDamp * 0.04);
 
-    // Clinging damp moss heaviest along saddle crest & spandrel shoulders (matching bridge reference!)
+    // Gentle organic damp moss patina near waterline & parapet base (subtle — 3D ivy & stone copings carry the silhouette!)
     const uSpan = (worldX + halfSpan) / span;
     const pTop = paraTopAt(Math.max(0, Math.min(1, uSpan)));
-    const nearTop = Math.max(0, 1 - Math.abs(pTop - worldY) / 0.24);
+    const nearTop = Math.max(0, 1 - Math.abs(pTop - worldY) / 0.22);
     const mNoise = fbm2D(worldX * 2.8 + worldZ * 1.9, worldY * 3.2 + 4.1, 3, seed + 67);
-    const mossK = Math.max(
-      0,
-      Math.min(0.80, (mNoise - 0.32 + upWeight * 0.48 + nearTop * 0.32) * (0.55 + upWeight * 0.65))
-    );
-    r = r * (1 - mossK) + 0.32 * mossK;
-    g = g * (1 - mossK) + 0.48 * mossK;
-    b = b * (1 - mossK) + 0.13 * mossK;
+    const mossK = Math.max(0, Math.min(0.28, (mNoise - 0.36) * (nearTop * 0.55 + waterDamp * 0.72 + upWeight * 0.14)));
+    r = r * (1 - mossK) + 0.34 * mossK;
+    g = g * (1 - mossK) + 0.46 * mossK;
+    b = b * (1 - mossK) + 0.20 * mossK;
     return { disp, r, g, b };
   };
 
@@ -489,8 +555,8 @@ export function createSculptedArchBridgeGeometry(opts: {
     return -0.38;
   };
 
-  // 1. Front (+Z) & Back (-Z) FULL-HEIGHT sculpted spandrel + parapet facades (100% continuous, ZERO gaps!)
-  const nuWall = 72, nvWall = 26;
+  // 1. Front (+Z) & Back (-Z) FULL-HEIGHT sculpted spandrel + parapet facades (matched nu=64 -> welded parapet crest!)
+  const nuWall = 64, nvWall = 26;
   for (const side of [1, -1]) {
     addGridPatch(
       nuWall,
@@ -513,20 +579,21 @@ export function createSculptedArchBridgeGeometry(opts: {
             vS = (y - sY) * 1.1;
           }
         }
-        const st = stoneSample(uS, vS, x, y, side * halfW, fv > 0.88 ? 0.45 : 0.05, isVoussoir, side > 0 ? 441 : 449);
-        // Taper displacement smoothly to 0 along patch boundary seams (fv=0,1 & fu=0,1) -> 100% watertight welded bridge!
+        const st = stoneSample(uS, vS, x, y, side * halfW, fv > 0.88 ? 0.35 : 0.05, isVoussoir, side > 0 ? 441 : 449);
+        // Taper displacement smoothly to 0 along patch boundary seams + roll top shoulder inward slightly for rounded coping!
         const seamFade = Math.min(1, Math.min(fv, 1 - fv) * 10) * Math.min(1, Math.min(fu, 1 - fu) * 24);
-        const z = side * (halfW + st.disp * seamFade);
+        const crestBevel = fv > 0.94 ? Math.pow((fv - 0.94) / 0.06, 2) * 0.012 : 0;
+        const z = side * (halfW - crestBevel + st.disp * seamFade);
         return { x, y, z, r: st.r, g: st.g, b: st.b };
       },
       side < 0
     );
   }
 
-  // 2. Sculpted curved parapet TOP coping crests (both front & back parapets!)
+  // 2. Sculpted curved parapet TOP coping crests (welded seamlessly to front & inner walls at nu=64!)
   for (const side of [1, -1]) {
-    const zOuter = side * halfW;
-    const zInner = side * (halfW - paraT);
+    const zOuter = side * (halfW - 0.012);
+    const zInner = side * (halfW - paraT + 0.012);
     addGridPatch(
       64,
       6,
@@ -534,50 +601,93 @@ export function createSculptedArchBridgeGeometry(opts: {
         const x = -halfSpan + fu * span;
         const z = zInner + fv * (zOuter - zInner);
         const yBase = paraTopAt(fu);
-        // Slightly pillowed coping crown
-        const crown = Math.sin(fv * Math.PI) * 0.016;
+        // Smooth rounded coping crown meeting both walls continuously
+        const crown = Math.sin(fv * Math.PI) * 0.022;
         const seamFade = Math.sin(fv * Math.PI) * Math.min(1, Math.min(fu, 1 - fu) * 24);
-        const st = stoneSample(x, z * 1.4, x, yBase, z, 0.92, false, 461);
+        const st = stoneSample(x, z * 1.4, x, yBase, z, 0.35, false, 461);
         return { x, y: yBase + crown + st.disp * 0.85 * seamFade, z, r: st.r, g: st.g, b: st.b };
       },
       side > 0
     );
 
-    // Inner roadway-facing parapet wall (between deck & parapet top!)
+    // Inner roadway-facing parapet wall (matched nu=64 -> welded seamlessly to BOTH the curved curb fillet below AND the parapet crest above!)
+    const curbFilletR = 0.058;
+    const roadInnerW = halfW - paraT;
     addGridPatch(
-      56,
+      64,
       10,
       (fu, fv) => {
         const x = -halfSpan + fu * span;
-        const yBot = deckAt(fu) - 0.02;
+        const yBot = deckAt(fu) + curbFilletR;
         const yTop = paraTopAt(fu);
         const y = yBot + fv * (yTop - yBot);
         const seamFade = Math.min(1, Math.min(fv, 1 - fv) * 8) * Math.min(1, Math.min(fu, 1 - fu) * 24);
-        const st = stoneSample(x, y, x, y, zInner, 0.15, false, 467);
-        return { x, y, z: zInner - side * st.disp * 0.75 * seamFade, r: st.r, g: st.g, b: st.b };
+        const crestBevel = fv > 0.92 ? Math.pow((fv - 0.92) / 0.08, 2) * 0.012 : 0;
+        const st = stoneSample(x, y, x, y, side * roadInnerW, 0.2, false, 467);
+        // Subtle damp gutter shading near the base of the inner parapet wall matching the curb edge identically
+        const baseGutter = Math.pow(1 - fv, 3.0) * 0.24;
+        const r = st.r * (1 - baseGutter) + 0.36 * baseGutter;
+        const g = st.g * (1 - baseGutter) + 0.44 * baseGutter;
+        const b = st.b * (1 - baseGutter) + 0.20 * baseGutter;
+        return { x, y, z: side * (roadInnerW + crestBevel) - side * st.disp * 0.75 * seamFade, r, g, b };
       },
       side > 0
     );
   }
 
-  // 3. Sculpted weathered cobblestone arched ROADWAY deck!
-  const roadHalfW = halfW - paraT + 0.015;
+  // 3. Sculpted weathered cobblestone arched ROADWAY deck with smooth coved stone curb fillets welded 1:1 to inner parapet walls!
+  // Eliminates the sharp 90-degree T-intersection & chopped flagstone seam along both bridge edges!
+  const curbFilletR = 0.058;
+  const roadInnerW = halfW - paraT;
+  const flatHalfW = Math.max(0.08, roadInnerW - curbFilletR);
   addGridPatch(
-    56,
-    14,
+    64,
+    20,
     (fu, fv) => {
       const x = -halfSpan + fu * span;
-      const z = -roadHalfW + fv * roadHalfW * 2;
-      const yBase = deckAt(fu);
+      const s = fv * 2 - 1; // -1 .. +1
+      const sgn = s < 0 ? -1 : 1;
+      const a = Math.abs(s);
+      const flatSplit = 0.74;
+      let z: number;
+      let y = deckAt(fu);
+      let filletT = 0;
+
+      if (a <= flatSplit) {
+        z = sgn * (a / flatSplit) * flatHalfW;
+      } else {
+        filletT = (a - flatSplit) / (1 - flatSplit); // 0 -> 1 smoothly curving up into inner parapet wall!
+        const theta = filletT * Math.PI * 0.5;
+        z = sgn * (flatHalfW + Math.sin(theta) * curbFilletR);
+        y += (1 - Math.cos(theta)) * curbFilletR;
+      }
+
       const sc = evalStoneCourse(x, z, 0.125, 0.135, 487);
-      const cobble = (sc.height - 0.35) * 0.018;
-      // Subtle warm weathered flagstone/cobble road palette with mossy curb edges
-      const curbMoss = Math.pow(Math.abs(fv - 0.5) * 2, 3.0) * 0.45;
-      const base = (0.64 + sc.shade * 0.24) * (1 - sc.mortar * 0.32);
-      const r = (base + 0.04) * (1 - curbMoss) + 0.32 * curbMoss;
-      const g = (base + 0.01) * (1 - curbMoss) + 0.46 * curbMoss;
-      const b = (base - 0.05) * (1 - curbMoss) + 0.14 * curbMoss;
-      return { x, y: yBase + cobble, z, r, g, b };
+      // Taper roadway cobble relief cleanly to 0 right at the welded wall joint (filletT -> 1)
+      const cobbleFade = Math.max(0, 1 - filletT * filletT);
+      const cobble = (sc.height - 0.35) * 0.015 * cobbleFade;
+      y += cobble;
+
+      // Harmonized warm weathered stone roadway blending smoothly into the inner parapet wall's exact color at filletT=1!
+      const wallSt = stoneSample(x, y, x, y, sgn * roadInnerW, 0.2, false, 467);
+      const wallGutter = 0.24;
+      const wR = wallSt.r * (1 - wallGutter) + 0.36 * wallGutter;
+      const wG = wallSt.g * (1 - wallGutter) + 0.44 * wallGutter;
+      const wB = wallSt.b * (1 - wallGutter) + 0.20 * wallGutter;
+
+      const curbMoss = Math.pow(a, 2.6) * 0.34;
+      const base = (0.72 + sc.shade * 0.20) * (1 - sc.mortar * 0.24);
+      let r = (base + 0.03) * (1 - curbMoss) + 0.34 * curbMoss;
+      let g = (base + 0.01) * (1 - curbMoss) + 0.44 * curbMoss;
+      let b = (base - 0.04) * (1 - curbMoss) + 0.18 * curbMoss;
+
+      // Seamless color & AO transition right into the welded inner parapet base!
+      const blendToWall = filletT * filletT * (3 - 2 * filletT);
+      r = r * (1 - blendToWall) + wR * blendToWall;
+      g = g * (1 - blendToWall) + wG * blendToWall;
+      b = b * (1 - blendToWall) + wB * blendToWall;
+
+      return { x, y, z, r, g, b };
     },
     true
   );
@@ -643,8 +753,7 @@ export function createSculptedArchBridgeGeometry(opts: {
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   geo.setIndex(indices);
-  geo.computeVertexNormals();
-  return geo;
+  return weldSmoothGeometry(geo, 3e-4);
 }
 
 /**

@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import { fbm2D, mulberry32, ridged2D } from './noise';
+import { forgeProceduralPBRMaterials, type ForgedPBRCollection } from './pbrMaterialForge';
 
 export interface ProceduralTextureSet {
+  pbr: ForgedPBRCollection;
   plateColor: THREE.CanvasTexture;
   stoneColor: THREE.CanvasTexture;
   stoneBump: THREE.CanvasTexture;
@@ -991,8 +993,10 @@ export function createProceduralTextures(): ProceduralTextureSet {
     smCtx.putImageData(img, 0, 0);
   }
   const smokeSprite = reg(finalizeTexture(smC, { srgb: true, clamp: true }));
+  const pbr = forgeProceduralPBRMaterials();
 
   return {
+    pbr,
     plateColor,
     stoneColor,
     stoneBump,
@@ -1017,6 +1021,7 @@ export function createProceduralTextures(): ProceduralTextureSet {
     fernFrond,
     smokeSprite,
     dispose: () => {
+      pbr.dispose();
       for (const t of created) t.dispose();
     },
   };

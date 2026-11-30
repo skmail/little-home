@@ -1,5 +1,19 @@
 import * as THREE from 'three';
 import { fbm2D, mulberry32, ridged2D } from './noise';
+import type { PBRMaterialSet } from './pbrMaterialForge';
+
+// Shared GPU terrain-heightfield + albedo ground-blend map (baked once by buildTerrain).
+// Enables UE5 RVT-style seamless rock/masonry-to-dirt/grass contact blending in ZERO extra draw calls!
+const fallbackGroundData = new Uint8Array([40, 56, 18, 0]);
+const fallbackGroundTex = new THREE.DataTexture(fallbackGroundData, 1, 1, THREE.RGBAFormat);
+fallbackGroundTex.colorSpace = THREE.NoColorSpace;
+fallbackGroundTex.needsUpdate = true;
+
+const GLOBAL_GROUND_MAP: { value: THREE.DataTexture } = { value: fallbackGroundTex };
+
+export function setGlobalTerrainGroundMap(tex: THREE.DataTexture): void {
+  GLOBAL_GROUND_MAP.value = tex;
+}
 
 /**
  * Welds coincident vertices on a non-indexed BufferGeometry (like IcosahedronGeometry)
@@ -115,15 +129,29 @@ export interface TriplanarOptions {
   procMode?: ProceduralSurfaceMode;
   stoneRows?: number;
   masonryMood?: number;
+  /** Seamless forged PBR texture triplet (albedo, tangent normal, packed [roughness, cavityAO, height]). */
+  pbrSet?: PBRMaterialSet;
+  /** Optional distinct PBR triplet for top/horizontal (+Y/-Y) surfaces (e.g. cracked coping flagstones). */
+  topPbrSet?: PBRMaterialSet;
+  /** Scale multiplier for forged normal map relief (default 1.0). */
+  pbrNormalScale?: number;
+  /** Linear albedo gain multiplier for harmonizing forged PBR textures with vertex colors/tints (default 1.0). */
+  pbrGain?: number;
+  /** Scale ratio for Y-axis top projection relative to side scale (default 0.88). */
+  topScaleRatio?: number;
+  /** Terrain heightfield contact blend strength (0..1). Defaults to 1.0 for rock, 0.45 for masonry, 0 otherwise. */
+  groundBlend?: number;
+  /** Height above terrain (in world units) over which soil & moss creep up the rock/wall base. */
+  groundBlendHeight?: number;
 }
 
 /**
- * Infinite-Resolution Procedural Triplanar PBR with True Quintic C2 Analytic 3D Derivatives:
- * - ZERO 2x2-pixel dFdx/dFdy staircase artifacts! Every pixel computes exact smooth analytical
- *   world-space surface gradients from C2 quintic 3D FBM + analytic stone-bevel slopes!
- * - Object-local aligned masonry & paving slabs (zero rotated floor bricks, zero melted rubber waves,
- *   zero parallax double-outlines!), with natural per-block protruding/recessed depth, subtle chipped
- *   corners, directional cast shadows, and aged mossy weathering!
+ * Infinite-Resolution & Forged-Atlas Procedural Triplanar PBR:
+ * - When `pbrSet` is provided: uses height-modulated seamless triplanar sampling over 100% procedural
+ *   Substance-grade PBR atlases (albedo + Sobel tangent normal + [roughness, cavityAO, height]),
+ *   blending raised stones organically across beveled corners with ZERO ruler cuts, world-space
+ *   Whiteout/UDN normal perturbation, macro weathering anti-tiling, and crevice-packed creeping moss!
+ * - When `pbrSet` is omitted: falls back to exact analytical C2 quintic 3D procedural shading.
  */
 export function applyTriplanarPBR(
   mat: THREE.MeshStandardMaterial,
@@ -139,8 +167,17 @@ export function applyTriplanarPBR(
   const procMode: ProceduralSurfaceMode = opts.procMode ?? 'default';
   const stoneRows = opts.stoneRows ?? 12.0;
   const masonryMood = opts.masonryMood ?? 0.0;
+  const pbrSet = opts.pbrSet;
+  const topPbrSet = opts.topPbrSet;
+  const pbrNormalScale = opts.pbrNormalScale ?? 1.0;
+  const pbrGain = opts.pbrGain ?? 1.0;
+  const topScaleRatio = opts.topScaleRatio ?? 0.88;
+  const groundBlend = opts.groundBlend ?? (procMode === 'rock' ? 1.0 : procMode === 'masonry' ? 0.42 : 0.0);
+  const groundBlendHeight = opts.groundBlendHeight ?? (procMode === 'rock' ? 0.28 : 0.14);
+  const hasPbr = Boolean(pbrSet);
+  const hasTopPbr = Boolean(pbrSet && topPbrSet);
 
-  if (procMode === 'rock' || procMode === 'masonry' || procMode === 'wood') {
+  if (hasPbr || procMode === 'rock' || procMode === 'masonry' || procMode === 'wood') {
     mat.map = null;
     mat.bumpMap = null;
   }
@@ -155,6 +192,22 @@ export function applyTriplanarPBR(
     shader.uniforms.uMossCol = { value: new THREE.Vector3(...mossColor) };
     shader.uniforms.uStoneRows = { value: stoneRows };
     shader.uniforms.uMasonryMood = { value: masonryMood };
+    shader.uniforms.uGroundMap = GLOBAL_GROUND_MAP;
+    shader.uniforms.uGroundBlend = { value: groundBlend };
+    shader.uniforms.uGroundBlendH = { value: groundBlendHeight };
+    if (pbrSet) {
+      shader.uniforms.uPbrAlbedo = { value: pbrSet.albedo };
+      shader.uniforms.uPbrNormal = { value: pbrSet.normal };
+      shader.uniforms.uPbrPack = { value: pbrSet.pack };
+      shader.uniforms.uPbrNormalScale = { value: pbrNormalScale };
+      shader.uniforms.uPbrGain = { value: pbrGain };
+      shader.uniforms.uTopScaleRatio = { value: topScaleRatio };
+      if (topPbrSet) {
+        shader.uniforms.uTopAlbedo = { value: topPbrSet.albedo };
+        shader.uniforms.uTopNormal = { value: topPbrSet.normal };
+        shader.uniforms.uTopPack = { value: topPbrSet.pack };
+      }
+    }
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -192,11 +245,16 @@ export function applyTriplanarPBR(
             length(instanceMatrix[1].xyz),
             length(instanceMatrix[2].xyz)
           );
+          mat3 triRotMat = mat3(modelMatrix) * mat3(instanceMatrix);
+          vTriAxisX = normalize(triRotMat[0]);
+          vTriAxisY = normalize(triRotMat[1]);
+          vTriAxisZ = normalize(triRotMat[2]);
+        #else
+          vTriAxisX = normalize(modelMatrix[0].xyz);
+          vTriAxisY = normalize(modelMatrix[1].xyz);
+          vTriAxisZ = normalize(modelMatrix[2].xyz);
         #endif
         vTriLocalPos = transformed * triObjScale;
-        vTriAxisX = normalize(modelMatrix[0].xyz);
-        vTriAxisY = normalize(modelMatrix[1].xyz);
-        vTriAxisZ = normalize(modelMatrix[2].xyz);
         vec4 triWp = vec4(transformed, 1.0);
         #ifdef USE_INSTANCING
           triWp = instanceMatrix * triWp;
@@ -206,150 +264,253 @@ export function applyTriplanarPBR(
       );
 
     let procSurfaceChunk = '';
-    if (procMode === 'rock') {
+    if (hasPbr) {
+      const topAlbSampler = hasTopPbr ? 'uTopAlbedo' : 'uPbrAlbedo';
+      const topNrmSampler = hasTopPbr ? 'uTopNormal' : 'uPbrNormal';
+      const topPckSampler = hasTopPbr ? 'uTopPack' : 'uPbrPack';
+      const isWood = procMode === 'wood';
+      const isRoof = procMode === 'roof';
+      const isWorldRock = procMode === 'rock';
       procSurfaceChunk = /* glsl */ `
-        // === NATURAL COOL SILVER-SLATE GRANITE WITH SMOOTH QUINTIC C2 ANALYTIC 3D NORMALS (ZERO 2x2 PIXEL BLOCKS!) ===
-        vec3 rw = wp * (uTriScale * 1.85);
-        vec4 fBroad = qFbm3D(rw * 1.15);
-        vec4 fMed   = qFbm3D(rw * 3.15 + vec3(3.7, -1.9, 5.1));
-        vec4 fFine  = qFbm3D(wp * 16.5 + vec3(2.1, 4.3, -1.7));
+        // === SUBSTANCE-GRADE PROCEDURAL PBR TRIPLANAR ATLAS WITH HEIGHT-MODULATED EDGE INTERLOCKING ===
+        vec3 lp = ${isWorldRock ? 'wp' : 'vTriLocalPos'};
+        vec3 locN = normalize(${isWorldRock ? 'vTriWorldNormal' : 'vTriLocalNormal'});
 
-        // Gentle organic diagonal geological bedding (Nyquist-faded to prevent distance shimmer!)
-        float strataFade = detailFade(uTriScale * 8.5);
-        float strataP = (wp.y * 8.5 + wp.x * 1.8) * uTriScale + fBroad.x * 3.2 + fMed.x * 1.2;
+        // Object-local UV for architecture (aligned courses/thatch/planks); world-space UV for natural rock/stepping stones (zero instanced repeats!)
+        vec2 uvX = lp.zy * uTriScale + vec2(0.17, 0.0);
+        vec2 uvZ = lp.xy * uTriScale + vec2(0.41, 0.0);
+        vec2 uvY = lp.xz * (uTriScale * uTopScaleRatio) + vec2(0.23, 0.37);
+
+        // Sample packed ORM-Height (R = roughness, G = cavityAO, B = height) across all 3 planes
+        vec3 pX = texture2D(uPbrPack, uvX).rgb;
+        vec3 pZ = texture2D(uPbrPack, uvZ).rgb;
+        vec3 pY = texture2D(${topPckSampler}, uvY).rgb;
+
+        // Height-modulated seamless triplanar weights: raised stones & timber grain interlock cleanly across
+        // beveled edges & curved arches with ZERO ruler-straight 45-degree cuts and ZERO muddy double-ghosting!
+        vec3 baseW = pow(max(abs(locN), vec3(0.0001)), vec3(4.0));
+        baseW /= max(0.0001, baseW.x + baseW.y + baseW.z);
+        vec3 hVec = vec3(pX.b, pY.b, pZ.b);
+        vec3 activeMask = smoothstep(0.02, 0.36, baseW);
+        vec3 wH = max(baseW + (hVec - 0.5) * 0.42 * activeMask, vec3(0.0001));
+        wH = pow(wH, vec3(2.2));
+        wH /= max(0.0001, wH.x + wH.y + wH.z);
+
+        // Blend sRGB-decoded PBR albedos
+        vec3 aX = texture2D(uPbrAlbedo, uvX).rgb;
+        vec3 aZ = texture2D(uPbrAlbedo, uvZ).rgb;
+        vec3 aY = texture2D(${topAlbSampler}, uvY).rgb;
+        vec3 pbrAlb = aX * wH.x + aY * wH.y + aZ * wH.z;
+
+        // Blend PBR roughness, cavity AO, and true surface height
+        vec3 pbrPack = pX * wH.x + pY * wH.y + pZ * wH.z;
+        float pbrRough  = pbrPack.r;
+        float pbrCavAO  = pbrPack.g;
+        float pbrHeight = pbrPack.b;
+
+        // World-space macro weathering & subtle vertical rain/damp streaking -> ZERO visible tiling across huge walls/roofs!
+        float macroW = qFbm3D(wp * 0.62 + vec3(1.7, -2.1, 3.3)).x;
+        float rainW  = qFbm3D(vec3((wp.x + wp.z) * 2.1, wp.y * 0.48, (wp.x - wp.z) * 2.1)).x;
+        float fineW  = detailFade(58.0);
+        float microG = qNoise3D(wp * 64.0 + vec3(2.9, 5.1, 1.3)).x;
+
+        // Subtle moisture darkening near lower masonry bases + subtle macro tonal variation
+        float dampBase = 1.0 - smoothstep(0.6, 2.8, wp.y);
+        float moodDark = mix(1.0, 0.89, uMasonryMood);
+        float macroShade = (0.82 + 0.34 * macroW) * (0.90 + 0.18 * rainW) * mix(1.0, 0.88, dampBase * ${isRoof ? '0.18' : '0.42'});
+        pbrAlb *= macroShade * moodDark * uPbrGain;
+        pbrAlb *= (1.0 + (microG - 0.5) * (uMicroGrain * 0.32) * fineW);
+        // Apply genuine baked micro-cavity AO cleanly inside mortar joints, fracture cracks, and thatch hollows
+        pbrAlb *= mix(0.62, 1.06, pbrCavAO);
+
+        ${isRoof
+          ? `// Preserve roof slab golden/emerald tint & eave shading without crushing earthy thatch/twig browns into neon green
+        float roofVColLuma = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
+        vec3 roofTint = mix(vec3(roofVColLuma), diffuseColor.rgb, 0.42) * 1.48;
+        diffuseColor.rgb = roofTint * pbrAlb;`
+          : `diffuseColor.rgb *= pbrAlb;`}
+
+        // Exact sign-invariant World-Space Triplanar Normal Mapping from Sobel tangent-space normal maps:
+        // grad = (-tn.x * T_u - tn.y * T_v) / max(tn.z, 0.32), seamlessly compatible with view-space perturbation!
+        vec3 tnX = texture2D(uPbrNormal, uvX).xyz * 2.0 - 1.0;
+        vec3 tnZ = texture2D(uPbrNormal, uvZ).xyz * 2.0 - 1.0;
+        vec3 tnY = texture2D(${topNrmSampler}, uvY).xyz * 2.0 - 1.0;
+
+        vec3 gX = (-tnX.x * ${isWorldRock ? 'vec3(0.0, 0.0, 1.0)' : 'vTriAxisZ'} - tnX.y * ${isWorldRock ? 'vec3(0.0, 1.0, 0.0)' : 'vTriAxisY'}) / max(tnX.z, 0.34);
+        vec3 gZ = (-tnZ.x * ${isWorldRock ? 'vec3(1.0, 0.0, 0.0)' : 'vTriAxisX'} - tnZ.y * ${isWorldRock ? 'vec3(0.0, 1.0, 0.0)' : 'vTriAxisY'}) / max(tnZ.z, 0.34);
+        vec3 gY = (-tnY.x * ${isWorldRock ? 'vec3(1.0, 0.0, 0.0)' : 'vTriAxisX'} - tnY.y * ${isWorldRock ? 'vec3(0.0, 0.0, 1.0)' : 'vTriAxisZ'}) / max(tnY.z, 0.34);
+
+        // Gentle distance Nyquist damping on normal gradient to keep shimmer < 1.5% while staying razor-sharp up close!
+        float nrmDistAA = 1.0 - smoothstep(0.06, 0.24, triPixSize * uTriScale * 14.0);
+        float nrmGain = uPbrNormalScale * mix(0.55, 1.0, nrmDistAA);
+        worldGrad = (gX * wH.x + gY * wH.y + gZ * wH.z) * nrmGain;
+
+        // Feed true surface height & cavity AO into creeping moss so moss settles into real mortar & cracks!
+        triBumpVal = clamp(pbrHeight * (0.45 + 0.55 * pbrCavAO), 0.0, 1.0);
+        procRoughDelta = (pbrRough - 0.82) * 0.85 + ${isWood ? '(1.0 - pbrCavAO) * 0.08' : '(1.0 - pbrCavAO) * 0.10'};
+      `;
+    } else if (procMode === 'rock') {
+      procSurfaceChunk = /* glsl */ `
+        // === CRISP FRACTURED GRANITE & MOSSY STREAM BOULDERS WITH ANALYTIC 3D CLEAVAGE ===
+        vec3 rw = wp * (uTriScale * 1.95);
+        vec4 fBroad = qFbm3D(rw * 1.20);
+        vec4 fMed   = qFbm3D(rw * 3.45 + vec3(3.7, -1.9, 5.1));
+        vec4 fFine  = qFbm3D(wp * 20.0 + vec3(2.1, 4.3, -1.7));
+
+        // Subtle rocky cleavage crevices (darkened fracture lines, NEVER smooth pale marbling veins!)
+        float strataFade = detailFade(uTriScale * 9.0);
+        float strataP = (wp.y * 9.2 + wp.x * 2.1) * uTriScale + fBroad.x * 3.0 + fMed.x * 1.4;
         float strata = mix(0.5, 0.5 + 0.5 * sin(strataP), strataFade);
 
-        // Smooth natural rock fracture ridge & subtle crevice shade
-        float medFade = detailFade(uTriScale * 6.0);
-        float ridgeA = 1.0 - abs(fMed.x * 2.0 - 1.0);
-        ridgeA = ridgeA * ridgeA;
-        float crevice = smoothstep(0.06, 0.42, fMed.x * 0.65 + fBroad.x * 0.35);
+        float medFade = detailFade(uTriScale * 6.5);
+        float fracCrevice = smoothstep(0.02, 0.22, abs(fMed.x - 0.5) * 2.0);
+        float crevice = smoothstep(0.08, 0.48, fMed.x * 0.55 + fBroad.x * 0.45) * mix(0.62, 1.0, fracCrevice);
 
-        // High-frequency crisp mineral granite crystal speckle (albedo + roughness ONLY -> zero 2x2 normal artifacts!)
+        // Crisp multi-scale granite mineral grain, dark biotite pits & quartz crystals
         float w1 = detailFade(28.0);
-        float w2 = detailFade(88.0);
+        float w2 = detailFade(92.0);
         float w3 = detailFade(220.0);
-        float grain1 = qNoise3D(wp * 42.0 + vec3(1.4, 5.2, 2.7)).x;
-        float grain2 = qNoise3D(wp * 115.0 + vec3(6.3, 2.1, 8.4)).x;
-        float grain3 = qNoise3D(wp * 250.0 + vec3(3.9, 8.7, 1.2)).x;
-        float quartz = smoothstep(0.70, 0.88, grain2) * w2 * 0.24 + smoothstep(0.72, 0.90, grain3) * w3 * 0.16;
-        float mica   = smoothstep(0.72, 0.88, 1.0 - grain2) * w2 * 0.22 + smoothstep(0.74, 0.90, 1.0 - grain3) * w3 * 0.14;
+        float grain1 = qNoise3D(wp * 46.0 + vec3(1.4, 5.2, 2.7)).x;
+        float grain2 = qNoise3D(wp * 124.0 + vec3(6.3, 2.1, 8.4)).x;
+        float grain3 = qNoise3D(wp * 260.0 + vec3(3.9, 8.7, 1.2)).x;
+        float quartz = smoothstep(0.72, 0.90, grain2) * w2 * 0.22 + smoothstep(0.74, 0.92, grain3) * w3 * 0.14;
+        float mica   = smoothstep(0.68, 0.88, 1.0 - grain2) * w2 * 0.28 + smoothstep(0.70, 0.90, 1.0 - grain3) * w3 * 0.18;
 
-        // Authentic high-contrast dark-slate & silver mountain granite palette (crisp chiseled crags!)
-        vec3 darkSlate    = vec3(0.048, 0.054, 0.060);
-        vec3 midGranite   = vec3(0.165, 0.175, 0.184);
-        vec3 sunlitSilver = vec3(0.37, 0.375, 0.368);
-        vec3 warmLichen   = vec3(0.22, 0.228, 0.175);
+        // Authentic weathered cool-slate & warm mountain granite palette
+        vec3 darkSlate    = vec3(0.044, 0.049, 0.054);
+        vec3 midGranite   = vec3(0.155, 0.164, 0.170);
+        vec3 sunlitSilver = vec3(0.325, 0.330, 0.320);
+        vec3 warmLichen   = vec3(0.21, 0.222, 0.155);
 
-        float litMix = clamp(fBroad.x * 0.44 + ridgeA * 0.38 + strata * 0.18, 0.0, 1.0);
-        vec3 rockCol = mix(darkSlate, midGranite, smoothstep(0.10, 0.54, litMix));
-        rockCol = mix(rockCol, sunlitSilver, smoothstep(0.50, 0.90, litMix));
-        rockCol = mix(rockCol, warmLichen, smoothstep(0.56, 0.86, fBroad.x) * 0.22);
-        rockCol *= mix(0.52, 1.12, crevice);
-        rockCol *= (1.0 + (fFine.x - 0.5) * 0.28 * w1 + (grain1 - 0.5) * 0.24 * w1
-                     + (grain2 - 0.5) * 0.18 * w2 + (grain3 - 0.5) * 0.14 * w3);
+        float litMix = clamp(fBroad.x * 0.54 + fMed.x * 0.28 + strata * 0.18, 0.0, 1.0);
+        vec3 rockCol = mix(darkSlate, midGranite, smoothstep(0.12, 0.56, litMix));
+        rockCol = mix(rockCol, sunlitSilver, smoothstep(0.54, 0.92, litMix));
+        rockCol = mix(rockCol, warmLichen, smoothstep(0.58, 0.86, fBroad.x) * 0.26);
+        rockCol *= mix(0.46, 1.12, crevice);
+        rockCol *= (1.0 + (fFine.x - 0.5) * 0.36 * w1 + (grain1 - 0.5) * 0.30 * w1
+                     + (grain2 - 0.5) * 0.24 * w2 + (grain3 - 0.5) * 0.16 * w3);
         rockCol *= (1.0 - mica);
-        rockCol += vec3(0.32, 0.33, 0.33) * quartz;
+        rockCol += vec3(0.28, 0.29, 0.28) * quartz;
 
         diffuseColor.rgb *= rockCol * 1.42;
-        // Exact per-pixel smooth analytical 3D normal gradient with Nyquist fade (ZERO 2x2 quad blocks, ZERO shimmer!)
-        worldGrad = fBroad.yzw * (0.42 * uTriScale)
-                  + fMed.yzw   * (0.36 * uTriScale * medFade)
-                  + fFine.yzw  * (0.16 * w1);
+        worldGrad = fBroad.yzw * (0.44 * uTriScale)
+                  + fMed.yzw   * (0.42 * uTriScale * medFade)
+                  + fFine.yzw  * (0.26 * w1);
         triBumpVal = crevice;
-        procRoughDelta = (1.0 - crevice) * 0.16 - quartz * 0.26;
+        procRoughDelta = (1.0 - crevice) * 0.18 - quartz * 0.20;
       `;
     } else if (procMode === 'masonry') {
       procSurfaceChunk = /* glsl */ `
-        // === AUTHENTIC AGED HAND-LAID STONE MASONRY WITH PRE-FRACT FWIDTH AA & ANALYTIC NORMALS ===
-        // Razor-sharp chiseled edges up close, smoothly band-limited at overview distance (ZERO moire/flicker!)
+        // === SEAMLESS HEIGHT-BLENDED TRIPLANAR HAND-HEWN LIMESTONE MASONRY ===
+        // Eliminates hard 45-degree if/else cuts! Smoothly blends X, Y, Z stone faces across beveled edges
+        // and curved coping stones with unified limestone mineral grain and recessed dusty-lime mortar!
         vec3 lp = vTriLocalPos;
         vec3 locN = normalize(vTriLocalNormal);
-        vec3 absN = abs(locN);
 
-        vec4 ms;
-        vec2 bevelGrad2 = vec2(0.0);
-        float cellAA = 1.0;
-        float hSun = 0.5;
-        vec3 tanU, tanV;
+        // Soft organic triplanar weights warped subtly by 3D rock noise so edge transitions follow stone grain (ZERO ruler cuts!)
+        float w1 = detailFade(22.0);
+        float w2 = detailFade(72.0);
+        float w3 = detailFade(190.0);
+        vec4 edgeWarpN = qFbm3D(wp * 5.2 + vec3(1.7, -2.3, 3.1));
+        vec3 blendN = pow(max(abs(locN) + (edgeWarpN.x - 0.5) * 0.14, vec3(0.001)), vec3(3.4));
+        blendN /= max(0.0001, blendN.x + blendN.y + blendN.z);
 
-        if (absN.y > absN.x && absN.y > absN.z) {
-          vec2 uv0 = lp.xz;
-          // Large irregular hand-dressed medieval limestone flagstones (never tiny square bathroom tiles!)
-          ms = evalProcFlagstone(uv0, uStoneRows * 0.24, 3.91, bevelGrad2, cellAA);
-          vec2 dummyG; float dummyAA;
-          hSun = evalProcFlagstone(uv0 + vec2(0.015, 0.012), uStoneRows * 0.24, 3.91, dummyG, dummyAA).w;
-          tanU = vTriAxisX;
-          tanV = vTriAxisZ;
-        } else if (absN.x > absN.z) {
-          vec2 uv0 = lp.zy + vec2(0.13, 0.0);
-          ms = evalProcMasonry(uv0, uStoneRows, 1.37, bevelGrad2, cellAA);
-          vec2 dummyG; float dummyAA;
-          hSun = evalProcMasonry(uv0 + vec2(0.008, 0.016), uStoneRows, 1.37, dummyG, dummyAA).w;
-          tanU = vTriAxisZ;
-          tanV = vTriAxisY;
-        } else {
-          vec2 uv0 = lp.xy + vec2(0.29, 0.0);
-          ms = evalProcMasonry(uv0, uStoneRows, 7.13, bevelGrad2, cellAA);
-          vec2 dummyG; float dummyAA;
-          hSun = evalProcMasonry(uv0 + vec2(0.010, 0.016), uStoneRows, 7.13, dummyG, dummyAA).w;
-          tanU = vTriAxisX;
-          tanV = vTriAxisY;
+        vec4 ms = vec4(0.0);
+        vec3 bevelWorldG = vec3(0.0);
+        float cellAA = 0.0;
+        float hSun = 0.0;
+
+        if (blendN.y > 0.015) {
+          vec2 uvY = lp.xz;
+          vec2 gY; float aaY;
+          // Harmonized coping/flagstone scale (0.58x wall courses -> unified stone scale across top & side edges!)
+          vec4 mY = evalProcFlagstone(uvY, uStoneRows * 0.58, 3.91, gY, aaY);
+          vec2 dGY; float dAAY;
+          float hY = evalProcFlagstone(uvY + vec2(0.012, 0.010), uStoneRows * 0.58, 3.91, dGY, dAAY).w;
+          ms += mY * blendN.y;
+          hSun += hY * blendN.y;
+          cellAA += aaY * blendN.y;
+          bevelWorldG += (vTriAxisX * gY.x + vTriAxisZ * gY.y) * blendN.y;
+        }
+        if (blendN.x > 0.015) {
+          vec2 uvX = lp.zy + vec2(0.13, 0.0);
+          vec2 gX; float aaX;
+          vec4 mX = evalProcMasonry(uvX, uStoneRows, 1.37, gX, aaX);
+          vec2 dGX; float dAAX;
+          float hX = evalProcMasonry(uvX + vec2(0.008, 0.014), uStoneRows, 1.37, dGX, dAAX).w;
+          ms += mX * blendN.x;
+          hSun += hX * blendN.x;
+          cellAA += aaX * blendN.x;
+          bevelWorldG += (vTriAxisZ * gX.x + vTriAxisY * gX.y) * blendN.x;
+        }
+        if (blendN.z > 0.015) {
+          vec2 uvZ = lp.xy + vec2(0.29, 0.0);
+          vec2 gZ; float aaZ;
+          vec4 mZ = evalProcMasonry(uvZ, uStoneRows, 7.13, gZ, aaZ);
+          vec2 dGZ; float dAAZ;
+          float hZ = evalProcMasonry(uvZ + vec2(0.010, 0.014), uStoneRows, 7.13, dGZ, dAAZ).w;
+          ms += mZ * blendN.z;
+          hSun += hZ * blendN.z;
+          cellAA += aaZ * blendN.z;
+          bevelWorldG += (vTriAxisX * gZ.x + vTriAxisY * gZ.y) * blendN.z;
         }
 
-        // Smooth C2 Quintic 3D stone grain (ZERO blocky dimples!) + Nyquist-clamped mineral pores
-        float w1 = detailFade(22.0);
-        float w2 = detailFade(78.0);
-        float w3 = detailFade(210.0);
-        vec4 stoneGrain = qFbm3D(wp * 18.0 + vec3(ms.y * 11.0 * cellAA, ms.z * 7.0 * cellAA, 2.3));
-        float finePore  = qNoise3D(wp * 78.0 + vec3(ms.z * 17.0 * cellAA)).x;
+        // Rich multi-scale 3D weathered limestone mineral grain, pitting & chisel marks (shared identically across ALL faces!)
+        vec4 stoneGrain = qFbm3D(wp * 16.0 + vec3(ms.y * 9.0 * cellAA, ms.z * 6.0 * cellAA, 2.3));
+        vec4 fineGrain4 = qFbm3D(wp * 46.0 + vec3(3.1, -1.7, 5.4));
+        float finePore  = qNoise3D(wp * 95.0 + vec3(ms.z * 11.0 * cellAA)).x;
         float sandGrit  = qNoise3D(wp * 210.0 + vec3(4.1, 7.3, 2.9)).x;
         float macroWeath = qFbm3D(wp * 0.90 + vec3(1.4, -2.3, 3.1)).x;
         float rainStreak = qFbm3D(vec3((wp.x + wp.z) * 2.8, wp.y * 0.55, (wp.x - wp.z) * 2.8)).x;
 
-        // Per-block protruding/recessed depth lighting + warm directional self-shadowing (ZERO comic black outlines!)
-        float blockDepthLit = mix(1.0, mix(0.72, 1.24, clamp(ms.w, 0.0, 1.0)), cellAA);
-        float blockSelfShadow = mix(1.0, 1.0 - clamp((hSun - ms.w) * 1.55, 0.0, 0.44), cellAA);
+        // Subtle realistic per-block depth & soft self-shadowing (NEVER turns mortar into pitch-black cartoon ink!)
+        float stoneMask = clamp(ms.x, 0.0, 1.0);
+        float blockDepthLit = mix(1.0, mix(0.80, 1.18, clamp(ms.w, 0.0, 1.0)), cellAA);
+        float rawSelfShadow = 1.0 - clamp((hSun - ms.w) * 1.15, 0.0, 0.28);
+        float blockSelfShadow = mix(1.0, mix(0.86, rawSelfShadow, stoneMask), cellAA);
 
-        // Photorealistic weathered medieval limestone rubble palette (warm cream-ivory & buff taupe, matching reference keep!)
+        // Photorealistic weathered medieval limestone rubble palette (warm cream-ivory, silver-grey & buff taupe)
         float msToneY = mix(0.50, ms.y, cellAA);
         float msToneZ = mix(0.50, ms.z, cellAA);
-        float isDarkAccent = step(0.84, ms.y) * cellAA;
-        float stoneLuma = mix(0.36 + msToneY * 0.36, 0.17 + msToneZ * 0.11, isDarkAccent);
-        stoneLuma *= mix(1.0, 0.90, uMasonryMood);
-        vec3 warmTint = mix(vec3(0.96, 0.94, 0.89), vec3(1.10, 1.03, 0.90), msToneZ);
+        float isDarkAccent = smoothstep(0.80, 0.92, ms.y) * cellAA;
+        float stoneLuma = mix(0.36 + msToneY * 0.32, 0.20 + msToneZ * 0.12, isDarkAccent);
+        stoneLuma *= mix(1.0, 0.91, uMasonryMood);
+        vec3 warmTint = mix(vec3(0.95, 0.94, 0.90), vec3(1.08, 1.02, 0.91), msToneZ);
         vec3 stoneCol = vec3(stoneLuma) * warmTint * blockDepthLit;
 
-        stoneCol *= (0.76 + 0.42 * macroWeath) * (0.84 + 0.30 * rainStreak);
-        stoneCol *= (1.0 + (stoneGrain.x - 0.5) * 0.40 * w1 + (finePore - 0.5) * 0.28 * w2 + (sandGrit - 0.5) * 0.18 * w3);
+        // Crisp rocky pitting, mineral quartz flecks & dark limestone pores (kills smooth plastic look up close!)
+        float mineralSpeck = (smoothstep(0.70, 0.88, finePore) * 0.16 - smoothstep(0.72, 0.90, 1.0 - finePore) * 0.18) * w2;
+        stoneCol *= (0.78 + 0.38 * macroWeath) * (0.86 + 0.26 * rainStreak);
+        stoneCol *= (1.0 + (stoneGrain.x - 0.5) * 0.38 * w1 + (fineGrain4.x - 0.5) * 0.30 * w2 + (sandGrit - 0.5) * 0.20 * w3);
+        stoneCol += vec3(mineralSpeck);
 
-        // Subtle damp moss patina & pale limestone weathering in recessed stone hollows
+        // Subtle damp algae & pale lichen patina across weathered stone hollows
         float dampHeight = 1.0 - smoothstep(0.8, 3.0, wp.y);
         float wallMossN = qFbm3D(wp * 2.4 + vec3(2.1, -1.4, 3.7)).x;
-        float algaeStain = smoothstep(0.52, 0.86, wallMossN + dampHeight * 0.20 + (1.0 - ms.w) * 0.14 * cellAA) * (0.24 + uMasonryMood * 0.22);
-        vec3 agedGreen = vec3(0.11, 0.155, 0.052) * (0.78 + 0.44 * mix(0.5, stoneGrain.x, w1));
-        stoneCol = mix(stoneCol, agedGreen, clamp(algaeStain * 0.36, 0.0, 0.38));
+        float algaeStain = smoothstep(0.48, 0.84, wallMossN + dampHeight * 0.20 + (1.0 - ms.w) * 0.14 * cellAA) * (0.24 + uMasonryMood * 0.20);
+        vec3 agedGreen = vec3(0.11, 0.155, 0.052) * (0.76 + 0.48 * mix(0.5, stoneGrain.x, w1));
+        stoneCol = mix(stoneCol, agedGreen, clamp(algaeStain * 0.38, 0.0, 0.40));
 
         float lichenFade = detailFade(14.0);
-        float lichenPatch = smoothstep(0.75, 0.89, qNoise3D(wp * 14.0 + vec3(4.2, 1.1, 7.3)).x) * ms.x * smoothstep(0.35, 0.72, macroWeath) * lichenFade;
-        stoneCol = mix(stoneCol, vec3(0.38, 0.37, 0.28), lichenPatch * 0.30);
+        float lichenPatch = smoothstep(0.72, 0.88, qNoise3D(wp * 14.0 + vec3(4.2, 1.1, 7.3)).x) * stoneMask * smoothstep(0.32, 0.72, macroWeath) * lichenFade;
+        stoneCol = mix(stoneCol, vec3(0.40, 0.39, 0.30), lichenPatch * 0.32);
 
-        // Warm dusty weathered sandy-lime mortar (recessed shadow depth from AO/normals, NOT pitch-black cartoon ink lines!)
-        vec3 dryMortar  = mix(vec3(0.165, 0.152, 0.130), vec3(0.125, 0.118, 0.102), uMasonryMood);
-        vec3 mossMortar = vec3(0.088, 0.118, 0.044);
-        float jointMoss = clamp(smoothstep(0.36, 0.76, wallMossN + dampHeight * 0.28) * (0.48 + uMasonryMood * 0.28), 0.0, 0.68);
-        vec3 mortarBase = mix(dryMortar, mossMortar, jointMoss) * (0.82 + 0.36 * macroWeath) * (1.0 + (sandGrit - 0.5) * 0.34 * w3 + (finePore - 0.5) * 0.24 * w2);
+        // Warm weathered dusty sandy-lime mortar (authentic recessed limestone mortar — NEVER black Sharpie outlines!)
+        vec3 dryMortar  = mix(vec3(0.245, 0.230, 0.200), vec3(0.185, 0.175, 0.152), uMasonryMood);
+        vec3 mossMortar = vec3(0.105, 0.138, 0.052);
+        float jointMoss = clamp(smoothstep(0.34, 0.74, wallMossN + dampHeight * 0.26) * (0.50 + uMasonryMood * 0.26), 0.0, 0.68);
+        vec3 mortarBase = mix(dryMortar, mossMortar, jointMoss) * (0.84 + 0.32 * macroWeath) * (1.0 + (sandGrit - 0.5) * 0.36 * w3 + (finePore - 0.5) * 0.26 * w2);
 
-        float stoneMask = ms.x;
-        float edgeAO = mix(1.0, mix(0.68, 1.06, smoothstep(0.06, 0.62, stoneMask)), cellAA);
+        float edgeAO = mix(1.0, mix(0.80, 1.05, smoothstep(0.05, 0.58, stoneMask)), cellAA);
         vec3 masonryCol = mix(mortarBase, stoneCol, stoneMask) * edgeAO * blockSelfShadow;
 
         diffuseColor.rgb *= masonryCol * 1.24;
-        // Rich tactile 3D rubble relief: organic stone bevel slopes + strong pitted limestone granulation!
-        worldGrad = (tanU * bevelGrad2.x + tanV * bevelGrad2.y) * (0.78 * cellAA)
-                  + stoneGrain.yzw * (0.34 * w1 * (0.45 + 0.55 * stoneMask));
+        // Tactile chiseled limestone relief: balanced stone bevels + crisp multi-scale mineral granulation!
+        worldGrad = bevelWorldG * (0.52 * cellAA)
+                  + stoneGrain.yzw * (0.34 * w1 * (0.50 + 0.50 * stoneMask))
+                  + fineGrain4.yzw * (0.20 * w2 * (0.55 + 0.45 * stoneMask));
         triBumpVal = clamp(stoneMask * (0.45 + 0.55 * ms.w), 0.0, 1.0);
-        procRoughDelta = (1.0 - stoneMask) * 0.14 + algaeStain * 0.08 + (0.5 - finePore) * 0.08 * w2;
+        procRoughDelta = (1.0 - stoneMask) * 0.14 + algaeStain * 0.08 + (0.5 - finePore) * 0.10 * w2;
       `;
     } else if (procMode === 'wood') {
       procSurfaceChunk = /* glsl */ `
@@ -453,6 +614,22 @@ export function applyTriplanarPBR(
         uniform vec3 uMossCol;
         uniform float uStoneRows;
         uniform float uMasonryMood;
+        uniform sampler2D uGroundMap;
+        uniform float uGroundBlend;
+        uniform float uGroundBlendH;
+        ${hasPbr ? `
+        uniform sampler2D uPbrAlbedo;
+        uniform sampler2D uPbrNormal;
+        uniform sampler2D uPbrPack;
+        uniform float uPbrNormalScale;
+        uniform float uPbrGain;
+        uniform float uTopScaleRatio;
+        ` : ''}
+        ${hasTopPbr ? `
+        uniform sampler2D uTopAlbedo;
+        uniform sampler2D uTopNormal;
+        uniform sampler2D uTopPack;
+        ` : ''}
         varying vec3 vTriWorldPos;
         varying vec3 vTriWorldNormal;
         varying vec3 vTriLocalPos;
@@ -584,8 +761,8 @@ export function applyTriplanarPBR(
           vec2 centered = vec2(localU - 0.5, rv - 0.5);
           vec2 scaledC = centered * vec2(1.0 / widthScale, 1.0);
           vec2 q = abs(scaledC);
-          float roundR = 0.085;
-          vec2 halfBox = vec2(0.5 / widthScale - 0.070 - roundR, 0.425 - roundR);
+          float roundR = 0.068;
+          vec2 halfBox = vec2(0.5 / widthScale - 0.056 - roundR, 0.440 - roundR);
           vec2 dVec = max(q - halfBox, 0.0);
           float cornerDist = length(dVec) + min(max(q.x - halfBox.x, q.y - halfBox.y), 0.0) - roundR + edgeChip;
 
@@ -714,32 +891,81 @@ export function applyTriplanarPBR(
 
         ${procSurfaceChunk}
 
-        // Smooth organic velvety moss on upward ledges & crevices (Quintic C2 FBM — zero 2x2 blockiness!)
-        float mossPatch = triFbm(wp.xz * 2.4 + vec2(3.7, -2.1));
-        float mossMedW  = detailFade(9.5);
-        vec4 mossMicro4 = qFbm3D(wp * 9.5 + vec3(1.2, 3.4, -2.1));
-        float mossFineW = detailFade(64.0);
-        float mossFine  = qNoise3D(wp * 64.0).x;
-        float mossTex   = mossPatch * 0.56 + mix(0.5, mossMicro4.x, mossMedW) * 0.44;
+        // Organic height-lerped velvety moss: grows in recessed crevices first, forms patchy tufted islands
+        // with weathered stone showing through, and creeps smoothly over beveled edges (NEVER a flat green tape cap!)
+        float mossPatch = qFbm3D(wp * 2.3 + vec3(3.7, -1.4, -2.1)).x;
+        float mossMedW  = detailFade(11.0);
+        vec4 mossMicro4 = qFbm3D(wp * 11.0 + vec3(1.2, 3.4, -2.1));
+        float mossFineW = detailFade(48.0);
+        vec4 mossTuft4  = qFbm3D(wp * 42.0 + vec3(5.3, -2.7, 1.8));
+        float mossVelvW = detailFade(140.0);
+        float mossVelv  = qNoise3D(wp * 140.0).x;
+        float mossTex   = mossPatch * 0.54 + mix(0.5, mossMicro4.x, mossMedW) * 0.30 + mix(0.5, mossTuft4.x, mossFineW) * 0.16;
 
-        float slopeFactor = smoothstep(uMossSlope - 0.12, uMossSlope + 0.16, triN.y + (mossTex - 0.5) * 0.36);
-        float creviceMoss = (1.0 - smoothstep(0.08, 0.44, triBumpVal)) * smoothstep(0.46, 0.76, mossTex) * 0.55;
-        float mossMask = clamp((slopeFactor + creviceMoss * 0.5) * uTopMoss * (0.50 + 0.85 * mossTex), 0.0, 0.94);
+        // Wide organic slope transition + height-lerp bias so moss creeps softly into mortar joints & down over corners!
+        float creviceBias = (1.0 - smoothstep(0.10, 0.65, triBumpVal)) * 0.46;
+        float slopeBias   = smoothstep(uMossSlope - 0.34, uMossSlope + 0.24, triN.y + (mossPatch - 0.44) * 0.68);
+        // Natural patchy island cutoff so weathered stone peeks cleanly through moss even on horizontal tops!
+        float patchMask   = smoothstep(0.32, 0.72, mossTex + creviceBias * 0.55);
+        float mossMask    = clamp((slopeBias * 0.78 + creviceBias * 0.42) * patchMask * uTopMoss * 1.18, 0.0, 0.78);
 
-        vec3 mossColVaried = uMossCol * (0.89 + (mossMicro4.x - 0.5) * 0.58 * mossMedW + (mossFine - 0.5) * 0.28 * mossFineW);
+        // Fuzzy dark-rooted, sunlit-tipped botanical velvet moss shading & tactile micro-normal!
+        float tuftShade = 0.68 + 0.62 * mix(0.5, mossTuft4.x, mossFineW) + (mossVelv - 0.5) * 0.32 * mossVelvW;
+        vec3 mossColVaried = uMossCol * tuftShade * mix(vec3(0.76, 0.84, 0.72), vec3(1.16, 1.12, 0.86), smoothstep(0.30, 0.78, mossTex));
         diffuseColor.rgb = mix(diffuseColor.rgb, mossColVaried, mossMask);
-        worldGrad = mix(worldGrad, mossMicro4.yzw * (0.12 * mossMedW), mossMask * 0.75);
+        worldGrad = mix(
+          worldGrad,
+          mossMicro4.yzw * (0.16 * mossMedW) + mossTuft4.yzw * (0.28 * mossFineW),
+          mossMask * 0.82
+        );
 
         // Damp glossy wet-stone darkening near waterline
         float wetMask = 1.0 - smoothstep(uWetY - 0.05, uWetY + 0.22, wp.y + (mossMicro4.x - 0.5) * 0.08);
         diffuseColor.rgb *= mix(1.0, 0.50, wetMask);
+
+        // UE5 RVT-style Terrain Heightfield Contact Blending: organically blends lower rock/wall bases into
+        // damp humus soil & exact matching ground turf/moss + smoothly aligns contact normal to eliminate hard seams!
+        float groundContactMask = 0.0;
+        float groundNormMask = 0.0;
+        if (uGroundBlend > 0.01) {
+          vec2 gUv = clamp(wp.xz / 18.4 + 0.5, vec2(0.002), vec2(0.998));
+          vec4 gData = texture2D(uGroundMap, gUv);
+          float gY = gData.a * 3.0;
+          float hAbove = wp.y - gY;
+          float aboveWater = smoothstep(uWetY - 0.02, uWetY + 0.09, wp.y);
+          float gWarp = (mossPatch - 0.5) * 0.16 + (mix(0.5, mossMicro4.x, mossMedW) - 0.5) * 0.08;
+          float crevicePull = (1.0 - smoothstep(0.10, 0.72, triBumpVal)) * 0.10;
+          float effH = hAbove + gWarp - crevicePull;
+
+          float softSkirt = (1.0 - smoothstep(-0.02, uGroundBlendH, effH)) * aboveWater * uGroundBlend;
+          float tightSeam = (1.0 - smoothstep(-0.02, uGroundBlendH * 0.44, hAbove + gWarp * 0.42)) * aboveWater * uGroundBlend;
+          groundContactMask = clamp(max(softSkirt * 0.88, tightSeam), 0.0, 1.0);
+          groundNormMask = clamp(tightSeam * 0.76, 0.0, 0.80);
+
+          // Match exact world-space micro-turf/dirt grain of terrain topMat so rock-to-ground contact is 100% seamless!
+          float tg1 = qNoise3D(vec3(wp.x * 26.0, wp.y * 12.0, wp.z * 26.0)).x;
+          float tg2 = qNoise3D(vec3(wp.x * 88.0 + 3.1, wp.y * 28.0, wp.z * 88.0 + 7.4)).x;
+          float turfGrain = 1.0 + (tg1 - 0.5) * 0.28 * mossMedW + (tg2 - 0.5) * 0.22 * mossFineW + (mossVelv - 0.5) * 0.18 * mossVelvW;
+          vec3 dirtCol = vec3(0.068, 0.050, 0.030) * turfGrain;
+          vec3 groundCol = gData.rgb * turfGrain;
+          float dirtRim = smoothstep(0.08, 0.50, groundContactMask) * (1.0 - smoothstep(0.56, 0.94, groundContactMask));
+          vec3 blendedEarth = mix(groundCol, dirtCol, dirtRim * 0.46);
+          float contactAO = mix(1.0, 0.88, dirtRim);
+          diffuseColor.rgb = mix(diffuseColor.rgb, blendedEarth, groundContactMask) * contactAO;
+          worldGrad = mix(
+            worldGrad,
+            mossMicro4.yzw * (0.14 * mossMedW) + mossTuft4.yzw * (0.26 * mossFineW),
+            groundContactMask * 0.85
+          );
+        }
         #undef detailFade`
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
         roughnessFactor = clamp(roughnessFactor + mossMask * 0.14 + procRoughDelta, 0.26, 0.98);
-        roughnessFactor = mix(roughnessFactor, 0.22, wetMask);`
+        roughnessFactor = mix(roughnessFactor, 0.22, wetMask);
+        roughnessFactor = mix(roughnessFactor, 0.94, groundContactMask);`
       )
       .replace(
         '#include <bumpmap_pars_fragment>',
@@ -755,12 +981,17 @@ export function applyTriplanarPBR(
           vec3 surfGrad = worldGrad - triN * dot(worldGrad, triN);
           vec3 viewGrad = (viewMatrix * vec4(surfGrad, 0.0)).xyz;
           normal = normalize(normal - viewGrad * (uTriBump * 0.38));
+          // Tilt rock/wall contact normal toward terrain up right at the soil intersection -> invisible seamless blend!
+          if (groundNormMask > 0.005) {
+            vec3 upViewN = normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
+            normal = normalize(mix(normal, upViewN, groundNormMask));
+          }
         }`
       );
   };
 
-  // All numeric options are uniforms -> share ONE compiled GPU program per procMode (cuts redundant shader compiles!)
-  mat.customProgramCacheKey = () => `triplanar_v5_${procMode}`;
+  // All numeric options are uniforms -> share ONE compiled GPU program per (procMode, pbr flags)!
+  mat.customProgramCacheKey = () => `triplanar_v6_${procMode}_${hasPbr ? 1 : 0}_${hasTopPbr ? 1 : 0}`;
   mat.needsUpdate = true;
   return mat;
 }
