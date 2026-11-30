@@ -4,9 +4,9 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { buildScene } from './scene/buildScene';
 import { createSpatialAudio, type SpatialAudioSystem } from './scene/audio';
+import { createCozyMusic, type CozyMusicSystem } from './scene/music';
 import { LENS_COC_GLSL, LENS_VERT, LensBlurPass } from './lens';
 import { UnrealDepthLightingPass } from './unrealDepthLight';
 import { SCENE_PARAMS } from './scene/params';
@@ -43,8 +43,9 @@ const dpr = isCapture ? 1 : Math.min(window.devicePixelRatio, 2);
 renderer.setPixelRatio(dpr);
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = SCENE_PARAMS.tone.exposure;
+// Custom fused AgX-Punchy cinema tonemapper + sRGB OETF + anti-banding dither runs inside CinematicGradeShader
+// (eliminates Three.js's separate full-res OutputPass draw call & texture copy every frame!)
+renderer.toneMapping = THREE.NoToneMapping;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap; // three removed PCFSoftShadowMap and already fell back to this
 // Count draw calls over the whole composer chain, not only its last full-screen pass.
@@ -96,7 +97,11 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
     ...unrealDepthPass.uniforms,
     tDiffuse: { value: null },
     tDof: { value: lensPass.texture },
+    uExposure: { value: SCENE_PARAMS.tone.exposure },
     uVignette: { value: isCapture ? 0.0 : 0.14 },
+    uLiveOptics: { value: isCapture ? 0.0 : 1.0 },
+    uTime: { value: 0.0 },
+    uNight: { value: 0.0 },
     // Size of one render-target pixel in uv.
     uTexelSize: { value: new THREE.Vector2(1 / rtW, 1 / rtH) },
   },
@@ -105,6 +110,7 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
     uniform sampler2D tDiffuse;
     uniform sampler2D tDof;
     uniform sampler2D tUnrealAO;
+    uniform sampler2D tUnrealGI;
     uniform sampler2D tUnrealBloom;
     uniform vec3 uCamPos;
     uniform vec3 uCamFwd;
@@ -113,7 +119,11 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
     uniform float uTanHalfFov;
     uniform float uAspect;
     uniform vec3 uSunDir;
+    uniform float uExposure;
     uniform float uVignette;
+    uniform float uLiveOptics;
+    uniform float uTime;
+    uniform float uNight;
     uniform vec2 uTexelSize;
     varying vec2 vUv;
     ${LENS_COC_GLSL}
@@ -126,9 +136,59 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
       return max(vec3(ao), ((ao * a + b) * ao + c) * ao);
     }
 
+    float filmGrainHash(vec2 p) {
+      vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+      p3 += dot(p3, p3.yzx + 33.33);
+      return fract((p3.x + p3.y) * p3.z);
+    }
+
+    // =========================================================================
+    // CUSTOM DUAL-STOCK CINEMA TONEMAPPER (Zero OutputPass, Low Register Footprint -> Locked 60 FPS!)
+    //   - Day  (uNight = 0): Deep-Toe Filmic Cinema (velvety dark shadows, emerald foliage, crisp porcelain!)
+    //   - Night(uNight = 1): Vision3 500T Night Curve (silky midnight shadows + creamy unclipped fireflies & hearth!)
+    // =========================================================================
+    const mat3 CINEMA_IN = mat3(
+      vec3(0.59719, 0.07600, 0.02840),
+      vec3(0.35458, 0.90834, 0.13383),
+      vec3(0.04823, 0.01566, 0.83777)
+    );
+    const mat3 CINEMA_OUT = mat3(
+      vec3( 1.60475, -0.10208, -0.00327),
+      vec3(-0.53108,  1.10813, -0.07276),
+      vec3(-0.07367, -0.00605,  1.07602)
+    );
+
+    vec3 customFilmicCinemaToSRGB(vec3 linearCol, float nightAmt, float dioramaMask) {
+      float expScale = mix(1.0, 1.08, nightAmt);
+      vec3 c = max(linearCol, vec3(0.0)) * (uExposure * expScale / 0.6);
+
+      // Highlight-only creamy desaturation (kicks in gently >1.45 in Day, >0.85 at Night so fireflies & hearth glow like AgX!)
+      float peak = max(c.r, max(c.g, c.b));
+      float hiStart = mix(1.45, 0.82, nightAmt);
+      float hiDesat = smoothstep(hiStart, hiStart + 3.4, peak) * mix(0.22, 0.42, nightAmt);
+      float hiLuma = dot(c, vec3(0.2126, 0.7152, 0.0722));
+      c = mix(c, vec3(hiLuma), hiDesat);
+
+      // Deep-toe cinema RRT+ODT S-curve (velvety dark shadows in Day, slightly lifted midnight latitude at Night!)
+      c = CINEMA_IN * c;
+      vec3 a = c * (c + 0.0245786) - 0.000090537;
+      vec3 b = c * (0.983729 * c + 0.4329510) + 0.238081;
+      vec3 lin = clamp(CINEMA_OUT * (a / b), 0.0, 1.0);
+
+      // Subtle Vision3 500T shadow/midtone latitude lift ONLY at Night (keeps Day 100% rich deep-toe!)
+      if (nightAmt > 0.01) {
+        vec3 nightLin = pow(max(lin, vec3(1e-5)), mix(vec3(0.95), vec3(0.94, 0.93, 0.89), dioramaMask));
+        lin = mix(lin, nightLin, nightAmt);
+      }
+
+      // Exact IEC 61966-2-1 Linear-to-sRGB OETF
+      vec3 lo = lin * 12.92;
+      vec3 hi = 1.055 * pow(lin, vec3(1.0 / 2.4)) - 0.055;
+      return mix(lo, hi, step(vec3(0.0031308), lin));
+    }
+
     void main() {
       // Lightweight directional + sub-pixel FXAA inside the existing grade pass (0 extra draw calls!)
-      // Eliminates 1-pixel geometric sparkle/shimmer on thin grass, wildflowers & foliage under MSAA while keeping textures crisp.
       vec3 rgbM  = texture2D(tDiffuse, vUv).rgb;
       vec3 rgbNW = texture2D(tDiffuse, vUv + vec2(-uTexelSize.x, -uTexelSize.y)).rgb;
       vec3 rgbNE = texture2D(tDiffuse, vUv + vec2( uTexelSize.x, -uTexelSize.y)).rgb;
@@ -164,7 +224,6 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
         float lumaB = dot(rgbB, lumaW);
         vec3 fxaaCol = (lumaB < lumaMin || lumaB > lumaMax) ? rgbA : rgbB;
 
-        // Also damp isolated 1-pixel sub-pixel fireflies/shimmer spikes without blurring smooth macro edges
         vec3 rgbAvg = 0.25 * (rgbNW + rgbNE + rgbSW + rgbSE);
         float lumaAvg = 0.25 * (lumaNW + lumaNE + lumaSW + lumaSE);
         float subpix = clamp(abs(lumaM - lumaAvg) / max(lumaRange, 1e-4), 0.0, 1.0);
@@ -173,9 +232,10 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
       }
 
       // =========================================================================
-      // UNREAL ENGINE–STYLE DEPTH LIGHTING (Multi-Bounce GTAO + Height Fog + Sun Scatter)
+      // PHOTOREALISTIC DEPTH LIGHTING (Multi-Bounce GTAO + Contact Shadows + Shadow-Safe SSGI + Height Fog)
       // =========================================================================
       float viewZ = lensViewZ(vUv);
+      float pixelCoc = lensCoc(vUv);
       vec2 ndc = vUv * 2.0 - 1.0;
       vec3 viewRay = normalize(uCamFwd + uCamRight * (ndc.x * uTanHalfFov * uAspect) + uCamUp * (ndc.y * uTanHalfFov));
       vec3 worldPos = uCamPos + viewRay * (viewZ / max(dot(viewRay, uCamFwd), 1e-4));
@@ -183,66 +243,112 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
       float dioramaMask = (1.0 - smoothstep(8.55, 9.25, rXZ)) * (1.0 - smoothstep(uCamFar * 0.85, uCamFar * 0.95, viewZ));
       float contactMask = (1.0 - smoothstep(8.75, 9.85, rXZ)) * (1.0 - smoothstep(uCamFar * 0.85, uCamFar * 0.95, viewZ));
 
-      // 1. Colored Multi-Bounce GTAO + cool sky-cavity shadow temperature shift
-      float rawAO = texture2D(tUnrealAO, vUv).r;
+      // 0. Focus-Gated FidelityFX CAS Micro-Sharpening (only on sharp focal plane -> crisp stone, oak & moss!)
+      float focusSharpMask = (1.0 - smoothstep(uTexelSize.y * 0.35, uTexelSize.y * 2.0, abs(pixelCoc))) * dioramaMask * uLiveOptics;
+      if (focusSharpMask > 0.02) {
+        vec3 cN = texture2D(tDiffuse, vUv + vec2(0.0, -uTexelSize.y)).rgb;
+        vec3 cS = texture2D(tDiffuse, vUv + vec2(0.0,  uTexelSize.y)).rgb;
+        vec3 cW = texture2D(tDiffuse, vUv + vec2(-uTexelSize.x, 0.0)).rgb;
+        vec3 cE = texture2D(tDiffuse, vUv + vec2( uTexelSize.x, 0.0)).rgb;
+        vec3 mn = min(col, min(min(cN, cS), min(cW, cE)));
+        vec3 mx = max(col, max(max(cN, cS), max(cW, cE)));
+        vec3 amp = sqrt(clamp(min(mn, max(vec3(0.0), 2.0 - mx)) / max(mx, vec3(1e-4)), 0.0, 1.0));
+        vec3 wCas = amp * (-0.155);
+        vec3 casCol = clamp((col + (cN + cS + cW + cE) * wCas) / max(vec3(1.0) + 4.0 * wCas, vec3(0.25)), mn * 0.85, mx * 1.15);
+        col = mix(col, casCol, focusSharpMask * 0.72);
+      }
+
+      // 1. Colored Multi-Bounce GTAO + Razor-Crisp Screen-Space Contact Shadows (Micro-Shadows)
+      vec3 aoSample = texture2D(tUnrealAO, vUv).rgb;
+      float rawAO = aoSample.r;
+      float rawCS = aoSample.b;
       float aoStrength = mix(0.50, 0.92, dioramaMask) * contactMask;
       float ao = mix(1.0, rawAO, aoStrength);
       vec3 albedoProxy = clamp(col / (col + 0.48), 0.04, 0.92);
       vec3 mbAO = unrealMultiBounceAO(ao, albedoProxy);
-      // Deep crevices lean cool atmospheric slate-blue like UE5 Lumen SkyLight occlusion
       vec3 cavityTint = mix(vec3(0.84, 0.91, 1.08), vec3(1.0), smoothstep(0.28, 0.92, ao));
-      col *= mbAO * cavityTint;
 
-      // 2. Depth-Layered ExponentialHeightFog & Directional Golden Sun In-Scattering
-      //    Sculpts distinct foreground / midground / background depth planes across the diorama valley!
+      // Strong crisp micro-shadows deepen grass tufts, ferns, stones, barrels, sheep hooves & wheel paddles!
+      float csStrength = 0.62 * contactMask * (1.0 - uNight * 0.25);
+      float contactShad = mix(1.0, rawCS, csStrength);
+      vec3 contactTint = mix(vec3(0.84, 0.91, 1.07), vec3(1.0), contactShad);
+      col *= mbAO * cavityTint * contactShad * contactTint;
+
+      // 2. Shadow-Safe 1-Bounce SSGI Color Bleed (strictly guarded in Day so dark shadows stay rich; cozy warm bounce at Night!)
+      vec3 gi = texture2D(tUnrealGI, vUv).rgb;
+      float shadowGuard = smoothstep(0.45, 0.92, ao) * smoothstep(0.55, 0.95, contactShad);
+      float giGain = mix(0.055 * shadowGuard, 0.36, uNight);
+      col += gi * albedoProxy * (giGain * dioramaMask + 0.04 * uNight * (contactMask - dioramaMask));
+
+      // 3. Depth-Layered ExponentialHeightFog & Directional Sun In-Scattering
       float depthNear = max(vFocusDist - 6.8, 1.0);
       float depthSpan = smoothstep(depthNear, depthNear + 18.5, viewZ);
       float heightFog = exp(-max(worldPos.y - 0.35, 0.0) * 0.50);
       float sunSide = smoothstep(-5.5, 6.5, worldPos.x * 0.55 - worldPos.z * 0.85);
       float sunAlign = pow(max(dot(viewRay, uSunDir), 0.0), 3.2);
-      vec3 shadowMistCol = vec3(0.18, 0.27, 0.38);
-      vec3 sunlitMistCol = vec3(0.92, 0.72, 0.46);
+      vec3 shadowMistCol = mix(vec3(0.18, 0.27, 0.38), vec3(0.05, 0.09, 0.19), uNight);
+      vec3 sunlitMistCol = mix(vec3(0.92, 0.72, 0.46), vec3(0.13, 0.21, 0.38), uNight);
       vec3 fogCol = mix(shadowMistCol, sunlitMistCol, clamp(sunSide * 0.65 + sunAlign * 0.55, 0.0, 1.0));
       float fogAmt = depthSpan * (0.032 + 0.072 * heightFog) * dioramaMask;
       col = mix(col, fogCol, fogAmt);
-      col += vec3(0.92, 0.62, 0.30) * sunAlign * depthSpan * heightFog * 0.052 * dioramaMask;
+      col += vec3(0.92, 0.62, 0.30) * sunAlign * depthSpan * heightFog * 0.052 * (1.0 - uNight * 0.85) * dioramaMask;
 
-      // Silky photographic DoF composite: C2-smooth far-field roll-in + natural soft near-field bleed (zero hard blur cliff!)
-      vec4 dof = texture2D(tDof, vUv);
-      float pixelCoc = lensCoc(vUv);
-      float farMix = smoothstep(uTexelSize.y * 0.55, uTexelSize.y * 3.25, max(0.0, pixelCoc));
-      float dofMix = clamp(farMix + dof.a - farMix * dof.a, 0.0, 1.0);
-      col = mix(col, dof.rgb, dofMix);
-
-      // 3. Soft HDR Filmic Bloom (warm cottage windows, castle hearth, waterfall & water glints)
-      vec3 bloom = texture2D(tUnrealBloom, vUv).rgb;
-      col += bloom * (0.16 * dioramaMask + 0.025 * (1.0 - dioramaMask));
-
-      // 4. UE5 Filmic Shadow/Highlight Color Separation & Velvety Local Depth Contrast (diorama only!)
-      float lum = dot(col, lumaW);
-      float shadowW = 1.0 - smoothstep(0.02, 0.22, lum);
-      float highW = smoothstep(0.32, 1.15, lum);
-      vec3 splitTone = mix(vec3(1.0), vec3(0.93, 0.96, 1.06), shadowW * 0.55);
-      splitTone *= mix(vec3(1.0), vec3(1.04, 1.01, 0.96), highW * 0.45);
-      // Gentle filmic toe deepening so contact cavities & forest floor hold rich 3D depth
-      vec3 graded = col * splitTone;
-      float toe = mix(0.90, 1.05, smoothstep(0.03, 0.42, lum));
-      graded *= toe;
-      col = mix(col, graded, dioramaMask);
-
-      // Lens vignette for the live view only; the reference backdrop is flat, so capture uses 0.
+      // 4. Silky Cinema Hexagonal DoF Composite + CoC-Coupled Radial Lateral Chromatic Aberration (outer bokeh only!)
       vec2 d = vUv - 0.5;
+      float radDist = length(d);
+      float caShift = smoothstep(0.18, 0.72, radDist) * smoothstep(0.0, 0.018, abs(pixelCoc)) * 0.0042 * uLiveOptics;
+      vec2 caOff = d * caShift;
+      vec4 dofC = texture2D(tDof, vUv);
+      vec3 dofRgb = dofC.rgb;
+      if (caShift > 1e-5) {
+        dofRgb.r = texture2D(tDof, clamp(vUv + caOff, vec2(0.001), vec2(0.999))).r;
+        dofRgb.b = texture2D(tDof, clamp(vUv - caOff, vec2(0.001), vec2(0.999))).b;
+      }
+      float farRamp = smoothstep(uTexelSize.y * 0.40, uTexelSize.y * 5.80, max(0.0, pixelCoc));
+      float farMix = farRamp * farRamp * (3.0 - 2.0 * farRamp);
+      float dofMix = clamp(farMix + dofC.a - farMix * dofC.a, 0.0, 1.0);
+      col = mix(col, dofRgb, dofMix);
+
+      // 5. Soft HDR Highlight Halation
+      vec3 bloom = texture2D(tUnrealBloom, vUv).rgb;
+      float nightBloomGain = mix(0.16, 0.32, uNight);
+      col += bloom * (nightBloomGain * dioramaMask + 0.025 * (1.0 - dioramaMask));
+
+      // 6. Deep Velvety Filmic Shadow/Highlight Color Separation & Toe Contrast (full strength in Day; AgX Night handles its own look!)
+      float lum = dot(col, lumaW);
+      float shadowW = 1.0 - smoothstep(0.02, 0.24, lum);
+      float highW = smoothstep(0.32, 1.15, lum);
+      vec3 splitTone = mix(vec3(1.0), vec3(0.92, 0.96, 1.07), shadowW * 0.58);
+      splitTone *= mix(vec3(1.0), vec3(1.04, 1.01, 0.96), highW * 0.45);
+      vec3 graded = col * splitTone;
+      float toe = mix(0.87, 1.06, smoothstep(0.03, 0.42, lum));
+      graded *= toe;
+      col = mix(col, graded, dioramaMask * (1.0 - uNight * 0.85));
+
+      // 7. Optical Vignette in linear space
       col *= clamp(1.0 - dot(d, d) * uVignette * 2.2, 0.78, 1.0);
 
-      // Alpha is forced to 1. The spruce cards use alpha-to-coverage, so their edge pixels carry
-      // alpha < 1 in the scene buffer; passed on to the canvas, the page showed through as white specks.
-      gl_FragColor = vec4(max(col, 0.0), 1.0);
+      // 8. Custom Dual-Stock Cinema Tonemapper (Deep-Toe Filmic Day <-> AgX Vision3 Night) + Exact sRGB OETF!
+      vec3 srgb = customFilmicCinemaToSRGB(col, uNight, dioramaMask);
+
+      // 9. Post-Tonemap Silver-Halide Film Grain + Sub-LSB Triangular Anti-Banding Dither
+      float g1 = filmGrainHash(gl_FragCoord.xy + vec2(fract(uTime * 1.37) * 97.3, fract(uTime * 0.83) * 61.7));
+      float g2 = filmGrainHash(gl_FragCoord.xy * 0.73 - vec2(fract(uTime * 1.11) * 43.1, fract(uTime * 1.63) * 89.2));
+      float triNoise = g1 + g2 - 1.0;
+      if (uLiveOptics > 0.5) {
+        float sLum = dot(srgb, lumaW);
+        float grainEnv = (1.0 - smoothstep(0.55, 0.96, sLum)) * smoothstep(0.02, 0.16, sLum);
+        float grainAmt = mix(0.008, 0.015, uNight) * (0.65 + 0.35 * dioramaMask);
+        srgb += triNoise * grainAmt * grainEnv;
+      }
+      srgb = clamp(srgb + triNoise * (0.55 / 255.0), 0.0, 1.0);
+
+      gl_FragColor = vec4(srgb, 1.0);
     }
   `,
 });
 const gradePass = new ShaderPass(CinematicGradeShader);
 composer.addPass(gradePass);
-composer.addPass(new OutputPass());
 
 
 renderer.compile(built.scene, built.camera);
@@ -264,6 +370,7 @@ if (isCapture) {
 // =========================================================================
 let controls: OrbitControls | null = null;
 let spatialAudio: SpatialAudioSystem | null = null;
+let cozyMusic: CozyMusicSystem | null = null;
 interface CameraPreset {
   pos: THREE.Vector3;
   target: THREE.Vector3;
@@ -285,7 +392,7 @@ const tmpDir = new THREE.Vector3();
 let flyT = 1.0;
 const flyDuration = 1.35;
 let targetZoomDist: number | null = null;
-let autoOrbit = false;
+let autoOrbit = true;
 let lastInteractTime = performance.now();
 
 if (!isCapture) {
@@ -299,13 +406,28 @@ if (!isCapture) {
   controls.maxDistance = 32.0;
   controls.minPolarAngle = 0.14;
   controls.maxPolarAngle = Math.PI * 0.468;
-  controls.autoRotate = false;
-  controls.autoRotateSpeed = 0.38;
+  controls.autoRotate = true;
+  controls.autoRotateSpeed = 0.30;
   controls.target.set(...SCENE_PARAMS.camera.target);
   controls.update();
-  lensPass.setFocusTarget(controls.target);
+  lensPass.setOrbitAnchor(controls.target);
 
   targetZoomDist = built.camera.position.distanceTo(controls.target);
+
+  const stopAutoOrbit = () => {
+    autoOrbit = false;
+    if (controls) controls.autoRotate = false;
+  };
+
+  // Stop showcase auto-rotation the instant the user interacts, handing over full control!
+  renderer.domElement.addEventListener(
+    'pointerdown',
+    () => {
+      stopAutoOrbit();
+      lastInteractTime = performance.now();
+    },
+    { passive: true }
+  );
 
   // Smooth exponential dolly zoom on wheel / trackpad pinch!
   renderer.domElement.addEventListener(
@@ -313,6 +435,7 @@ if (!isCapture) {
     (e: WheelEvent) => {
       e.preventDefault();
       flyT = 1.0; // Cancel any active fly-to gracefully
+      stopAutoOrbit();
       lastInteractTime = performance.now();
       const curDist = targetZoomDist ?? built.camera.position.distanceTo(controls!.target);
       const delta = Math.max(-180, Math.min(180, e.deltaY));
@@ -324,6 +447,7 @@ if (!isCapture) {
 
   controls.addEventListener('start', () => {
     flyT = 1.0;
+    stopAutoOrbit();
     lastInteractTime = performance.now();
     targetZoomDist = built.camera.position.distanceTo(controls!.target);
   });
@@ -331,6 +455,7 @@ if (!isCapture) {
   const flyToPreset = (idx: number) => {
     const p = CAMERA_PRESETS[idx];
     if (!p || !controls) return;
+    stopAutoOrbit();
     flyStartPos.copy(built.camera.position);
     flyStartTgt.copy(controls.target);
     flyEndPos.copy(p.pos);
@@ -340,29 +465,72 @@ if (!isCapture) {
     lastInteractTime = performance.now();
   };
 
-  // Procedural 3D spatialized ambient soundscape (unlocks smoothly on first user interaction or Sound pill click!)
+  // Procedural 3D spatialized nature soundscape + warm felt-piano & violin chamber music
+  // (both unlock smoothly on first user interaction or pill click, with independent M / N toggles!)
   spatialAudio = createSpatialAudio();
-  const audioBtn = document.createElement('button');
-  audioBtn.type = 'button';
-  audioBtn.style.cssText =
-    'position:fixed;left:14px;bottom:14px;padding:6px 12px;border-radius:999px;border:1px solid rgba(255,255,255,0.16);' +
+  cozyMusic = createCozyMusic();
+
+  const soundBar = document.createElement('div');
+  soundBar.style.cssText =
+    'position:fixed;left:14px;bottom:14px;display:flex;gap:8px;z-index:10;';
+
+  const pillCss =
+    'padding:6px 12px;border-radius:999px;border:1px solid rgba(255,255,255,0.16);' +
     'background:rgba(18,18,16,0.52);color:rgba(245,242,235,0.92);font:500 11px/1.3 system-ui,-apple-system,sans-serif;' +
     'backdrop-filter:blur(8px);letter-spacing:0.02em;cursor:pointer;user-select:none;transition:background 0.2s;';
+
+  const audioBtn = document.createElement('button');
+  audioBtn.type = 'button';
+  audioBtn.style.cssText = pillCss;
+
+  const musicBtn = document.createElement('button');
+  musicBtn.type = 'button';
+  musicBtn.style.cssText = pillCss;
+
+  const dayNightBtn = document.createElement('button');
+  dayNightBtn.type = 'button';
+  dayNightBtn.style.cssText = pillCss;
+
   const refreshAudioLabel = () => {
     const active = spatialAudio?.isStarted() && !spatialAudio.isMuted();
     audioBtn.textContent = active ? '🔊 3D Audio: On (M)' : '🔇 3D Audio: Off (M)';
     audioBtn.style.background = active ? 'rgba(28,54,48,0.68)' : 'rgba(18,18,16,0.52)';
   };
+  const refreshMusicLabel = () => {
+    const active = cozyMusic?.isStarted() && !cozyMusic.isMuted();
+    musicBtn.textContent = active ? '🎻 Music: On (N)' : '🎵 Music: Off (N)';
+    musicBtn.style.background = active ? 'rgba(72,48,28,0.72)' : 'rgba(18,18,16,0.52)';
+  };
+  const refreshDayNightLabel = () => {
+    const isNight = built.isNightTarget();
+    dayNightBtn.textContent = isNight ? '🌙 Night (T)' : '☀️ Day (T)';
+    dayNightBtn.style.background = isNight ? 'rgba(26,38,76,0.76)' : 'rgba(84,62,28,0.68)';
+  };
+
   refreshAudioLabel();
-  document.body.appendChild(audioBtn);
+  refreshMusicLabel();
+  refreshDayNightLabel();
+  soundBar.appendChild(audioBtn);
+  soundBar.appendChild(musicBtn);
+  soundBar.appendChild(dayNightBtn);
+  document.body.appendChild(soundBar);
 
   let userExplicitMute = false;
+  let userExplicitMusicMute = false;
+
   const ensureAudioStarted = () => {
-    if (!spatialAudio || userExplicitMute) return;
-    if (!spatialAudio.isStarted()) {
-      void spatialAudio.start().then(refreshAudioLabel);
+    if (spatialAudio && !userExplicitMute && !spatialAudio.isStarted()) {
+      void spatialAudio.start().then(() => {
+        refreshAudioLabel();
+        if (cozyMusic && !userExplicitMusicMute && !cozyMusic.isStarted()) {
+          void cozyMusic.start(spatialAudio?.getContext() ?? undefined).then(refreshMusicLabel);
+        }
+      });
+    } else if (cozyMusic && !userExplicitMusicMute && !cozyMusic.isStarted()) {
+      void cozyMusic.start(spatialAudio?.getContext() ?? undefined).then(refreshMusicLabel);
     }
   };
+
   const handleAudioToggle = () => {
     if (!spatialAudio) return;
     if (!spatialAudio.isStarted()) {
@@ -374,9 +542,35 @@ if (!isCapture) {
       refreshAudioLabel();
     }
   };
+
+  const handleMusicToggle = () => {
+    if (!cozyMusic) return;
+    if (!cozyMusic.isStarted()) {
+      userExplicitMusicMute = false;
+      void cozyMusic.start(spatialAudio?.getContext() ?? undefined).then(refreshMusicLabel);
+    } else {
+      const nowMuted = cozyMusic.toggleMute();
+      userExplicitMusicMute = nowMuted;
+      refreshMusicLabel();
+    }
+  };
+
+  const handleDayNightToggle = () => {
+    built.toggleDayNight();
+    refreshDayNightLabel();
+  };
+
   audioBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     handleAudioToggle();
+  });
+  musicBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    handleMusicToggle();
+  });
+  dayNightBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    handleDayNightToggle();
   });
   renderer.domElement.addEventListener('pointerdown', ensureAudioStarted, { passive: true });
   renderer.domElement.addEventListener('wheel', ensureAudioStarted, { passive: true });
@@ -384,6 +578,14 @@ if (!isCapture) {
   window.addEventListener('keydown', (e: KeyboardEvent) => {
     if (e.key === 'm' || e.key === 'M') {
       handleAudioToggle();
+      return;
+    }
+    if (e.key === 'n' || e.key === 'N') {
+      handleMusicToggle();
+      return;
+    }
+    if (e.key === 't' || e.key === 'T') {
+      handleDayNightToggle();
       return;
     }
     ensureAudioStarted();
@@ -397,15 +599,6 @@ if (!isCapture) {
       if (controls) controls.autoRotate = autoOrbit;
     }
   });
-
-  // Minimal unobtrusive cinema camera HUD pill (bottom-right)
-  const hud = document.createElement('div');
-  hud.style.cssText =
-    'position:fixed;right:14px;bottom:14px;padding:6px 12px;border-radius:999px;' +
-    'background:rgba(18,18,16,0.48);color:rgba(245,242,235,0.88);font:500 11px/1.3 system-ui,-apple-system,sans-serif;' +
-    'backdrop-filter:blur(8px);letter-spacing:0.02em;pointer-events:none;user-select:none;';
-  hud.textContent = 'Drag: Orbit · Scroll: Dolly · 1–5: Cinema Views · Space: Auto-Orbit · M: Audio · R: Reset';
-  document.body.appendChild(hud);
 }
 
 if (isCapture) {
@@ -450,6 +643,8 @@ function applyPixelRatio(nextDpr: number) {
   );
 }
 
+const liveSunDir = new THREE.Vector3();
+
 function animate(now: number) {
   requestAnimationFrame(animate);
   const rawMs = now - prev;
@@ -458,6 +653,8 @@ function animate(now: number) {
   const c0 = performance.now();
 
   built.update(now * 0.001, dt);
+  unrealDepthPass.setSunDirection(built.getKeyLightDir(liveSunDir));
+  gradePass.uniforms.uTime.value = now * 0.001;
 
   if (controls) {
     if (flyT < 1.0) {
@@ -478,23 +675,21 @@ function animate(now: number) {
         built.camera.position.copy(controls.target).add(tmpDir);
       }
     }
-    // Gentle automatic showcase orbit kicks in softly after 22s of idle viewing unless user toggled manually
-    if (!autoOrbit && now - lastInteractTime > 22000) {
-      controls.autoRotate = true;
-      controls.autoRotateSpeed = 0.24;
-    } else if (!autoOrbit) {
-      controls.autoRotate = false;
-    }
+    controls.autoRotate = autoOrbit;
     controls.update();
   }
 
   if (spatialAudio) {
     spatialAudio.update(built.camera, now * 0.001, dt);
   }
+  if (cozyMusic) {
+    cozyMusic.update();
+  }
 
   if (!isCapture) {
-    // Refresh shadows every 5th frame (~12 Hz) for slow walkers/wheel -> 80% lower live shadow-pass GPU load!
-    if ((liveFrameIdx++ % 5) === 0) {
+    gradePass.uniforms.uNight.value = built.getNightBlend();
+    // Refresh shadows every frame during smooth sun<->moon transition; otherwise every 5th frame (~12 Hz)!
+    if (built.isTransitioning() || (liveFrameIdx++ % 5) === 0) {
       renderer.shadowMap.needsUpdate = true;
     }
     // Camera-still Dynamic Resolution Scaling with hysteresis (never steps while camera moves -> zero crawl!)

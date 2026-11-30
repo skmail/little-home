@@ -15,6 +15,11 @@ export interface BuiltScene {
   scene: THREE.Scene;
   camera: THREE.PerspectiveCamera;
   update: (time: number, dt: number) => void;
+  toggleDayNight: () => boolean;
+  isNightTarget: () => boolean;
+  getNightBlend: () => number;
+  getKeyLightDir: (out: THREE.Vector3) => THREE.Vector3;
+  isTransitioning: () => boolean;
   dispose: () => void;
 }
 
@@ -150,9 +155,9 @@ export function buildScene(aspect: number, renderer: THREE.WebGLRenderer): Built
   warmBounce.position.set(...L.bouncePosition);
   scene.add(warmBounce);
 
-  // Practical warm lantern/hearth spill tucked at cottage porch & doorway (tight radius so sunlit mill wall stays crisp!)
-  const villageLantern = new THREE.PointLight(0xffa042, 0.95, 2.8, 2.0);
-  villageLantern.position.set(-2.95, 1.48, 0.55);
+  // Practical warm lantern/hearth spill tucked by the cottage window eaves (subtle in Day, blooms cozy at dusk/night!)
+  const villageLantern = new THREE.PointLight(0xffa042, 0.08, 2.6, 2.0);
+  villageLantern.position.set(-3.22, 1.84, 0.42);
   scene.add(villageLantern);
 
   // Practical warm torch/brazier glow tightly focused inside keep window chamber (lights window sills without bleeding outside!)
@@ -160,11 +165,20 @@ export function buildScene(aspect: number, renderer: THREE.WebGLRenderer): Built
   castleBrazier.position.set(6.32, 3.05, -1.02);
   scene.add(castleBrazier);
 
+  // Additional cozy practical night lanterns (0.0 in Day -> eased warm golden glow blooming at dusk/night!)
+  const frontLantern = new THREE.PointLight(0xff9c40, 0.0, 4.4, 2.0);
+  frontLantern.position.set(-3.82, 1.88, 2.76);
+  scene.add(frontLantern);
+
+  const millLantern = new THREE.PointLight(0xff983b, 0.0, 4.4, 2.0);
+  millLantern.position.set(-1.56, 1.82, 0.34);
+  scene.add(millLantern);
+
   // Procedural textures
   const textures = track(createProceduralTextures());
 
   // Assemble all procedural diorama subsystems
-  buildPlateAndTable(scene, textures, track);
+  const plateTable = buildPlateAndTable(scene, textures, track);
   buildTerrain(scene, textures, track);
   // One water material for the river, the side pool and the mill race.
   const water = createWaterMaterial(SCENE_PARAMS.island.radius - 0.02);
@@ -175,6 +189,19 @@ export function buildScene(aspect: number, renderer: THREE.WebGLRenderer): Built
   const arch = buildArchitecture(scene, textures, track, water, particles);
   particles.addMotes(180, SCENE_PARAMS.island.radius - 0.8, getTerrainHeight);
   particles.addLeaves(16, -7.0, -0.5, -7.0, -1.5, getTerrainHeight); // the forest, back left
+  // Delicate bioluminescent night fireflies weaving gently between the forest trees (subtle accent at night!)
+  particles.addFireflies(
+    [
+      // Back-left dense pine & oak forest (tucked between trunks & beneath canopy boughs)
+      { x0: -7.0, x1: -2.6, z0: -5.6, z1: -1.3, yMin: 0.45, yMax: 2.45, count: 14 },
+      // Front-left pine grove flanking the smaller stone cottage
+      { x0: -7.1, x1: -4.4, z0: -0.9, z1: 3.2, yMin: 0.35, yMax: 1.95, count: 8 },
+      // Back-center oak grove behind the watermill & upper river
+      { x0: -2.2, x1: 1.6, z0: -6.9, z1: -2.6, yMin: 0.42, yMax: 2.15, count: 8 },
+    ],
+    SCENE_PARAMS.island.radius - 0.65,
+    getTerrainHeight
+  );
   particles.build(scene, track);
   buildVegetation(scene, textures, track);
   const life = buildLifeAndAtmosphere(
@@ -186,19 +213,138 @@ export function buildScene(aspect: number, renderer: THREE.WebGLRenderer): Built
     track
   );
 
+  // =========================================================================
+  // CINEMA EASED DAY <-> SUNSET <-> MOONLIT NIGHT LIGHTING CONTROLLER
+  // =========================================================================
+  const bgDay = new THREE.Color(SCENE_PARAMS.table.color);
+  const bgDusk = new THREE.Color(0x524250);
+  const bgNight = new THREE.Color(0x0d1424);
+
+  const keyDayCol = new THREE.Color(L.keyColor);
+  const keyDuskCol = new THREE.Color(0xff8c48);
+  const keyNightCol = new THREE.Color(0x8cb8ff);
+  const keyDayPos = new THREE.Vector3(...L.keyPosition);
+  const keyDuskPos = new THREE.Vector3(14.5, 6.2, -13.5);
+  const keyNightPos = new THREE.Vector3(-12.5, 16.5, -10.5);
+
+  const hemiDaySky = new THREE.Color(L.hemiSky);
+  const hemiDuskSky = new THREE.Color(0x6e5a88);
+  const hemiNightSky = new THREE.Color(0x213666);
+  const hemiDayGnd = new THREE.Color(L.hemiGround);
+  const hemiNightGnd = new THREE.Color(0x0a1120);
+
+  const fillDayCol = new THREE.Color(L.fillColor);
+  const fillNightCol = new THREE.Color(0x5882cc);
+  const bounceDayCol = new THREE.Color(L.bounceColor);
+  const bounceNightCol = new THREE.Color(0x3a5488);
+
+  const smoothStep = (e0: number, e1: number, x: number) => {
+    const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
+    return t * t * (3 - 2 * t);
+  };
+  const quinticEase = (p: number) =>
+    p < 0.5 ? 16 * p * p * p * p * p : 1 - Math.pow(-2 * p + 2, 5) / 2;
+
+  let targetNight: 0 | 1 = 0;
+  let nightProgress = 0.0; // linear 0..1 progress (eases smoothly over 2.2 s, reverses cleanly mid-flight!)
+  let nightE = 0.0;
+  let transitioning = false;
+  const DAY_NIGHT_DURATION = 2.2;
+
+  const applyLightingAt = (e: number, time: number) => {
+    // 1. Background & studio tabletop: Day -> Rose-Amber Dusk -> Velvety Midnight Indigo
+    if (e <= 0.5) {
+      const k = e * 2.0;
+      (scene.background as THREE.Color).copy(bgDay).lerp(bgDusk, k);
+    } else {
+      const k = (e - 0.5) * 2.0;
+      (scene.background as THREE.Color).copy(bgDusk).lerp(bgNight, k);
+    }
+    plateTable.setNight(e);
+
+    // 2. Celestial Key Light Arc: Golden Sun -> Warm Orange Sunset -> Crisp Silvery-Blue Moon!
+    if (e <= 0.45) {
+      const k = e / 0.45;
+      key.color.copy(keyDayCol).lerp(keyDuskCol, k);
+      key.position.lerpVectors(keyDayPos, keyDuskPos, k);
+      key.intensity = L.keyIntensity * (1 - 0.62 * k);
+    } else {
+      const k = (e - 0.45) / 0.55;
+      key.color.copy(keyDuskCol).lerp(keyNightCol, k);
+      key.position.lerpVectors(keyDuskPos, keyNightPos, k);
+      // Brief soft twilight saddle at k~0.25 before crisp moonlight rises smoothly to 2.45
+      const dip = 1.0 - 0.35 * Math.sin(k * Math.PI);
+      key.intensity = (L.keyIntensity * 0.38 * (1 - k) + 2.45 * k) * dip;
+    }
+
+    // 3. Hemisphere, Sky Fill, Bounce & Environment IBL
+    if (e <= 0.5) {
+      hemi.color.copy(hemiDaySky).lerp(hemiDuskSky, e * 2.0);
+    } else {
+      hemi.color.copy(hemiDuskSky).lerp(hemiNightSky, (e - 0.5) * 2.0);
+    }
+    hemi.groundColor.copy(hemiDayGnd).lerp(hemiNightGnd, e);
+    hemi.intensity = L.hemiIntensity + (0.44 - L.hemiIntensity) * e;
+
+    coolSkyFill.color.copy(fillDayCol).lerp(fillNightCol, e);
+    coolSkyFill.intensity = L.fillIntensity + (0.34 - L.fillIntensity) * e;
+
+    warmBounce.color.copy(bounceDayCol).lerp(bounceNightCol, e);
+    warmBounce.intensity = L.bounceIntensity + (0.18 - L.bounceIntensity) * e;
+
+    scene.environmentIntensity = L.envIntensity + (0.055 - L.envIntensity) * e;
+
+    // 4. Cozy Eased Practical Lights (bloom warmly as dusk settles, flicker softly like real hearth fire!)
+    const warmEase = smoothStep(0.18, 0.88, e);
+    const f1 = Math.sin(time * 5.7) * 0.06 + Math.sin(time * 11.3) * 0.03;
+    const f2 = Math.sin(time * 7.1 + 1.4) * 0.09 + Math.cos(time * 13.7) * 0.04;
+    const f3 = Math.sin(time * 6.3 + 2.6) * 0.07 + Math.cos(time * 10.9) * 0.03;
+
+    villageLantern.intensity = (0.08 + warmEase * 3.85) + f1 * (0.2 + warmEase * 1.4);
+    villageLantern.distance = 2.6 + warmEase * 3.4;
+
+    castleBrazier.intensity = (1.25 + warmEase * 3.65) + f2 * (1.0 + warmEase * 1.6);
+    castleBrazier.distance = 1.95 + warmEase * 3.6;
+
+    frontLantern.intensity = warmEase * (2.35 + f3 * 1.2);
+    millLantern.intensity = warmEase * (1.85 + f1 * 1.1);
+
+    // 5. Windows, Forest Moonbeams & Fireflies
+    arch.setNight(e);
+    particles.setNight(e);
+    life.setNight(e);
+  };
+
   const isCapture = new URLSearchParams(window.location.search).has('capture');
 
   return {
     scene,
     camera,
+    toggleDayNight: () => {
+      targetNight = targetNight === 1 ? 0 : 1;
+      return targetNight === 1;
+    },
+    isNightTarget: () => targetNight === 1,
+    getNightBlend: () => nightE,
+    getKeyLightDir: (out: THREE.Vector3) => out.copy(key.position).normalize(),
+    isTransitioning: () => transitioning,
     update: (time: number, dt: number) => {
       if (!isCapture) {
         WIND_UNIFORMS.uWindTime.value = time;
         // Organic gentle breathing wind gust envelope (0.72 .. 1.32)
         WIND_UNIFORMS.uWindStrength.value = 0.95 + 0.25 * Math.sin(time * 0.42) + 0.12 * Math.sin(time * 1.13);
-        // Subtle living candle/hearth warmth flicker on practical cottage & castle lights
-        villageLantern.intensity = 0.95 + Math.sin(time * 5.7) * 0.06 + Math.sin(time * 11.3) * 0.03;
-        castleBrazier.intensity = 1.25 + Math.sin(time * 7.1 + 1.4) * 0.09 + Math.cos(time * 13.7) * 0.04;
+
+        // Smoothly advance eased Day <-> Night transition
+        const prevP = nightProgress;
+        if (nightProgress < targetNight) {
+          nightProgress = Math.min(targetNight, nightProgress + dt / DAY_NIGHT_DURATION);
+        } else if (nightProgress > targetNight) {
+          nightProgress = Math.max(targetNight, nightProgress - dt / DAY_NIGHT_DURATION);
+        }
+        transitioning = Math.abs(nightProgress - prevP) > 1e-5;
+        nightE = quinticEase(nightProgress);
+        applyLightingAt(nightE, time);
+
         water.setTime(time);
         particles.setTime(time);
         river.update(time);
