@@ -2839,7 +2839,7 @@ export function buildArchitecture(
       wheelGroup.rotation.x -= dt * 1.15;
       windowGlowUniforms.uTime.value = time;
       const baseGlow = 0.04 + nightAmt * 2.35;
-      villageGlow.intensity = baseGlow + Math.sin(time * 4.8) * (0.01 + nightAmt * 0.10) + Math.cos(time * 7.3) * (0.01 + nightAmt * 0.06);
+      villageGlow.intensity = baseGlow * (1.0 + Math.sin(time * 2.2) * 0.025 + Math.cos(time * 3.5) * 0.012);
       villageGlow.distance = 3.2 + nightAmt * 2.4;
     },
   };

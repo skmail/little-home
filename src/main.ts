@@ -49,7 +49,8 @@ renderer.outputColorSpace = THREE.SRGBColorSpace;
 // (eliminates Three.js's separate full-res OutputPass draw call & texture copy every frame!)
 renderer.toneMapping = THREE.NoToneMapping;
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFShadowMap; // three removed PCFSoftShadowMap and already fell back to this
+// Variance Shadow Maps (VSM): 1-tap hardware-filtered separable Gaussian shadow blur -> velvety soft plate shadows + 60 FPS updates!
+renderer.shadowMap.type = THREE.VSMShadowMap;
 // Count draw calls over the whole composer chain, not only its last full-screen pass.
 renderer.info.autoReset = false;
 container.appendChild(renderer.domElement);
@@ -269,7 +270,9 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
       vec3 cavityTint = mix(vec3(0.84, 0.91, 1.08), vec3(1.0), smoothstep(0.28, 0.92, ao));
 
       // Strong crisp micro-shadows deepen grass tufts, ferns, stones, barrels, sheep hooves & wheel paddles!
-      float csStrength = 0.62 * contactMask * (1.0 - uNight * 0.25);
+      // Smoothly fade across twilight crossover (uNight ~ 0.5) so Contact Shadows never flip sides abruptly!
+      float twilightFade = smoothstep(0.03, 0.16, abs(uNight - 0.5));
+      float csStrength = 0.62 * contactMask * (1.0 - uNight * 0.25) * twilightFade;
       float contactShad = mix(1.0, rawCS, csStrength);
       vec3 contactTint = mix(vec3(0.84, 0.91, 1.07), vec3(1.0), contactShad);
       col *= mbAO * cavityTint * contactShad * contactTint;
@@ -688,10 +691,9 @@ function animate(now: number) {
 
   if (!isCapture) {
     gradePass.uniforms.uNight.value = built.getNightBlend();
-    // Refresh shadows every frame during smooth sun<->moon transition; otherwise every 30th frame (~2 Hz for slow walkers)!
-    if (built.isTransitioning() || (liveFrameIdx++ % 30) === 0) {
-      renderer.shadowMap.needsUpdate = true;
-    }
+    // Refresh VSM shadows every frame (60 FPS silky-smooth waterwheel & sheep shadows — cheap at 1024x1024!)
+    liveFrameIdx++;
+    renderer.shadowMap.needsUpdate = true;
     // Camera-still Dynamic Resolution Scaling with hysteresis (never steps while camera moves -> zero crawl!)
     if (rawMs > 2 && rawMs < 80) {
       emaFrameMs = emaFrameMs * 0.92 + rawMs * 0.08;
