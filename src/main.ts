@@ -2,13 +2,13 @@ import './style.css';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { buildScene } from './scene/buildScene';
 import { createSpatialAudio, type SpatialAudioSystem } from './scene/audio';
 import { createCozyMusic, type CozyMusicSystem } from './scene/music';
 import { LENS_COC_GLSL, LENS_VERT, LensBlurPass } from './lens';
 import { UnrealDepthLightingPass } from './unrealDepthLight';
+import { WaterBackdropRenderPass } from './waterPass';
 import { HybridShadowSystem, installHybridPCSSShadowChunk } from './scene/hybridShadows';
 import { SCENE_PARAMS } from './scene/params';
 
@@ -82,7 +82,8 @@ const composer = new EffectComposer(renderer, msaaTarget);
 composer.setPixelRatio(dpr);
 composer.setSize(window.innerWidth, window.innerHeight);
 
-const renderPass = new RenderPass(built.scene, built.camera);
+// Zero-extra-draw-call Opaque Backdrop Pass -> enables real-time liquid refraction & Screen-Space Reflections in water.ts!
+const renderPass = new WaterBackdropRenderPass(built.scene, built.camera);
 composer.addPass(renderPass);
 
 // Unreal Engine–style half/quarter-res depth lighting pass (dual-radius GTAO + bilateral denoise + soft-knee HDR bloom)
