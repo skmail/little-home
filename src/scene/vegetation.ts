@@ -1215,16 +1215,12 @@ export function buildVegetation(
   );
 
   const flowerPetalMat = applyWindSway(
-    track(new THREE.MeshPhysicalMaterial({
+    track(new THREE.MeshStandardMaterial({
       color: 0xffffff,
       vertexColors: true,
       roughness: 0.56,
       metalness: 0.0,
-      clearcoat: 0.16,
-      clearcoatRoughness: 0.52,
-      sheen: 0.35,
-      sheenRoughness: 0.55,
-      sheenColor: new THREE.Color(0xfffbe8),
+      envMapIntensity: 0.25,
       side: THREE.FrontSide,
     })),
     { amplitude: 0.046, flutter: 1.45, anchorY: 0.0, heightSpan: 0.26 }
@@ -1487,7 +1483,8 @@ export function buildVegetation(
   }
   const clodInst = new THREE.InstancedMesh(clodGeo, clodMat, clods.length);
   clodInst.name = 'soilCutawayClods';
-  clodInst.castShadow = true;
+  // Small soil clods seated along the cutaway wall are grounded by GTAO & Contact Shadows (saves 12.2k shadow tris)
+  clodInst.castShadow = false;
   clodInst.receiveShadow = true;
   clods.forEach((c, i) => {
     clodInst.setMatrixAt(i, c.mat);

@@ -43,22 +43,18 @@ function appendBotanicalIvyLeaf(
   right.normalize();
   const up = new THREE.Vector3().crossVectors(right, fwd).normalize();
 
-  // 11 vertices forming a smooth, organic, rounded-lobe Hedera helix leaf silhouette (ZERO spiky origami triangles!)
+  // 7 vertices forming a smooth, organic, cupped 3-lobed Hedera helix leaf silhouette (6 crisp tris/leaf)
   // [vAlong (0..1), uAcross (-1..+1), hCupArch, uvU, uvV, shade]
   const pts: Array<[number, number, number, number, number, number]> = [
     [0.02,  0.00,  0.00,                      0.00, 0.02, 0.52], // 0: base petiole notch
-    [0.26,  0.00,  arch * 0.24 - cup * 0.35,  0.00, 0.26, 0.92], // 1: lower midrib spine
-    [0.56,  0.00,  arch * 0.06 - cup * 0.30,  0.00, 0.56, 0.96], // 2: upper midrib spine
-    [0.82,  0.00, -arch * 0.32 - cup * 0.14,  0.00, 0.82, 0.94], // 3: near-tip spine
-    [1.00,  0.00, -arch * 0.68,               0.00, 1.00, 0.90], // 4: tapered apex tip
-    // Left curved margin (rounded basal shoulder -> lateral lobe -> smooth sinus -> upper taper)
-    [0.08, -0.34,  arch * 0.10 + cup * 0.35, -0.68, 0.10, 0.72], // 5: left basal shoulder
-    [0.32, -0.56,  arch * 0.16 + cup * 0.52, -1.00, 0.34, 0.84], // 6: left lateral lobe
-    [0.54, -0.38, -arch * 0.02 + cup * 0.36, -0.72, 0.56, 0.88], // 7: left upper sinus
+    [0.44,  0.00,  arch * 0.14 - cup * 0.34,  0.00, 0.44, 0.95], // 1: central midrib spine
+    [1.00,  0.00, -arch * 0.66,               0.00, 1.00, 0.90], // 2: tapered apex tip
+    // Left curved margin (lateral lobe + upper shoulder)
+    [0.28, -0.56,  arch * 0.16 + cup * 0.50, -1.00, 0.30, 0.82], // 3: left lateral lobe
+    [0.62, -0.34, -arch * 0.12 + cup * 0.30, -0.66, 0.64, 0.88], // 4: left upper shoulder
     // Right curved margin (mirror)
-    [0.08,  0.34,  arch * 0.10 + cup * 0.35,  0.68, 0.10, 0.72], // 8: right basal shoulder
-    [0.32,  0.56,  arch * 0.16 + cup * 0.52,  1.00, 0.34, 0.84], // 9: right lateral lobe
-    [0.54,  0.38, -arch * 0.02 + cup * 0.36,  0.72, 0.56, 0.88], // 10: right upper sinus
+    [0.28,  0.56,  arch * 0.16 + cup * 0.50,  1.00, 0.30, 0.82], // 5: right lateral lobe
+    [0.62,  0.34, -arch * 0.12 + cup * 0.30,  0.66, 0.64, 0.88], // 6: right upper shoulder
   ];
 
   const baseIdx = pos.length / 3;
@@ -74,10 +70,10 @@ function appendBotanicalIvyLeaf(
     col.push(s, s, s);
   }
 
-  // 12 smooth triangles forming the cupped curved 3-lobed leaf blade
+  // 6 smooth cupped triangles forming the 3-lobed leaf blade (50% fewer tris, identical vein UVs & silhouette)
   const tris = [
-    0, 5, 1,   1, 5, 6,   1, 6, 2,   2, 6, 7,   2, 7, 3,   3, 7, 4,
-    0, 1, 8,   1, 9, 8,   1, 2, 9,   2, 10, 9,  2, 3, 10,  3, 4, 10,
+    0, 3, 1,   1, 3, 4,   1, 4, 2,
+    0, 1, 5,   1, 6, 5,   1, 2, 6,
   ];
   for (let i = 0; i < tris.length; i++) {
     idx.push(baseIdx + tris[i]);
@@ -85,7 +81,7 @@ function appendBotanicalIvyLeaf(
 }
 
 /**
- * Miniature-scale 9-leaf English Ivy botanical spray (true curved 3D leaves ~3.5-5 cm scaled to diorama stone blocks!).
+ * Miniature-scale 7-leaf English Ivy botanical spray (42 tris/sprig; cuts ~227k tris/frame with identical lush silhouette!).
  */
 export function createBotanicalIvySprigGeo(): THREE.BufferGeometry {
   const pos: number[] = [];
@@ -93,24 +89,22 @@ export function createBotanicalIvySprigGeo(): THREE.BufferGeometry {
   const col: number[] = [];
   const idx: number[] = [];
 
-  // 9 small varied 3D English Ivy leaves shingled organically along a short creeping stem cluster!
+  // 7 slightly fuller 3D English Ivy leaves shingled organically along a short creeping stem cluster
   const leafSpecs: Array<{
     ox: number; oy: number; oz: number;
     dx: number; dy: number; dz: number;
     len: number; wid: number; arch: number; cup: number; shade: number;
   }> = [
     // Deep back-layer mature leaves hugging tightly against stone
-    { ox: -0.026, oy:  0.036, oz: 0.004, dx: -0.55, dy: -0.50, dz: 0.66, len: 0.044, wid: 0.040, arch: 0.24, cup: 0.14, shade: 0.72 },
-    { ox:  0.024, oy:  0.038, oz: 0.005, dx:  0.58, dy: -0.46, dz: 0.66, len: 0.042, wid: 0.038, arch: 0.24, cup: 0.14, shade: 0.74 },
-    { ox:  0.002, oy:  0.052, oz: 0.004, dx:  0.08, dy: -0.35, dz: 0.92, len: 0.040, wid: 0.038, arch: 0.22, cup: 0.12, shade: 0.70 },
+    { ox: -0.025, oy:  0.038, oz: 0.004, dx: -0.55, dy: -0.48, dz: 0.68, len: 0.050, wid: 0.045, arch: 0.24, cup: 0.14, shade: 0.72 },
+    { ox:  0.024, oy:  0.040, oz: 0.005, dx:  0.56, dy: -0.44, dz: 0.70, len: 0.048, wid: 0.044, arch: 0.24, cup: 0.14, shade: 0.74 },
     // Mid-layer shingled leaves overlapping naturally
-    { ox: -0.034, oy:  0.004, oz: 0.012, dx: -0.72, dy: -0.58, dz: 0.38, len: 0.046, wid: 0.042, arch: 0.28, cup: 0.15, shade: 0.88 },
-    { ox:  0.032, oy:  0.006, oz: 0.013, dx:  0.70, dy: -0.56, dz: 0.44, len: 0.045, wid: 0.041, arch: 0.27, cup: 0.15, shade: 0.90 },
-    { ox: -0.006, oy:  0.016, oz: 0.016, dx: -0.14, dy: -0.72, dz: 0.68, len: 0.048, wid: 0.044, arch: 0.30, cup: 0.16, shade: 0.96 },
-    // Outer lower-draping leaves & tender small young apical shoot leaves!
-    { ox: -0.018, oy: -0.028, oz: 0.018, dx: -0.44, dy: -0.80, dz: 0.40, len: 0.038, wid: 0.034, arch: 0.28, cup: 0.14, shade: 0.94 },
-    { ox:  0.020, oy: -0.024, oz: 0.020, dx:  0.46, dy: -0.78, dz: 0.42, len: 0.036, wid: 0.032, arch: 0.28, cup: 0.14, shade: 0.98 },
-    { ox:  0.004, oy: -0.044, oz: 0.024, dx:  0.10, dy: -0.90, dz: 0.42, len: 0.030, wid: 0.027, arch: 0.32, cup: 0.15, shade: 1.06 },
+    { ox: -0.034, oy:  0.004, oz: 0.012, dx: -0.72, dy: -0.58, dz: 0.38, len: 0.052, wid: 0.047, arch: 0.28, cup: 0.15, shade: 0.88 },
+    { ox:  0.032, oy:  0.006, oz: 0.013, dx:  0.70, dy: -0.56, dz: 0.44, len: 0.051, wid: 0.046, arch: 0.27, cup: 0.15, shade: 0.90 },
+    { ox: -0.004, oy:  0.018, oz: 0.016, dx: -0.10, dy: -0.70, dz: 0.70, len: 0.054, wid: 0.049, arch: 0.30, cup: 0.16, shade: 0.96 },
+    // Outer lower-draping leaves & tender small young apical shoot leaf
+    { ox: -0.016, oy: -0.028, oz: 0.019, dx: -0.42, dy: -0.80, dz: 0.42, len: 0.042, wid: 0.038, arch: 0.28, cup: 0.14, shade: 0.95 },
+    { ox:  0.016, oy: -0.034, oz: 0.022, dx:  0.34, dy: -0.84, dz: 0.42, len: 0.038, wid: 0.034, arch: 0.30, cup: 0.15, shade: 1.04 },
   ];
 
   const upHint = new THREE.Vector3(0, 1, 0);

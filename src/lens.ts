@@ -19,7 +19,7 @@ import { FullScreenQuad, Pass } from 'three/examples/jsm/postprocessing/Pass.js'
 //
 // Cost: lightweight half-res separable passes, zero per-frame allocations, locked 60 FPS.
 
-const HEX_AXIS_TAPS = 12;
+const HEX_AXIS_TAPS = 9;
 
 const LENS_DEPTH_GLSL = /* glsl */ `
   uniform sampler2D tDepth;
@@ -43,11 +43,8 @@ export const LENS_COC_GLSL = /* glsl */ `
   uniform float uDofStrength;
   uniform float uMotionSoften;
 
-  // Signed Circle of Confusion as a fraction of viewport height.
-  // Negative = foreground (closer than focus plane), Positive = background (farther than focus plane).
-  // Full signature 6-bladed hexagonal bokeh with smart comfortable focal plane & halo-free near-field!
-  float lensCoc(vec2 uv) {
-    float z = lensViewZ(uv);
+  // Signed Circle of Confusion from pre-fetched linearized depth z (avoids redundant full-res depth reads).
+  float lensCocZ(float z) {
     // Physical cinema aperture opening as you zoom closer -> big luscious 6-sided hex bokeh!
     float distRatio = clamp(uHeroDist / max(vFocusDist, 1.8), 0.75, 4.4);
     float macro = pow(distRatio, 0.68);
@@ -67,6 +64,10 @@ export const LENS_COC_GLSL = /* glsl */ `
     float apertureEff = uAperture * mix(1.0, 0.86, uMotionSoften);
     float maxSide = rawOff < 0.0 ? lim * 0.76 : lim;
     return sign(rawOff) * clamp(smoothOff * apertureEff * macro * uDofStrength, 0.0, maxSide);
+  }
+
+  float lensCoc(vec2 uv) {
+    return lensCocZ(lensViewZ(uv));
   }
 `;
 
@@ -636,8 +637,10 @@ export class LensBlurPass extends Pass {
   }
 
   override setSize(width: number, height: number): void {
-    const w = Math.max(1, Math.floor(width / 2));
-    const h = Math.max(1, Math.floor(height / 2));
+    // Cap bokeh buffers at <= 720px wide (full 243-sample silky solid regular hexagons without Retina over-shading!)
+    const scale = Math.min(0.5, 720 / Math.max(1, width));
+    const w = Math.max(1, Math.floor(width * scale));
+    const h = Math.max(1, Math.floor(height * scale));
     this.rtPre.setSize(w, h);
     this.rtV0.setSize(w, h);
     this.rtV1.setSize(w, h);
@@ -648,7 +651,6 @@ export class LensBlurPass extends Pass {
     this.hex1D.uniforms.uTexel.value.set(1 / w, 1 / h);
     this.near1D.uniforms.uTexel.value.set(1 / w, 1 / h);
     this.hexCombine.uniforms.uTexel.value.set(1 / w, 1 / h);
-    // Separable 432-sample hexagon stays 100% solid & silky even up to ~24 half-res px (~48 full-res px diameter!)
     this.uniforms.uMaxCoc.value = Math.min(MAX_COC, 24.0 / h);
   }
 

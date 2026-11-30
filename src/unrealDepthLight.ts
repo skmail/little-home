@@ -162,10 +162,10 @@ export class UnrealDepthLightingPass extends Pass {
           float occTight = 0.0;
           float occWide  = 0.0;
 
-          // 6 tight taps + 6 wide taps (12 total spiral taps)
-          for (int i = 0; i < 6; i++) {
+          // 5 tight taps + 5 wide taps (10 total spiral taps, denoised by cross-bilateral blur)
+          for (int i = 0; i < 5; i++) {
             float fi = float(i);
-            float frac = (fi + 0.5) / 6.0;
+            float frac = (fi + 0.5) / 5.0;
             float angT = phi + fi * 2.3999632;
             vec2 dirT = vec2(cos(angT) * aspectInv, sin(angT));
             vec2 uvT = vUv + dirT * (uvTight * (0.28 + 0.72 * frac));
@@ -189,12 +189,12 @@ export class UnrealDepthLightingPass extends Pass {
             occWide += horizonW * fallW * fallW * rangeW;
           }
 
-          occTight = (occTight / 6.0) * 1.85;
-          occWide  = (occWide  / 6.0) * 1.65;
+          occTight = (occTight / 5.0) * 1.85;
+          occWide  = (occWide  / 5.0) * 1.65;
           float occ = clamp(occTight * 0.56 + occWide * 0.44, 0.0, 0.82);
           float ao = clamp(1.0 - occ, 0.22, 1.0);
 
-          // 8-Step Screen-Space Contact Shadows (Micro-Shadows along live sun/moon direction!)
+          // 6-Step Jittered Screen-Space Contact Shadows (Micro-Shadows along live sun/moon direction!)
           // Grounds grass blades, ferns, stepping stones, barrels, sheep hooves & wheel paddles cleanly.
           float contactShadow = 1.0;
           float ndotl = dot(N, uSunDirView);
@@ -205,8 +205,8 @@ export class UnrealDepthLightingPass extends Pass {
             float tMax = 0.115 + z * 0.0062;
             float hitMax = 0.0;
 
-            for (int s = 0; s < 8; s++) {
-              float frac = (float(s) + jitter) / 8.0;
+            for (int s = 0; s < 6; s++) {
+              float frac = (float(s) + jitter) / 6.0;
               vec3 rayP = P + uSunDirView * (marchLen * frac);
               float rayZ = -rayP.z;
               if (rayZ <= uCamNear + 0.05) break;
@@ -348,9 +348,9 @@ export class UnrealDepthLightingPass extends Pass {
           vec3 giSum = vec3(0.0);
           float wAcc = 0.0;
 
-          for (int i = 0; i < 8; i++) {
+          for (int i = 0; i < 6; i++) {
             float fi = float(i);
-            float frac = (fi + 0.5) / 8.0;
+            float frac = (fi + 0.5) / 6.0;
             float ang = phi + fi * 2.3999632;
             vec2 dir2 = vec2(cos(ang) * aspectInv, sin(ang));
             vec2 uvQ = vUv + dir2 * (uvRad * (0.24 + 0.76 * frac));
@@ -373,7 +373,7 @@ export class UnrealDepthLightingPass extends Pass {
             }
           }
 
-          vec3 gi = giSum / max(wAcc, 2.5);
+          vec3 gi = giSum / max(wAcc, 2.0);
           gl_FragColor = vec4(gi, z / uCamFar);
         }
       `,
@@ -487,10 +487,13 @@ export class UnrealDepthLightingPass extends Pass {
   }
 
   override setSize(width: number, height: number): void {
-    const hw = Math.max(2, Math.floor(width * 0.5));
-    const hh = Math.max(2, Math.floor(height * 0.5));
-    const qw = Math.max(2, Math.floor(width * 0.25));
-    const qh = Math.max(2, Math.floor(height * 0.25));
+    // Cap denoised half/quarter targets to 720p/360p so AO/Contact Shadows/GI stay razor-sharp without Retina bloat!
+    const aoScale = Math.min(0.5, 720 / Math.max(1, width));
+    const hw = Math.max(2, Math.floor(width * aoScale));
+    const hh = Math.max(2, Math.floor(height * aoScale));
+    const giScale = Math.min(0.25, 360 / Math.max(1, width));
+    const qw = Math.max(2, Math.floor(width * giScale));
+    const qh = Math.max(2, Math.floor(height * giScale));
 
     this.aoRawRT.setSize(hw, hh);
     this.aoBlurRT.setSize(hw, hh);

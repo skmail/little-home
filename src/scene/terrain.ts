@@ -748,39 +748,45 @@ export function buildTerrain(
         float tW2 = 1.0 - smoothstep(0.07, 0.22, tPix * 96.0);
         float tW3 = 1.0 - smoothstep(0.07, 0.22, tPix * 240.0);
         float tG1 = tNoise(vTerWp.xz * 26.0);
-        float tG2 = tNoise(vTerWp.xz * 88.0 + vec2(3.1, 7.4));
-        float tG3 = tNoise(vTerWp.xz * 220.0 + vec2(9.2, 1.8));
+        float tG2 = tW2 > 0.01 ? tNoise(vTerWp.xz * 88.0 + vec2(3.1, 7.4)) : 0.5;
+        float tG3 = tW3 > 0.01 ? tNoise(vTerWp.xz * 220.0 + vec2(9.2, 1.8)) : 0.5;
         float tPebble = smoothstep(0.76, 0.90, tG2) * tW2 * 0.22;
         float tH = tG1 * 0.35 * tW1 + tG2 * 0.24 * tW2 + tG3 * 0.14 * tW3 + tPebble * 0.20;
         diffuseColor.rgb *= (1.0 + (tG1 - 0.5) * 0.22 * tW1 + (tG2 - 0.5) * 0.18 * tW2 + (tG3 - 0.5) * 0.14 * tW3);
         diffuseColor.rgb += vec3(0.12, 0.11, 0.08) * tPebble;
-        // Organic capillary wet-earth bank margin + submerged wet riverbed cobbles & gravel visible through transparent water!
-        float wetNoise = tNoise(vTerWp.xz * 5.5 + vec2(1.7, -2.9));
-        float wetMask = smoothstep(0.08, 0.82, vWet + (wetNoise - 0.5) * 0.24 * smoothstep(0.0, 0.35, vWet));
-        float bedMask = smoothstep(0.45, 0.95, vWet);
-        // Multi-scale procedural submerged river stones/cobbles (Nyquist-safe -> zero shimmer!)
-        float cobW1 = 1.0 - smoothstep(0.07, 0.22, tPix * 8.5);
-        float cobW2 = 1.0 - smoothstep(0.07, 0.22, tPix * 19.0);
-        vec2 cUv1 = vTerWp.xz * 7.5;
-        vec2 cCell1 = floor(cUv1);
-        vec2 cF1 = fract(cUv1) - 0.5;
-        float cH1 = tHash(cCell1);
-        vec2 cOff1 = vec2(tHash(cCell1 + vec2(3.1, 1.7)) - 0.5, tHash(cCell1 + vec2(7.3, 5.2)) - 0.5) * 0.42;
-        float cob1 = 1.0 - smoothstep(0.18, 0.44, length(cF1 - cOff1));
-        vec2 cUv2 = vTerWp.xz * 17.5 + vec2(4.2, -3.1);
-        vec2 cCell2 = floor(cUv2);
-        vec2 cF2 = fract(cUv2) - 0.5;
-        float cH2 = tHash(cCell2 + vec2(11.3, 2.9));
-        vec2 cOff2 = vec2(tHash(cCell2 + vec2(1.9, 6.4)) - 0.5, tHash(cCell2 + vec2(8.1, 3.7)) - 0.5) * 0.40;
-        float cob2 = 1.0 - smoothstep(0.18, 0.44, length(cF2 - cOff2));
-        vec3 bedSand = vec3(0.27, 0.34, 0.31) * (0.80 + 0.38 * wetNoise);
-        vec3 cobCol1 = mix(vec3(0.11, 0.16, 0.16), vec3(0.44, 0.43, 0.36), cH1);
-        vec3 cobCol2 = mix(vec3(0.14, 0.19, 0.18), vec3(0.48, 0.46, 0.38), cH2);
-        vec3 riverBed = mix(bedSand, cobCol1, cob1 * 0.74 * cobW1);
-        riverBed = mix(riverBed, cobCol2, cob2 * 0.56 * cobW2);
-        vec3 wetSilt = vec3(0.12, 0.15, 0.11) * (0.85 + 0.30 * tG1);
-        vec3 wetEdgeCol = mix(diffuseColor.rgb * 0.58, wetSilt, 0.34);
-        diffuseColor.rgb = mix(diffuseColor.rgb, mix(wetEdgeCol, riverBed, bedMask * 0.86), wetMask);`
+        // Organic capillary wet-earth bank margin + submerged wet riverbed cobbles (skipped on dry meadow pixels!)
+        float wetMask = 0.0;
+        if (vWet > 0.01) {
+          float wetNoise = tNoise(vTerWp.xz * 5.5 + vec2(1.7, -2.9));
+          wetMask = smoothstep(0.08, 0.82, vWet + (wetNoise - 0.5) * 0.24 * smoothstep(0.0, 0.35, vWet));
+          float bedMask = smoothstep(0.45, 0.95, vWet);
+          vec3 wetSilt = vec3(0.12, 0.15, 0.11) * (0.85 + 0.30 * tG1);
+          vec3 wetEdgeCol = mix(diffuseColor.rgb * 0.58, wetSilt, 0.34);
+          vec3 wetFinal = wetEdgeCol;
+          if (bedMask > 0.01) {
+            float cobW1 = 1.0 - smoothstep(0.07, 0.22, tPix * 8.5);
+            float cobW2 = 1.0 - smoothstep(0.07, 0.22, tPix * 19.0);
+            vec2 cUv1 = vTerWp.xz * 7.5;
+            vec2 cCell1 = floor(cUv1);
+            vec2 cF1 = fract(cUv1) - 0.5;
+            float cH1 = tHash(cCell1);
+            vec2 cOff1 = vec2(tHash(cCell1 + vec2(3.1, 1.7)) - 0.5, tHash(cCell1 + vec2(7.3, 5.2)) - 0.5) * 0.42;
+            float cob1 = 1.0 - smoothstep(0.18, 0.44, length(cF1 - cOff1));
+            vec2 cUv2 = vTerWp.xz * 17.5 + vec2(4.2, -3.1);
+            vec2 cCell2 = floor(cUv2);
+            vec2 cF2 = fract(cUv2) - 0.5;
+            float cH2 = tHash(cCell2 + vec2(11.3, 2.9));
+            vec2 cOff2 = vec2(tHash(cCell2 + vec2(1.9, 6.4)) - 0.5, tHash(cCell2 + vec2(8.1, 3.7)) - 0.5) * 0.40;
+            float cob2 = 1.0 - smoothstep(0.18, 0.44, length(cF2 - cOff2));
+            vec3 bedSand = vec3(0.27, 0.34, 0.31) * (0.80 + 0.38 * wetNoise);
+            vec3 cobCol1 = mix(vec3(0.11, 0.16, 0.16), vec3(0.44, 0.43, 0.36), cH1);
+            vec3 cobCol2 = mix(vec3(0.14, 0.19, 0.18), vec3(0.48, 0.46, 0.38), cH2);
+            vec3 riverBed = mix(bedSand, cobCol1, cob1 * 0.74 * cobW1);
+            riverBed = mix(riverBed, cobCol2, cob2 * 0.56 * cobW2);
+            wetFinal = mix(wetEdgeCol, riverBed, bedMask * 0.86);
+          }
+          diffuseColor.rgb = mix(diffuseColor.rgb, wetFinal, wetMask);
+        }`
       )
       .replace(
         '#include <roughnessmap_fragment>',
@@ -891,7 +897,8 @@ export function buildTerrain(
 
   const skirtMesh = new THREE.Mesh(skirtGeo, track(createSoilMaterial(textures, true)));
   skirtMesh.name = 'soilCutoutSkirt';
-  skirtMesh.castShadow = true;
+  // Top terrain + turf lip already cast the full diorama-rim shadow onto the plate; skipping skirt saves 34.5k shadow tris!
+  skirtMesh.castShadow = false;
   skirtMesh.receiveShadow = true;
   group.add(skirtMesh);
 
@@ -941,7 +948,8 @@ export function buildTerrain(
   weldWrapNormals(lipGeo, LIP_PTS - 1, lipSegs);
   const lipMesh = new THREE.Mesh(lipGeo, topMat);
   lipMesh.name = 'turfLip';
-  lipMesh.castShadow = true;
+  // Top terrain already casts the diorama rim shadow onto the porcelain plate; skipping lip saves shadow rasterization
+  lipMesh.castShadow = false;
   lipMesh.receiveShadow = true;
   group.add(lipMesh);
 

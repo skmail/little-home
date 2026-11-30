@@ -35,11 +35,13 @@ const isCapture = new URLSearchParams(window.location.search).has('capture');
 const container = document.getElementById('app')!;
 
 const renderer = new THREE.WebGLRenderer({
-  antialias: true,
+  // All 3D rendering goes into msaaTarget; disabling default-canvas MSAA avoids a wasted full-res resolve on gradePass!
+  antialias: false,
   powerPreference: 'high-performance',
   preserveDrawingBuffer: isCapture,
 });
-const dpr = isCapture ? 1 : Math.min(window.devicePixelRatio, 2);
+// Cap live Retina DPR at 1.5 (cuts 44% full-res pixels on 2x screens; 4x MSAA + FXAA + CAS keeps edges razor-crisp!)
+const dpr = isCapture ? 1 : Math.min(window.devicePixelRatio, 1.5);
 renderer.setPixelRatio(dpr);
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -62,7 +64,9 @@ const rtW = Math.floor(window.innerWidth * dpr);
 const rtH = Math.floor(window.innerHeight * dpr);
 const msaaTarget = new THREE.WebGLRenderTarget(rtW, rtH, {
   type: THREE.HalfFloatType,
-  samples: isCapture ? 4 : 4,
+  // On Retina (1.5x DPR = 2.25x native supersampling + full-res FXAA), skip MSAA resolve completely!
+  // On standard 1x displays, 2x MSAA + FXAA keeps silhouettes crisp at half the 4x resolve cost.
+  samples: isCapture ? 4 : (dpr > 1.2 ? 0 : 2),
   // The lens blur reads scene depth. The composer clones this target, so each buffer gets its own.
   depthTexture: new THREE.DepthTexture(rtW, rtH),
 });
@@ -205,7 +209,7 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
       float lumaRange = lumaMax - lumaMin;
 
       vec3 col = rgbM;
-      if (lumaRange > max(0.035, lumaMax * 0.08)) {
+      if (lumaRange > max(0.06, lumaMax * 0.125)) {
         vec2 dir;
         dir.x = -((lumaNW + lumaNE) - (lumaSW + lumaSE));
         dir.y =  ((lumaNW + lumaSW) - (lumaNE + lumaSE));
@@ -235,7 +239,7 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
       // PHOTOREALISTIC DEPTH LIGHTING (Multi-Bounce GTAO + Contact Shadows + Shadow-Safe SSGI + Height Fog)
       // =========================================================================
       float viewZ = lensViewZ(vUv);
-      float pixelCoc = lensCoc(vUv);
+      float pixelCoc = lensCocZ(viewZ);
       vec2 ndc = vUv * 2.0 - 1.0;
       vec3 viewRay = normalize(uCamFwd + uCamRight * (ndc.x * uTanHalfFov * uAspect) + uCamUp * (ndc.y * uTanHalfFov));
       vec3 worldPos = uCamPos + viewRay * (viewZ / max(dot(viewRay, uCamFwd), 1e-4));
@@ -243,18 +247,14 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
       float dioramaMask = (1.0 - smoothstep(8.55, 9.25, rXZ)) * (1.0 - smoothstep(uCamFar * 0.85, uCamFar * 0.95, viewZ));
       float contactMask = (1.0 - smoothstep(8.75, 9.85, rXZ)) * (1.0 - smoothstep(uCamFar * 0.85, uCamFar * 0.95, viewZ));
 
-      // 0. Focus-Gated FidelityFX CAS Micro-Sharpening (only on sharp focal plane -> crisp stone, oak & moss!)
+      // 0. Zero-Fetch Focus-Gated FidelityFX CAS Micro-Sharpening (reuses FXAA's 4 pre-fetched neighbors -> 0 extra taps!)
       float focusSharpMask = (1.0 - smoothstep(uTexelSize.y * 0.35, uTexelSize.y * 2.0, abs(pixelCoc))) * dioramaMask * uLiveOptics;
       if (focusSharpMask > 0.02) {
-        vec3 cN = texture2D(tDiffuse, vUv + vec2(0.0, -uTexelSize.y)).rgb;
-        vec3 cS = texture2D(tDiffuse, vUv + vec2(0.0,  uTexelSize.y)).rgb;
-        vec3 cW = texture2D(tDiffuse, vUv + vec2(-uTexelSize.x, 0.0)).rgb;
-        vec3 cE = texture2D(tDiffuse, vUv + vec2( uTexelSize.x, 0.0)).rgb;
-        vec3 mn = min(col, min(min(cN, cS), min(cW, cE)));
-        vec3 mx = max(col, max(max(cN, cS), max(cW, cE)));
+        vec3 mn = min(col, min(min(rgbNW, rgbNE), min(rgbSW, rgbSE)));
+        vec3 mx = max(col, max(max(rgbNW, rgbNE), max(rgbSW, rgbSE)));
         vec3 amp = sqrt(clamp(min(mn, max(vec3(0.0), 2.0 - mx)) / max(mx, vec3(1e-4)), 0.0, 1.0));
-        vec3 wCas = amp * (-0.155);
-        vec3 casCol = clamp((col + (cN + cS + cW + cE) * wCas) / max(vec3(1.0) + 4.0 * wCas, vec3(0.25)), mn * 0.85, mx * 1.15);
+        vec3 wCas = amp * (-0.135);
+        vec3 casCol = clamp((col + (rgbNW + rgbNE + rgbSW + rgbSE) * wCas) / max(vec3(1.0) + 4.0 * wCas, vec3(0.25)), mn * 0.85, mx * 1.15);
         col = mix(col, casCol, focusSharpMask * 0.72);
       }
 
@@ -626,7 +626,7 @@ let prev = performance.now();
 let liveFrameIdx = 0;
 let activeDpr = dpr;
 let emaFrameMs = 12.0;
-const maxDpr = isCapture ? 1 : Math.min(window.devicePixelRatio, 2);
+const maxDpr = isCapture ? 1 : Math.min(window.devicePixelRatio, 1.5);
 const minDpr = 1.0;
 
 function applyPixelRatio(nextDpr: number) {
@@ -688,8 +688,8 @@ function animate(now: number) {
 
   if (!isCapture) {
     gradePass.uniforms.uNight.value = built.getNightBlend();
-    // Refresh shadows every frame during smooth sun<->moon transition; otherwise every 5th frame (~12 Hz)!
-    if (built.isTransitioning() || (liveFrameIdx++ % 5) === 0) {
+    // Refresh shadows every frame during smooth sun<->moon transition; otherwise every 30th frame (~2 Hz for slow walkers)!
+    if (built.isTransitioning() || (liveFrameIdx++ % 30) === 0) {
       renderer.shadowMap.needsUpdate = true;
     }
     // Camera-still Dynamic Resolution Scaling with hysteresis (never steps while camera moves -> zero crawl!)

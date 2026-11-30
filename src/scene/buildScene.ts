@@ -135,7 +135,8 @@ export function buildScene(aspect: number, renderer: THREE.WebGLRenderer): Built
   const key = new THREE.DirectionalLight(L.keyColor, L.keyIntensity);
   key.position.set(...L.keyPosition);
   key.castShadow = true;
-  key.shadow.mapSize.set(2048, 2048);
+  // 1536x1536 over tight +/-9.8m frustum = 1.27 cm/texel (44% fewer shadow texels; Screen-Space Contact Shadows handle micro-detail!)
+  key.shadow.mapSize.set(1536, 1536);
   key.shadow.camera.near = 4;
   key.shadow.camera.far = 44;
   key.shadow.camera.left = -9.8;

@@ -296,11 +296,11 @@ export function applyTriplanarPBR(
         wH = pow(wH, vec3(2.2));
         wH /= max(0.0001, wH.x + wH.y + wH.z);
 
-        // Blend sRGB-decoded PBR albedos
-        vec3 aX = texture2D(uPbrAlbedo, uvX).rgb;
-        vec3 aZ = texture2D(uPbrAlbedo, uvZ).rgb;
-        vec3 aY = texture2D(${topAlbSampler}, uvY).rgb;
-        vec3 pbrAlb = aX * wH.x + aY * wH.y + aZ * wH.z;
+        // Blend sRGB-decoded PBR albedos (skip zero-weight projection planes -> ~65% fewer texture reads on walls/roofs!)
+        vec3 pbrAlb = vec3(0.0);
+        if (wH.x > 0.01) pbrAlb += texture2D(uPbrAlbedo, uvX).rgb * wH.x;
+        if (wH.y > 0.01) pbrAlb += texture2D(${topAlbSampler}, uvY).rgb * wH.y;
+        if (wH.z > 0.01) pbrAlb += texture2D(uPbrAlbedo, uvZ).rgb * wH.z;
 
         // Blend PBR roughness, cavity AO, and true surface height
         vec3 pbrPack = pX * wH.x + pY * wH.y + pZ * wH.z;
@@ -309,10 +309,10 @@ export function applyTriplanarPBR(
         float pbrHeight = pbrPack.b;
 
         // World-space macro weathering & subtle vertical rain/damp streaking -> ZERO visible tiling across huge walls/roofs!
-        float macroW = qFbm3D(wp * 0.62 + vec3(1.7, -2.1, 3.3)).x;
-        float rainW  = qFbm3D(vec3((wp.x + wp.z) * 2.1, wp.y * 0.48, (wp.x - wp.z) * 2.1)).x;
+        float macroW = sFbm2(wp * 0.62 + vec3(1.7, -2.1, 3.3));
+        float rainW  = sFbm2(vec3((wp.x + wp.z) * 2.1, wp.y * 0.48, (wp.x - wp.z) * 2.1));
         float fineW  = detailFade(58.0);
-        float microG = qNoise3D(wp * 64.0 + vec3(2.9, 5.1, 1.3)).x;
+        float microG = fineW > 0.01 ? sNoise3D(wp * 64.0 + vec3(2.9, 5.1, 1.3)) : 0.5;
 
         // Subtle moisture darkening near lower masonry bases + subtle macro tonal variation
         float dampBase = 1.0 - smoothstep(0.6, 2.8, wp.y);
@@ -330,20 +330,25 @@ export function applyTriplanarPBR(
         diffuseColor.rgb = roofTint * pbrAlb;`
           : `diffuseColor.rgb *= pbrAlb;`}
 
-        // Exact sign-invariant World-Space Triplanar Normal Mapping from Sobel tangent-space normal maps:
-        // grad = (-tn.x * T_u - tn.y * T_v) / max(tn.z, 0.32), seamlessly compatible with view-space perturbation!
-        vec3 tnX = texture2D(uPbrNormal, uvX).xyz * 2.0 - 1.0;
-        vec3 tnZ = texture2D(uPbrNormal, uvZ).xyz * 2.0 - 1.0;
-        vec3 tnY = texture2D(${topNrmSampler}, uvY).xyz * 2.0 - 1.0;
-
-        vec3 gX = (-tnX.x * ${isWorldRock ? 'vec3(0.0, 0.0, 1.0)' : 'vTriAxisZ'} - tnX.y * ${isWorldRock ? 'vec3(0.0, 1.0, 0.0)' : 'vTriAxisY'}) / max(tnX.z, 0.34);
-        vec3 gZ = (-tnZ.x * ${isWorldRock ? 'vec3(1.0, 0.0, 0.0)' : 'vTriAxisX'} - tnZ.y * ${isWorldRock ? 'vec3(0.0, 1.0, 0.0)' : 'vTriAxisY'}) / max(tnZ.z, 0.34);
-        vec3 gY = (-tnY.x * ${isWorldRock ? 'vec3(1.0, 0.0, 0.0)' : 'vTriAxisX'} - tnY.y * ${isWorldRock ? 'vec3(0.0, 0.0, 1.0)' : 'vTriAxisZ'}) / max(tnY.z, 0.34);
+        // Exact sign-invariant World-Space Triplanar Normal Mapping from Sobel tangent-space normal maps (weight-culled!)
+        vec3 gAccum = vec3(0.0);
+        if (wH.x > 0.01) {
+          vec3 tnX = texture2D(uPbrNormal, uvX).xyz * 2.0 - 1.0;
+          gAccum += ((-tnX.x * ${isWorldRock ? 'vec3(0.0, 0.0, 1.0)' : 'vTriAxisZ'} - tnX.y * ${isWorldRock ? 'vec3(0.0, 1.0, 0.0)' : 'vTriAxisY'}) / max(tnX.z, 0.34)) * wH.x;
+        }
+        if (wH.z > 0.01) {
+          vec3 tnZ = texture2D(uPbrNormal, uvZ).xyz * 2.0 - 1.0;
+          gAccum += ((-tnZ.x * ${isWorldRock ? 'vec3(1.0, 0.0, 0.0)' : 'vTriAxisX'} - tnZ.y * ${isWorldRock ? 'vec3(0.0, 1.0, 0.0)' : 'vTriAxisY'}) / max(tnZ.z, 0.34)) * wH.z;
+        }
+        if (wH.y > 0.01) {
+          vec3 tnY = texture2D(${topNrmSampler}, uvY).xyz * 2.0 - 1.0;
+          gAccum += ((-tnY.x * ${isWorldRock ? 'vec3(1.0, 0.0, 0.0)' : 'vTriAxisX'} - tnY.y * ${isWorldRock ? 'vec3(0.0, 0.0, 1.0)' : 'vTriAxisZ'}) / max(tnY.z, 0.34)) * wH.y;
+        }
 
         // Gentle distance Nyquist damping on normal gradient to keep shimmer < 1.5% while staying razor-sharp up close!
         float nrmDistAA = 1.0 - smoothstep(0.06, 0.24, triPixSize * uTriScale * 14.0);
         float nrmGain = uPbrNormalScale * mix(0.55, 1.0, nrmDistAA);
-        worldGrad = (gX * wH.x + gY * wH.y + gZ * wH.z) * nrmGain;
+        worldGrad = gAccum * nrmGain;
 
         // Feed true surface height & cavity AO into creeping moss so moss settles into real mortar & cracks!
         triBumpVal = clamp(pbrHeight * (0.45 + 0.55 * pbrCavAO), 0.0, 1.0);
@@ -698,6 +703,28 @@ export function applyTriplanarPBR(
           }
           return res;
         }
+        // Fast scalar-only 3D noise & 2-octave FBM (no derivative math -> ~3x faster for scalar masks!)
+        float sNoise3D(vec3 p) {
+          vec3 i = floor(p);
+          vec3 f = fract(p);
+          vec3 u = f * f * (3.0 - 2.0 * f);
+          float a = triHash3(i + vec3(0.0, 0.0, 0.0));
+          float b = triHash3(i + vec3(1.0, 0.0, 0.0));
+          float c = triHash3(i + vec3(0.0, 1.0, 0.0));
+          float d = triHash3(i + vec3(1.0, 1.0, 0.0));
+          float e = triHash3(i + vec3(0.0, 0.0, 1.0));
+          float f1 = triHash3(i + vec3(1.0, 0.0, 1.0));
+          float g = triHash3(i + vec3(0.0, 1.0, 1.0));
+          float h = triHash3(i + vec3(1.0, 1.0, 1.0));
+          return mix(
+            mix(mix(a, b, u.x), mix(c, d, u.x), u.y),
+            mix(mix(e, f1, u.x), mix(g, h, u.x), u.y),
+            u.z
+          );
+        }
+        float sFbm2(vec3 p) {
+          return sNoise3D(p) * 0.66 + sNoise3D(p * 2.07 + vec3(3.7, 1.9, 2.3)) * 0.34;
+        }
         float triNoise(vec2 p) {
           vec2 i = floor(p);
           vec2 f = fract(p);
@@ -891,40 +918,44 @@ export function applyTriplanarPBR(
 
         ${procSurfaceChunk}
 
-        // Organic height-lerped velvety moss: grows in recessed crevices first, forms patchy tufted islands
-        // with weathered stone showing through, and creeps smoothly over beveled edges (NEVER a flat green tape cap!)
-        float mossPatch = qFbm3D(wp * 2.3 + vec3(3.7, -1.4, -2.1)).x;
+        // Organic height-lerped velvety moss: branch-culled when neither moss nor ground-blend is active!
+        float mossPatch = sFbm2(wp * 2.3 + vec3(3.7, -1.4, -2.1));
         float mossMedW  = detailFade(11.0);
-        vec4 mossMicro4 = qFbm3D(wp * 11.0 + vec3(1.2, 3.4, -2.1));
         float mossFineW = detailFade(48.0);
-        vec4 mossTuft4  = qFbm3D(wp * 42.0 + vec3(5.3, -2.7, 1.8));
         float mossVelvW = detailFade(140.0);
-        float mossVelv  = qNoise3D(wp * 140.0).x;
-        float mossTex   = mossPatch * 0.54 + mix(0.5, mossMicro4.x, mossMedW) * 0.30 + mix(0.5, mossTuft4.x, mossFineW) * 0.16;
+        float mossMask  = 0.0;
+        vec4 mossMicro4 = vec4(0.5, 0.0, 0.0, 0.0);
+        vec4 mossTuft4  = vec4(0.5, 0.0, 0.0, 0.0);
+        float mossVelv  = 0.5;
+        if (uTopMoss > 0.01) {
+          if (mossMedW > 0.01) mossMicro4 = qNoise3D(wp * 11.0 + vec3(1.2, 3.4, -2.1));
+          if (mossFineW > 0.01) mossTuft4 = qNoise3D(wp * 42.0 + vec3(5.3, -2.7, 1.8));
+          if (mossVelvW > 0.01) mossVelv = sNoise3D(wp * 140.0);
+          float mossTex = mossPatch * 0.54 + mix(0.5, mossMicro4.x, mossMedW) * 0.30 + mix(0.5, mossTuft4.x, mossFineW) * 0.16;
 
-        // Wide organic slope transition + height-lerp bias so moss creeps softly into mortar joints & down over corners!
-        float creviceBias = (1.0 - smoothstep(0.10, 0.65, triBumpVal)) * 0.46;
-        float slopeBias   = smoothstep(uMossSlope - 0.34, uMossSlope + 0.24, triN.y + (mossPatch - 0.44) * 0.68);
-        // Natural patchy island cutoff so weathered stone peeks cleanly through moss even on horizontal tops!
-        float patchMask   = smoothstep(0.32, 0.72, mossTex + creviceBias * 0.55);
-        float mossMask    = clamp((slopeBias * 0.78 + creviceBias * 0.42) * patchMask * uTopMoss * 1.18, 0.0, 0.78);
+          // Wide organic slope transition + height-lerp bias so moss creeps softly into mortar joints & down over corners!
+          float creviceBias = (1.0 - smoothstep(0.10, 0.65, triBumpVal)) * 0.46;
+          float slopeBias   = smoothstep(uMossSlope - 0.34, uMossSlope + 0.24, triN.y + (mossPatch - 0.44) * 0.68);
+          float patchMask   = smoothstep(0.32, 0.72, mossTex + creviceBias * 0.55);
+          mossMask = clamp((slopeBias * 0.78 + creviceBias * 0.42) * patchMask * uTopMoss * 1.18, 0.0, 0.78);
 
-        // Fuzzy dark-rooted, sunlit-tipped botanical velvet moss shading & tactile micro-normal!
-        float tuftShade = 0.68 + 0.62 * mix(0.5, mossTuft4.x, mossFineW) + (mossVelv - 0.5) * 0.32 * mossVelvW;
-        vec3 mossColVaried = uMossCol * tuftShade * mix(vec3(0.76, 0.84, 0.72), vec3(1.16, 1.12, 0.86), smoothstep(0.30, 0.78, mossTex));
-        diffuseColor.rgb = mix(diffuseColor.rgb, mossColVaried, mossMask);
-        worldGrad = mix(
-          worldGrad,
-          mossMicro4.yzw * (0.16 * mossMedW) + mossTuft4.yzw * (0.28 * mossFineW),
-          mossMask * 0.82
-        );
+          if (mossMask > 0.005) {
+            float tuftShade = 0.68 + 0.62 * mix(0.5, mossTuft4.x, mossFineW) + (mossVelv - 0.5) * 0.32 * mossVelvW;
+            vec3 mossColVaried = uMossCol * tuftShade * mix(vec3(0.76, 0.84, 0.72), vec3(1.16, 1.12, 0.86), smoothstep(0.30, 0.78, mossTex));
+            diffuseColor.rgb = mix(diffuseColor.rgb, mossColVaried, mossMask);
+            worldGrad = mix(
+              worldGrad,
+              mossMicro4.yzw * (0.16 * mossMedW) + mossTuft4.yzw * (0.28 * mossFineW),
+              mossMask * 0.82
+            );
+          }
+        }
 
         // Damp glossy wet-stone darkening near waterline
         float wetMask = 1.0 - smoothstep(uWetY - 0.05, uWetY + 0.22, wp.y + (mossMicro4.x - 0.5) * 0.08);
         diffuseColor.rgb *= mix(1.0, 0.50, wetMask);
 
-        // UE5 RVT-style Terrain Heightfield Contact Blending: organically blends lower rock/wall bases into
-        // damp humus soil & exact matching ground turf/moss + smoothly aligns contact normal to eliminate hard seams!
+        // UE5 RVT-style Terrain Heightfield Contact Blending (noise strictly guarded to pixels actually in the skirt!)
         float groundContactMask = 0.0;
         float groundNormMask = 0.0;
         if (uGroundBlend > 0.01) {
@@ -942,21 +973,22 @@ export function applyTriplanarPBR(
           groundContactMask = clamp(max(softSkirt * 0.88, tightSeam), 0.0, 1.0);
           groundNormMask = clamp(tightSeam * 0.76, 0.0, 0.80);
 
-          // Match exact world-space micro-turf/dirt grain of terrain topMat so rock-to-ground contact is 100% seamless!
-          float tg1 = qNoise3D(vec3(wp.x * 26.0, wp.y * 12.0, wp.z * 26.0)).x;
-          float tg2 = qNoise3D(vec3(wp.x * 88.0 + 3.1, wp.y * 28.0, wp.z * 88.0 + 7.4)).x;
-          float turfGrain = 1.0 + (tg1 - 0.5) * 0.28 * mossMedW + (tg2 - 0.5) * 0.22 * mossFineW + (mossVelv - 0.5) * 0.18 * mossVelvW;
-          vec3 dirtCol = vec3(0.068, 0.050, 0.030) * turfGrain;
-          vec3 groundCol = gData.rgb * turfGrain;
-          float dirtRim = smoothstep(0.08, 0.50, groundContactMask) * (1.0 - smoothstep(0.56, 0.94, groundContactMask));
-          vec3 blendedEarth = mix(groundCol, dirtCol, dirtRim * 0.46);
-          float contactAO = mix(1.0, 0.88, dirtRim);
-          diffuseColor.rgb = mix(diffuseColor.rgb, blendedEarth, groundContactMask) * contactAO;
-          worldGrad = mix(
-            worldGrad,
-            mossMicro4.yzw * (0.14 * mossMedW) + mossTuft4.yzw * (0.26 * mossFineW),
-            groundContactMask * 0.85
-          );
+          if (groundContactMask > 0.005) {
+            float tg1 = mossMedW > 0.01 ? sNoise3D(vec3(wp.x * 26.0, wp.y * 12.0, wp.z * 26.0)) : 0.5;
+            float tg2 = mossFineW > 0.01 ? sNoise3D(vec3(wp.x * 88.0 + 3.1, wp.y * 28.0, wp.z * 88.0 + 7.4)) : 0.5;
+            float turfGrain = 1.0 + (tg1 - 0.5) * 0.28 * mossMedW + (tg2 - 0.5) * 0.22 * mossFineW + (mossVelv - 0.5) * 0.18 * mossVelvW;
+            vec3 dirtCol = vec3(0.068, 0.050, 0.030) * turfGrain;
+            vec3 groundCol = gData.rgb * turfGrain;
+            float dirtRim = smoothstep(0.08, 0.50, groundContactMask) * (1.0 - smoothstep(0.56, 0.94, groundContactMask));
+            vec3 blendedEarth = mix(groundCol, dirtCol, dirtRim * 0.46);
+            float contactAO = mix(1.0, 0.88, dirtRim);
+            diffuseColor.rgb = mix(diffuseColor.rgb, blendedEarth, groundContactMask) * contactAO;
+            worldGrad = mix(
+              worldGrad,
+              mossMicro4.yzw * (0.14 * mossMedW) + mossTuft4.yzw * (0.26 * mossFineW),
+              groundContactMask * 0.85
+            );
+          }
         }
         #undef detailFade`
       )

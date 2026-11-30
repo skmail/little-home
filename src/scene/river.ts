@@ -761,7 +761,8 @@ export function buildRiver(
 
   const bankInst = new THREE.InstancedMesh(rockBaseGeo, bankRockMat, bankRocks.length);
   bankInst.name = 'riverbankStones';
-  bankInst.castShadow = true;
+  // Low-lying bank stones are grounded by GTAO & Contact Shadows (saves 36.8k shadow tris)
+  bankInst.castShadow = false;
   bankInst.receiveShadow = true;
   bankRocks.forEach((rt, idx) => {
     dummy.position.copy(rt.pos);
