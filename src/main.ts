@@ -9,7 +9,11 @@ import { createSpatialAudio, type SpatialAudioSystem } from './scene/audio';
 import { createCozyMusic, type CozyMusicSystem } from './scene/music';
 import { LENS_COC_GLSL, LENS_VERT, LensBlurPass } from './lens';
 import { UnrealDepthLightingPass } from './unrealDepthLight';
+import { HybridShadowSystem, installHybridPCSSShadowChunk } from './scene/hybridShadows';
 import { SCENE_PARAMS } from './scene/params';
+
+// Install our custom 1-tap early-out Contact-Hardening PCSS shadow shader chunk BEFORE materials compile!
+installHybridPCSSShadowChunk();
 
 declare global {
   interface Window {
@@ -49,8 +53,11 @@ renderer.outputColorSpace = THREE.SRGBColorSpace;
 // (eliminates Three.js's separate full-res OutputPass draw call & texture copy every frame!)
 renderer.toneMapping = THREE.NoToneMapping;
 renderer.shadowMap.enabled = true;
-// Variance Shadow Maps (VSM): 1-tap hardware-filtered separable Gaussian shadow blur -> velvety soft plate shadows + 60 FPS updates!
-renderer.shadowMap.type = THREE.VSMShadowMap;
+// Custom Hybrid Static+Dynamic Contact-Hardening PCSS Shadow Engine uses BasicShadowMap's sampler2D slot
+// with our globally patched ShaderChunk.shadowmap_pars_fragment (autoUpdate stays false; HybridShadowSystem drives updates!)
+renderer.shadowMap.type = THREE.BasicShadowMap;
+renderer.shadowMap.autoUpdate = false;
+renderer.shadowMap.needsUpdate = false;
 // Count draw calls over the whole composer chain, not only its last full-screen pass.
 renderer.info.autoReset = false;
 container.appendChild(renderer.domElement);
@@ -354,16 +361,17 @@ const gradePass = new ShaderPass(CinematicGradeShader);
 composer.addPass(gradePass);
 
 
+// Custom Hybrid Static+Dynamic Contact-Hardening PCSS Shadow System:
+//   - Static casters render ONCE on startup + during Day<->Night shifts (0.00 ms/frame steady state!)
+//   - Dynamic casters (waterwheel, sheep, grandfather, swaying foliage) render EVERY frame at 60 FPS!
+const hybridShadows = new HybridShadowSystem(built.scene, built.keyLight);
+
+// Initial full static+dynamic shadow pass + shader compilation warm-up render
+hybridShadows.update(renderer, true);
 renderer.compile(built.scene, built.camera);
-// Initial shadow pass + warm-up render
-renderer.shadowMap.autoUpdate = true;
 composer.render();
 const genTimeMs = performance.now() - t0;
 
-// In capture mode freeze shadow map; in live mode throttle shadow updates (every 5th frame = 12Hz for slow walkers,
-// cutting ~80% of live GPU shadow rasterization cost on a 99.8% static world!).
-renderer.shadowMap.autoUpdate = false;
-renderer.shadowMap.needsUpdate = true;
 if (isCapture) {
   composer.render();
 }
@@ -691,9 +699,11 @@ function animate(now: number) {
 
   if (!isCapture) {
     gradePass.uniforms.uNight.value = built.getNightBlend();
-    // Refresh VSM shadows every frame (60 FPS silky-smooth waterwheel & sheep shadows — cheap at 1024x1024!)
+    // Update Hybrid PCSS Shadows EVERY frame at 60 FPS:
+    //   - Rebuilds static depth ONLY while sun/moon moves during Day<->Night transitions
+    //   - Always updates dynamic casters (spinning waterwheel, sheep, grandfather, swaying trees) at 60 FPS!
     liveFrameIdx++;
-    renderer.shadowMap.needsUpdate = true;
+    hybridShadows.update(renderer, built.isTransitioning());
     // Camera-still Dynamic Resolution Scaling with hysteresis (never steps while camera moves -> zero crawl!)
     if (rawMs > 2 && rawMs < 80) {
       emaFrameMs = emaFrameMs * 0.92 + rawMs * 0.08;

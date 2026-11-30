@@ -14,6 +14,7 @@ import { WIND_UNIFORMS } from './wind';
 export interface BuiltScene {
   scene: THREE.Scene;
   camera: THREE.PerspectiveCamera;
+  keyLight: THREE.DirectionalLight;
   update: (time: number, dt: number) => void;
   toggleDayNight: () => boolean;
   isNightTarget: () => boolean;
@@ -320,6 +321,7 @@ export function buildScene(aspect: number, renderer: THREE.WebGLRenderer): Built
   return {
     scene,
     camera,
+    keyLight: key,
     toggleDayNight: () => {
       targetNight = targetNight === 1 ? 0 : 1;
       return targetNight === 1;

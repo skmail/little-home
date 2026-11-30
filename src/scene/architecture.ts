@@ -1229,14 +1229,17 @@ export function buildArchitecture(
 
   // Waterwheel on right (+X) gable wall (cleanly aligned with overshot flume, clear of roof bargeboard!)
   const wheelGroup = new THREE.Group();
+  wheelGroup.name = 'millWaterwheel';
   wheelGroup.position.set(wmW * 0.5 + 0.195, 0.52, 0.06);
   const wheelR = 0.52;
   const wheelRimGeo = track(new THREE.TorusGeometry(wheelR, 0.036, 7, 20));
   wheelRimGeo.rotateY(Math.PI / 2);
   const rim1 = new THREE.Mesh(wheelRimGeo, woodMat);
   rim1.position.x = -0.07;
+  rim1.castShadow = true;
   const rim2 = new THREE.Mesh(wheelRimGeo, woodMat);
   rim2.position.x = 0.07;
+  rim2.castShadow = true;
   wheelGroup.add(rim1, rim2);
 
   // Instanced spokes + paddles + axle in 1 draw call!
