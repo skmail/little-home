@@ -54,15 +54,18 @@ export const LENS_COC_GLSL = /* glsl */ `
     float rawOff = (z - vFocusDist) / max(z, 0.38);
     float aOff = abs(rawOff);
 
-    // Wide C2 Hermite focus roll-in: keeps the smart-AF subject tack-sharp, opens smoothly into rich hex bokeh!
-    float nearBoost = rawOff < 0.0 ? 0.56 : 1.0;
+    // Wide C2 Hermite focus roll-in: keeps the smart-AF subject tack-sharp, opens smoothly into rich background hex bokeh
+    // while keeping foreground (near-field) blur restrained & refined (never an unreadable Vaseline smear!)
+    float nearBoost = rawOff < 0.0 ? 0.30 : 1.0;
     float motionWiden = 1.0 + uMotionSoften * 0.24;
     float focusWindow = max(0.16, (uFocusRange * motionWiden) / mix(1.0, macro, 0.42));
-    float ramp = smoothstep(focusWindow * 0.20, focusWindow * 2.15, aOff);
+    // Give foreground objects a slightly wider comfortable sharp zone before gentle optical softening begins
+    float sideWindow = rawOff < 0.0 ? focusWindow * 1.25 : focusWindow;
+    float ramp = smoothstep(sideWindow * 0.22, sideWindow * 2.25, aOff);
     float smoothOff = aOff * ramp * ramp * (3.0 - 2.0 * ramp) * nearBoost;
 
     float apertureEff = uAperture * mix(1.0, 0.86, uMotionSoften);
-    float maxSide = rawOff < 0.0 ? lim * 0.76 : lim;
+    float maxSide = rawOff < 0.0 ? lim * 0.44 : lim;
     return sign(rawOff) * clamp(smoothOff * apertureEff * macro * uDofStrength, 0.0, maxSide);
   }
 
@@ -480,22 +483,25 @@ export class LensBlurPass extends Pass {
             vec4 tap = texture2D(tSrc, uv);
 
             float tapNear = max(-tap.a, 0.0);
-            float nearMask = smoothstep(uTexel.y * 0.55, uTexel.y * 2.6, tapNear);
-            // Strictly zero weight outside the foreground object's true CoC radius -> eliminates bloated halo shells!
+            float nearMask = smoothstep(uTexel.y * 0.65, uTexel.y * 3.0, tapNear);
+            // Scatter-normalized 1D optical coverage (1/R weighting): gives 1.0 inside any near object,
+            // 0.5 smoothly across its silhouette edge, and 0.0 past its true CoC radius -> ZERO hard cutout edge!
             float reach = smoothstep(0.0, margin, tapNear - dist) * nearMask;
+            float scatterNorm = clamp(uNearRadius / max(tapNear, uNearRadius * 0.28), 1.0, 3.6);
+            float covTap = reach * scatterNorm;
 
             float pk = max(max(tap.r, tap.g), tap.b);
             float hiBoost = smoothstep(0.76, 1.95, pk);
-            float weight = reach * (1.0 + 1.15 * hiBoost);
+            float weight = covTap * (1.0 + 0.95 * hiBoost);
 
             sumCol += tap.rgb * weight;
             sumW += weight;
-            covSum += reach;
+            covSum += covTap;
           }
 
           vec3 col = sumW > 1e-4 ? (sumCol / sumW) : vec3(0.0);
-          // Store TRUE area-fraction coverage (0..1) instead of dilated max-CoC -> smooth translucent optical edge!
-          float covFrac = covSum / float(${HEX_AXIS_TAPS});
+          // True normalized 1D coverage fraction (0..1) -> seamless translucent edge feathering in hexCombine!
+          float covFrac = clamp(covSum / float(${HEX_AXIS_TAPS}), 0.0, 1.0);
           gl_FragColor = vec4(col, covFrac);
         }
       `,
@@ -550,7 +556,7 @@ export class LensBlurPass extends Pass {
           return vec4(sumCol, sumW);
         }
 
-        // Near-field rhombus sweep: 12 taps along paired 60° axis -> smooth halo-free 432-sample foreground bokeh!
+        // Near-field rhombus sweep: uniform hexagonal aperture area coverage (ZERO binary cutout edge!)
         vec4 sweepNearRhombus(sampler2D tAxis, vec2 dir, float aspectInv, out float covOut) {
           vec2 axisStep = vec2(dir.x * aspectInv, dir.y);
           vec3 sumCol = vec3(0.0);
@@ -561,13 +567,12 @@ export class LensBlurPass extends Pass {
             float dist = frac * uNearRadius;
             vec2 uv = clamp(vUv + axisStep * dist, vec2(0.001), vec2(0.999));
             vec4 tap = texture2D(tAxis, uv);
-            // tap.a is true 1D coverage fraction (0..1); taper smoothly with radial distance so edges feather softly!
-            float radialTap = 1.0 - frac * 0.45;
-            float w = tap.a * radialTap;
+            // Uniform hexagonal lens-pupil area weight -> continuous 1.0 -> 0.5 (edge) -> 0.0 optical feather!
+            float w = tap.a;
 
             float pk = max(max(tap.r, tap.g), tap.b);
             float hiBoost = smoothstep(0.76, 1.95, pk);
-            float weight = w * (1.0 + 1.15 * hiBoost);
+            float weight = w * (1.0 + 0.95 * hiBoost);
 
             sumCol += tap.rgb * weight;
             sumW += weight;
@@ -607,13 +612,42 @@ export class LensBlurPass extends Pass {
           float nearW = nA.a + nB.a + nC.a;
           float avgCov = (cA + cB + cC) / 3.0;
 
-          // Physical translucent optical feathering (no hard opaque cut-out ring around castle/trees/birds!)
-          float selfNear = smoothstep(uTexel.y * 0.55, uTexel.y * 4.8, max(-centre.a, 0.0));
-          float bleedCov = smoothstep(0.015, 0.68, avgCov * 1.35);
-          float nearAlpha = clamp(max(selfNear, bleedCov * 0.88), 0.0, 1.0);
+          // Pure continuous 2D hexagonal aperture coverage:
+          // -> 1.0 deep inside foreground, ~0.50 smoothly across the exact silhouette edge, 0.0 past CoC radius!
+          float nearAlpha = smoothstep(0.01, 0.90, avgCov * 1.18);
           vec3 resolvedNear = nearW > 1e-4 ? (nearSum / nearW) : resolvedFar;
 
-          gl_FragColor = vec4(mix(resolvedFar, resolvedNear, nearAlpha), nearAlpha);
+          // Seamless inner-edge optical translucency: right inside a foreground silhouette (nearAlpha < 0.99),
+          // gather neighboring background pixels across the edge so 1px inside (52% FG + 48% BG) matches
+          // 1px outside (48% FG + 52% BG) continuously with ZERO hard cutout step and ZERO sharp ghost!
+          float selfNear = smoothstep(uTexel.y * 0.55, uTexel.y * 3.2, max(-centre.a, 0.0));
+          if (selfNear > 0.01 && nearAlpha < 0.98) {
+            vec3 bgCol = vec3(0.0);
+            float bgW = 0.0;
+            const vec2 HEX6[6] = vec2[6](
+              vec2( 1.0,  0.0), vec2( 0.5,  0.8660254), vec2(-0.5,  0.8660254),
+              vec2(-1.0,  0.0), vec2(-0.5, -0.8660254), vec2( 0.5, -0.8660254)
+            );
+            for (int r = 1; r <= 2; r++) {
+              float rad = uNearRadius * (float(r) * 0.52);
+              for (int k = 0; k < 6; k++) {
+                vec2 uvB = clamp(vUv + vec2(HEX6[k].x * aspectInv, HEX6[k].y) * rad, vec2(0.001), vec2(0.999));
+                vec4 bTap = texture2D(tPre, uvB);
+                // Only gather unoccluded background/in-focus pixels across the foreground boundary
+                float isBg = 1.0 - smoothstep(uTexel.y * 0.4, uTexel.y * 2.2, max(-bTap.a, 0.0));
+                float wB = isBg * (r == 1 ? 1.0 : 0.65);
+                bgCol += bTap.rgb * wB;
+                bgW += wB;
+              }
+            }
+            if (bgW > 1e-3) {
+              vec3 bgEdge = bgCol / bgW;
+              resolvedNear = mix(resolvedNear, mix(bgEdge, resolvedNear, nearAlpha), selfNear);
+            }
+          }
+
+          float outAlpha = clamp(max(nearAlpha, selfNear), 0.0, 1.0);
+          gl_FragColor = vec4(mix(resolvedFar, resolvedNear, outAlpha), outAlpha);
         }
       `,
       depthWrite: false,
@@ -727,7 +761,7 @@ export class LensBlurPass extends Pass {
       this.uniforms.tFocus.value = this.focusRead.texture;
     }
 
-    const nearRad = Math.min(this.uniforms.uMaxCoc.value * this.uniforms.uDofStrength.value * 0.72, 0.028);
+    const nearRad = Math.min(this.uniforms.uMaxCoc.value * this.uniforms.uDofStrength.value * 0.44, 0.016);
 
     // Pass 1: Prefilter + warm out-of-focus highlight patina
     this.prefilter.uniforms.tDiffuse.value = readBuffer.texture;
