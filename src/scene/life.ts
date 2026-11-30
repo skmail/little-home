@@ -206,14 +206,12 @@ function buildSculptedSheepGeometry(headTilt = 0.28, headTurn = 0.08, seed = 212
  * Handcrafted stitched leather collar + forged cast-bronze alpine sheep bell!
  * Hangs freely right under the sheep's throat so the bronze bell glints in sunlight!
  */
-function buildSheepCollarAndBell(
+/**
+ * Shared geometries & materials for the instanced crimson-leather sheep collars and swinging cast-bronze alpine bells.
+ */
+function createSheepCollarBellAssets(
   track: <T extends { dispose: () => void }>(obj: T) => T
-): { collarGroup: THREE.Group; bellPivot: THREE.Group } {
-  const collarGroup = new THREE.Group();
-  collarGroup.name = 'sheepCollarAndBell';
-  collarGroup.position.set(0.116, 0.218, 0.0);
-  collarGroup.rotation.z = -0.34;
-
+) {
   const leatherMat = track(new THREE.MeshStandardMaterial({
     color: 0x762b1c, // rich alpine crimson-russet stitched leather collar
     roughness: 0.68,
@@ -230,22 +228,16 @@ function buildSheepCollarAndBell(
     metalness: 0.75,
   }));
 
-  // Curved leather collar strap hugging cleanly around the woolly neck behind the drooping ears!
+  // Curved leather collar strap hugging cleanly around the woolly neck behind the drooping ears
   const strapGeo = track(new THREE.TorusGeometry(0.050, 0.008, 8, 22));
   strapGeo.rotateY(Math.PI / 2);
   strapGeo.scale(0.88, 1.06, 0.96);
-  const strap = new THREE.Mesh(strapGeo, leatherMat);
-  strap.castShadow = true;
-  collarGroup.add(strap);
 
-  // Brass swivel loop & swinging alpine oval bronze bell hanging freely in open air under the throat!
-  const loop = new THREE.Mesh(track(new THREE.TorusGeometry(0.0085, 0.0024, 6, 12)), bronzeMat);
-  loop.position.set(0.026, -0.052, 0);
-  collarGroup.add(loop);
+  // Brass swivel loop baked to its collar-local offset
+  const loopGeo = track(new THREE.TorusGeometry(0.0085, 0.0024, 6, 12));
+  loopGeo.translate(0.026, -0.052, 0);
 
-  const bellPivot = new THREE.Group();
-  bellPivot.position.set(0.028, -0.057, 0);
-  bellPivot.rotation.z = 0.34; // hang vertically under gravity!
+  // Oval cast-bronze alpine bell centered at its swing pivot
   const bellProfile: THREE.Vector2[] = [
     new THREE.Vector2(0.001,  0.000),
     new THREE.Vector2(0.011, -0.002),
@@ -259,16 +251,12 @@ function buildSheepCollarAndBell(
   ];
   const bellGeo = track(new THREE.LatheGeometry(bellProfile, 14));
   bellGeo.scale(0.80, 1.0, 1.18);
-  const bellMesh = new THREE.Mesh(bellGeo, bronzeMat);
-  bellMesh.castShadow = true;
-  bellPivot.add(bellMesh);
 
-  const clapper = new THREE.Mesh(track(new THREE.CylinderGeometry(0.0028, 0.0046, 0.028, 6)), clapperMat);
-  clapper.position.set(0, -0.024, 0);
-  bellPivot.add(clapper);
+  // Iron clapper baked to its bell-pivot offset
+  const clapperGeo = track(new THREE.CylinderGeometry(0.0028, 0.0046, 0.028, 6));
+  clapperGeo.translate(0, -0.024, 0);
 
-  collarGroup.add(bellPivot);
-  return { collarGroup, bellPivot };
+  return { leatherMat, bronzeMat, clapperMat, strapGeo, loopGeo, bellGeo, clapperGeo };
 }
 
 /**
@@ -973,9 +961,10 @@ export function buildLifeAndAtmosphere(
   track: <T extends { dispose: () => void }>(obj: T) => T
 ): LifeSystem {
   // =========================================================================
-  // 1. CONTINUOUS SDF-SCULPTED ANIMATED WOOLLY SHEEP FLOCK (12 sheep & lambs!)
+  // 1. INSTANCED CONTINUOUS SDF-SCULPTED ANIMATED WOOLLY SHEEP FLOCK
+  //    Single shared SDF mesh + per-instance GPU animation attribute (aSheepAnim)
+  //    + instanced leather collars & swinging cast-bronze alpine bells!
   // =========================================================================
-  const sharedSheepAnim = { value: new THREE.Vector4(0, 0, 0, 0) };
   const sharedSheepMat = track(new THREE.MeshStandardMaterial({
     vertexColors: true,
     bumpMap: textures.terrainDetail,
@@ -984,29 +973,25 @@ export function buildLifeAndAtmosphere(
     metalness: 0.0,
   }));
   sharedSheepMat.onBeforeCompile = (shader) => {
-    shader.uniforms.uSheepAnim = sharedSheepAnim;
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', `#include <common>\nuniform vec4 uSheepAnim;`)
+      .replace('#include <common>', `#include <common>\nattribute vec4 aSheepAnim;`)
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
         {
           float headW = smoothstep(0.085, 0.165, position.x);
-          float dip = uSheepAnim.x * headW;
-          float turn = uSheepAnim.y * headW;
+          float dip = aSheepAnim.x * headW;
+          float turn = aSheepAnim.y * headW;
           float dxH = position.x - 0.10;
           transformed.y -= dip * dxH * 1.65;
           transformed.z += turn * dxH * 1.15;
-          float legW = (1.0 - smoothstep(0.03, 0.095, position.y)) * uSheepAnim.w;
+          float legW = (1.0 - smoothstep(0.03, 0.095, position.y)) * aSheepAnim.w;
           float diagSign = sign(position.x) * sign(position.z + 0.0001);
-          transformed.x += sin(uSheepAnim.z + diagSign * 1.57) * 0.022 * legW;
+          transformed.x += sin(aSheepAnim.z + diagSign * 1.57) * 0.022 * legW;
         }`
       );
   };
-  sharedSheepMat.customProgramCacheKey = () => 'sdf_sheep_anim_v1';
-
-  const sheepGeoA = track(buildSculptedSheepGeometry(0.28, 0.10, 212));
-  const sheepGeoB = track(buildSculptedSheepGeometry(0.14, -0.14, 319));
+  sharedSheepMat.customProgramCacheKey = () => 'sdf_sheep_inst_anim_v2';
 
   // 5 grazing & wandering sheep across upper meadow & sunlit castle pasture (natural, uncrowded!)
   // [homeX, homeZ, initYaw, scale, roamRadius]
@@ -1021,10 +1006,45 @@ export function buildLifeAndAtmosphere(
     [3.70,  5.30,  0.4, 1.04, 0.32],
   ];
 
+  // Single high-res SDF sheep build (halves startup SDF cost!) with per-instance animation attribute & fleece tint
+  const sheepGeo = track(buildSculptedSheepGeometry(0.22, 0.04, 212));
+  const sheepAnimData = new Float32Array(sheepSpecs.length * 4);
+  const sheepAnimAttr = new THREE.InstancedBufferAttribute(sheepAnimData, 4);
+  sheepAnimAttr.setUsage(THREE.DynamicDrawUsage);
+  sheepGeo.setAttribute('aSheepAnim', sheepAnimAttr);
+
+  const sheepInst = new THREE.InstancedMesh(sheepGeo, sharedSheepMat, sheepSpecs.length);
+  sheepInst.name = 'sculptedSheepFlock';
+  sheepInst.castShadow = true;
+  sheepInst.receiveShadow = true;
+  sheepInst.frustumCulled = false;
+
+  // Instanced crimson-leather collars & swinging bronze alpine bells for lead sheep (#0, #2, #4)
+  const collarBellAssets = createSheepCollarBellAssets(track);
+  const belledIndices = [0, 2, 4];
+  const bellCount = belledIndices.length;
+
+  const collarStrapInst = new THREE.InstancedMesh(collarBellAssets.strapGeo, collarBellAssets.leatherMat, bellCount);
+  collarStrapInst.name = 'sheepCollarStraps';
+  collarStrapInst.castShadow = true;
+  collarStrapInst.frustumCulled = false;
+
+  const collarLoopInst = new THREE.InstancedMesh(collarBellAssets.loopGeo, collarBellAssets.bronzeMat, bellCount);
+  collarLoopInst.name = 'sheepCollarLoops';
+  collarLoopInst.frustumCulled = false;
+
+  const bellInst = new THREE.InstancedMesh(collarBellAssets.bellGeo, collarBellAssets.bronzeMat, bellCount);
+  bellInst.name = 'sheepAlpineBells';
+  bellInst.castShadow = true;
+  bellInst.frustumCulled = false;
+
+  const clapperInst = new THREE.InstancedMesh(collarBellAssets.clapperGeo, collarBellAssets.clapperMat, bellCount);
+  clapperInst.name = 'sheepBellClappers';
+  clapperInst.frustumCulled = false;
+
   interface SheepAgent {
-    mesh: THREE.Mesh;
-    bellPivot: THREE.Group | null;
-    uAnim: THREE.Vector4;
+    scale: number;
+    bellIdx: number; // -1 if no collar/bell
     homeX: number;
     homeZ: number;
     roamR: number;
@@ -1040,38 +1060,60 @@ export function buildLifeAndAtmosphere(
   }
 
   const sheepAgents: SheepAgent[] = [];
-  const sheepGroup = new THREE.Group();
-  sheepGroup.name = 'sheepFlock';
+  const fleeceTints = [0xffffff, 0xfbf4e8, 0xf7f2ea, 0xfdf8ef, 0xf5efe2];
+  const sheepColorTmp = new THREE.Color();
+
+  // Pre-allocated scratch transforms (zero per-frame allocations!)
+  const sheepPosTmp = new THREE.Vector3();
+  const sheepEulerTmp = new THREE.Euler(0, 0, 0, 'XYZ');
+  const sheepQuatTmp = new THREE.Quaternion();
+  const sheepScaleTmp = new THREE.Vector3();
+  const sheepMatTmp = new THREE.Matrix4();
+  const collarMatTmp = new THREE.Matrix4();
+  const bellMatTmp = new THREE.Matrix4();
+  const bellSwingMatTmp = new THREE.Matrix4();
+
+  const collarLocalMat = new THREE.Matrix4().compose(
+    new THREE.Vector3(0.116, 0.218, 0.0),
+    new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, -0.34)),
+    new THREE.Vector3(1, 1, 1)
+  );
+  const bellPivotBaseMat = new THREE.Matrix4().compose(
+    new THREE.Vector3(0.028, -0.057, 0.0),
+    new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, 0.34)),
+    new THREE.Vector3(1, 1, 1)
+  );
+
+  function writeSheepInstance(idx: number, x: number, y: number, z: number, rx: number, ry: number, rz: number, sc: number, bellIdx: number, bellSwing: number) {
+    sheepPosTmp.set(x, y, z);
+    sheepEulerTmp.set(rx, ry, rz);
+    sheepQuatTmp.setFromEuler(sheepEulerTmp);
+    sheepScaleTmp.setScalar(sc);
+    sheepMatTmp.compose(sheepPosTmp, sheepQuatTmp, sheepScaleTmp);
+    sheepInst.setMatrixAt(idx, sheepMatTmp);
+
+    if (bellIdx >= 0) {
+      collarMatTmp.multiplyMatrices(sheepMatTmp, collarLocalMat);
+      collarStrapInst.setMatrixAt(bellIdx, collarMatTmp);
+      collarLoopInst.setMatrixAt(bellIdx, collarMatTmp);
+
+      bellSwingMatTmp.makeRotationZ(bellSwing);
+      bellMatTmp.multiplyMatrices(collarMatTmp, bellPivotBaseMat).multiply(bellSwingMatTmp);
+      bellInst.setMatrixAt(bellIdx, bellMatTmp);
+      clapperInst.setMatrixAt(bellIdx, bellMatTmp);
+    }
+  }
 
   sheepSpecs.forEach(([sx, sz, rotY, sc, roamR], i) => {
-    const uAnim = new THREE.Vector4(0, 0, 0, 0);
-    const mesh = new THREE.Mesh(i % 2 === 0 ? sheepGeoA : sheepGeoB, sharedSheepMat);
-    mesh.name = `sculptedSheep_${i}`;
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
     const sy = getTerrainHeight(sx, sz) + 0.004;
-    mesh.position.set(sx, sy, sz);
-    mesh.rotation.y = rotY;
-    mesh.scale.setScalar(sc);
-    mesh.onBeforeRender = () => {
-      sharedSheepAnim.value.copy(uAnim);
-    };
-
-    // Lead sheep in each pasture (#0 upper mill meadow, #2 castle pasture, #4 front-right meadow)
-    // wears a handcrafted crimson-leather collar & swinging cast-bronze alpine bell!
-    let bellPivot: THREE.Group | null = null;
-    if (i === 0 || i === 2 || i === 4) {
-      const cb = buildSheepCollarAndBell(track);
-      mesh.add(cb.collarGroup);
-      bellPivot = cb.bellPivot;
-    }
-
-    sheepGroup.add(mesh);
+    const bellIdx = belledIndices.indexOf(i);
+    sheepColorTmp.setHex(fleeceTints[i % fleeceTints.length]);
+    sheepInst.setColorAt(i, sheepColorTmp);
+    writeSheepInstance(i, sx, sy, sz, 0, rotY, 0, sc, bellIdx, 0);
 
     sheepAgents.push({
-      mesh,
-      bellPivot,
-      uAnim,
+      scale: sc,
+      bellIdx,
       homeX: sx,
       homeZ: sz,
       roamR,
@@ -1086,6 +1128,17 @@ export function buildLifeAndAtmosphere(
       seed: 17 + i * 31,
     });
   });
+
+  sheepInst.instanceMatrix.needsUpdate = true;
+  if (sheepInst.instanceColor) sheepInst.instanceColor.needsUpdate = true;
+  collarStrapInst.instanceMatrix.needsUpdate = true;
+  collarLoopInst.instanceMatrix.needsUpdate = true;
+  bellInst.instanceMatrix.needsUpdate = true;
+  clapperInst.instanceMatrix.needsUpdate = true;
+
+  const sheepGroup = new THREE.Group();
+  sheepGroup.name = 'sheepFlock';
+  sheepGroup.add(sheepInst, collarStrapInst, collarLoopInst, bellInst, clapperInst);
   scene.add(sheepGroup);
 
   const detRand = (n: number) => {
@@ -1122,6 +1175,7 @@ export function buildLifeAndAtmosphere(
         }
       }
 
+      const off = i * 4;
       if (a.state === 1) {
         const dx = a.targetX - a.x;
         const dz = a.targetZ - a.z;
@@ -1140,25 +1194,34 @@ export function buildLifeAndAtmosphere(
           a.phase += dt * 7.2;
         }
         const y = getTerrainHeight(a.x, a.z) + 0.004 + Math.abs(Math.sin(a.phase)) * 0.014;
-        a.mesh.position.set(a.x, y, a.z);
-        a.mesh.rotation.set(Math.sin(a.phase) * 0.04, a.yaw, 0);
-        a.uAnim.set(-0.08, Math.sin(a.phase * 0.5) * 0.06, a.phase, 1.0);
-        if (a.bellPivot) a.bellPivot.rotation.z = Math.sin(a.phase * 1.15) * 0.34;
+        writeSheepInstance(i, a.x, y, a.z, Math.sin(a.phase) * 0.04, a.yaw, 0, a.scale, a.bellIdx, Math.sin(a.phase * 1.15) * 0.34);
+        sheepAnimData[off] = -0.08;
+        sheepAnimData[off + 1] = Math.sin(a.phase * 0.5) * 0.06;
+        sheepAnimData[off + 2] = a.phase;
+        sheepAnimData[off + 3] = 1.0;
       } else if (a.state === 0) {
         const chew = Math.sin(time * 4.2 + a.phase) * 0.07 + Math.sin(time * 1.1 + a.phase) * 0.10;
         const y = getTerrainHeight(a.x, a.z) + 0.004;
-        a.mesh.position.set(a.x, y, a.z);
-        a.mesh.rotation.set(0, a.yaw, -0.04 + Math.sin(time * 1.4 + a.phase) * 0.02);
-        a.uAnim.set(0.32 + chew, Math.sin(time * 1.6 + a.phase) * 0.08, 0, 0.0);
-        if (a.bellPivot) a.bellPivot.rotation.z = 0.25 + Math.sin(time * 3.6 + a.phase) * 0.14;
+        writeSheepInstance(i, a.x, y, a.z, 0, a.yaw, -0.04 + Math.sin(time * 1.4 + a.phase) * 0.02, a.scale, a.bellIdx, 0.25 + Math.sin(time * 3.6 + a.phase) * 0.14);
+        sheepAnimData[off] = 0.32 + chew;
+        sheepAnimData[off + 1] = Math.sin(time * 1.6 + a.phase) * 0.08;
+        sheepAnimData[off + 2] = 0;
+        sheepAnimData[off + 3] = 0.0;
       } else {
         const y = getTerrainHeight(a.x, a.z) + 0.004;
-        a.mesh.position.set(a.x, y, a.z);
-        a.mesh.rotation.set(0, a.yaw, 0.03);
-        a.uAnim.set(-0.22, Math.sin(time * 1.2 + a.phase) * 0.34, 0, 0.0);
-        if (a.bellPivot) a.bellPivot.rotation.z = Math.sin(time * 2.1 + a.phase) * 0.12;
+        writeSheepInstance(i, a.x, y, a.z, 0, a.yaw, 0.03, a.scale, a.bellIdx, Math.sin(time * 2.1 + a.phase) * 0.12);
+        sheepAnimData[off] = -0.22;
+        sheepAnimData[off + 1] = Math.sin(time * 1.2 + a.phase) * 0.34;
+        sheepAnimData[off + 2] = 0;
+        sheepAnimData[off + 3] = 0.0;
       }
     }
+    sheepInst.instanceMatrix.needsUpdate = true;
+    sheepAnimAttr.needsUpdate = true;
+    collarStrapInst.instanceMatrix.needsUpdate = true;
+    collarLoopInst.instanceMatrix.needsUpdate = true;
+    bellInst.instanceMatrix.needsUpdate = true;
+    clapperInst.instanceMatrix.needsUpdate = true;
   }
 
   // =========================================================================
