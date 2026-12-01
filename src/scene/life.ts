@@ -1171,7 +1171,8 @@ export function buildLifeAndAtmosphere(
       const a = sheepAgents[i];
       const r = SHEEP_BODY_R * a.scale;
       // A hand-placed home inside rocks or forest moves to the nearest clear grass.
-      if (grid.nearestStandable(a.homeX, a.homeZ, r, 2.0, sheepFreeTmp)) {
+      // The 0.06 margin keeps a snapped home off the obstacle edge, where every step would be refused.
+      if (grid.nearestStandable(a.homeX, a.homeZ, r + 0.06, 2.0, sheepFreeTmp)) {
         a.homeX = a.x = a.targetX = sheepFreeTmp.x;
         a.homeZ = a.z = a.targetZ = sheepFreeTmp.z;
       }
@@ -1254,9 +1255,12 @@ export function buildLifeAndAtmosphere(
         } else {
           const wantYaw = Math.atan2(-dz, dx);
           const diff = wrapAngle(wantYaw - a.yaw);
-          a.yaw += diff * Math.min(1, dt * 3.0);
-          // Walk only along the facing direction: turn on the spot first, never slide sideways.
-          const align = Math.max(0, Math.cos(diff));
+          // A sheep turns slowly (<= 1.4 rad/s), never whips round on the spot.
+          const turn = diff * Math.min(1, dt * 3.0);
+          const maxTurn = 1.4 * dt;
+          a.yaw += turn > maxTurn ? maxTurn : turn < -maxTurn ? -maxTurn : turn;
+          // Walk only along the facing direction, once within ~35 deg: never slide sideways.
+          const align = Math.abs(diff) < 0.6 ? Math.cos(diff) : 0;
           const step = Math.min(dist, 0.22 * dt * align * align);
           const nx = a.x + Math.cos(a.yaw) * step;
           const nz = a.z - Math.sin(a.yaw) * step;
@@ -2423,7 +2427,8 @@ export function buildLifeAndAtmosphere(
       beamUniforms.uNight.value = nightE;
     },
     update: (time: number, dt: number) => {
-      updateSheep(time, dt);
+      // Never step backwards or by a hitch: the sheep springs are only stable for 0 <= dt.
+      updateSheep(time, Math.max(0, Math.min(dt, 0.1)));
       updateRockingChair(time);
       updateBirds(time);
       updateButterflies(time);

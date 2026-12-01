@@ -19,7 +19,10 @@ export interface WalkGrid {
   canStand(x: number, z: number, r: number): boolean;
   /** True when a body of radius r can travel the straight segment without touching scenery. */
   canWalk(x0: number, z0: number, x1: number, z1: number, r: number): boolean;
-  /** Moves `out` to the nearest point (spiral search, up to maxDist) where radius r fits. */
+  /**
+   * Moves `out` to the nearest point (spiral search, up to maxDist) where radius r fits, also clear of
+   * every body registered so far (so two snapped homes never land in the same pocket).
+   */
   nearestStandable(x: number, z: number, r: number, maxDist: number, out: { x: number; z: number }): boolean;
   /** Registers a moving body; returns its id for setBody / bodyFree. */
   addBody(x: number, z: number, r: number): number;
@@ -247,7 +250,7 @@ export function buildWalkGrid(
     return true;
   };
   const nearestStandable = (x: number, z: number, r: number, maxDist: number, out: { x: number; z: number }) => {
-    if (canStand(x, z, r)) {
+    if (fitsAt(x, z, r)) {
       out.x = x;
       out.z = z;
       return true;
@@ -259,7 +262,7 @@ export function buildWalkGrid(
         const a = (s / steps) * Math.PI * 2;
         const px = x + Math.cos(a) * rad;
         const pz = z + Math.sin(a) * rad;
-        if (canStand(px, pz, r)) {
+        if (fitsAt(px, pz, r)) {
           out.x = px;
           out.z = pz;
           return true;
@@ -271,6 +274,15 @@ export function buildWalkGrid(
 
   const bodies = new Float32Array(MAX_BODIES * 3);
   let bodyCount = 0;
+  /** Scenery fits and no registered body overlaps a disc of radius r at (x, z). */
+  function fitsAt(x: number, z: number, r: number): boolean {
+    if (!canStand(x, z, r)) return false;
+    for (let k = 0; k < bodyCount; k++) {
+      const dx = bodies[k * 3] - x, dz = bodies[k * 3 + 1] - z, min = r + bodies[k * 3 + 2];
+      if (dx * dx + dz * dz < min * min) return false;
+    }
+    return true;
+  }
   const addBody = (x: number, z: number, r: number) => {
     if (bodyCount >= MAX_BODIES) throw new Error('walkGrid: raise MAX_BODIES');
     bodies[bodyCount * 3] = x;

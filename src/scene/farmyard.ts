@@ -494,6 +494,12 @@ function wrapAngle(a: number): number {
   while (a < -Math.PI) a += Math.PI * 2;
   return a;
 }
+/** Yaw change toward `diff` this frame: eased by `gain`, capped at `maxRate` rad/s so nothing spins. */
+function turnStep(diff: number, dt: number, gain: number, maxRate: number): number {
+  const s = diff * Math.min(1, dt * gain);
+  const lim = maxRate * dt;
+  return s > lim ? lim : s < -lim ? -lim : s;
+}
 /** Frame-rate independent approach of `cur` to `target` at `rate` per second. */
 function approach(cur: number, target: number, rate: number, dt: number): number {
   return cur + (target - cur) * (1 - Math.exp(-rate * dt));
@@ -674,8 +680,8 @@ export function buildFarmyardAnimals(
         h.timer = 1.5 + detRand(h.seed + 21) * 2.5;
       } else {
         const diff = wrapAngle(Math.atan2(-dz, dx) - h.yaw);
-        h.yaw += diff * Math.min(1, dt * 5);
-        const align = Math.max(0, Math.cos(diff));
+        h.yaw += turnStep(diff, dt, 5, 3.5);
+        const align = Math.abs(diff) < 0.6 ? Math.cos(diff) : 0;
         const step = Math.min(dist, 0.075 * dt * align * align);
         const nx = h.x + Math.cos(h.yaw) * step;
         const nz = h.z - Math.sin(h.yaw) * step;
@@ -779,7 +785,7 @@ export function buildFarmyardAnimals(
       // Turn in a few small shuffles, never spin on the spot.
       const diff = wrapAngle(b.wantYaw - b.yaw);
       b.t += dt;
-      b.yaw += diff * Math.min(1, dt * 6);
+      b.yaw += turnStep(diff, dt, 6, 2.5);
       hopY = Math.abs(Math.sin(b.t * 18)) * 0.003;
       if (Math.abs(diff) < 0.12) {
         if (walk && walk.bodyFree(b.bodyId, b.tx, b.tz)) {
@@ -849,7 +855,8 @@ export function buildFarmyardAnimals(
     attachWalkGrid: (grid: WalkGrid) => {
       walk = grid;
       const settle = (a: { homeX: number; homeZ: number; x: number; z: number; r: number; bodyId: number }) => {
-        if (grid.nearestStandable(a.homeX, a.homeZ, a.r, 1.0, freeTmp)) {
+        // The 0.04 margin keeps a snapped home off the obstacle edge, where every step would be refused.
+        if (grid.nearestStandable(a.homeX, a.homeZ, a.r + 0.04, 1.0, freeTmp)) {
           a.homeX = a.x = freeTmp.x;
           a.homeZ = a.z = freeTmp.z;
         }
@@ -862,7 +869,7 @@ export function buildFarmyardAnimals(
       night = e;
     },
     update: (time: number, dt: number) => {
-      const d = Math.min(dt, 0.1);
+      const d = Math.max(0, Math.min(dt, 0.1));
       for (let i = 0; i < hens.length; i++) updateHen(hens[i], time, d);
       updateRabbit(rabbit, time, d);
     },
