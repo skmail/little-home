@@ -17,6 +17,7 @@ import {
   float32ToStereoAudioBuffer,
   getPrebakedAudioAsync,
 } from './audioPrebake';
+import { createAudioContext } from './audioContext';
 import type { PrebakedAudioRaw } from './audioSynth';
 
 export interface CozyMusicSystem {
@@ -453,9 +454,8 @@ export function createCozyMusic(): CozyMusicSystem {
           ctx = existingCtx;
           ownsCtx = false;
         } else {
-          const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-          if (!AudioCtx) return;
-          ctx = new AudioCtx();
+          ctx = createAudioContext();
+          if (!ctx) return;
           ownsCtx = true;
           if (ctx.state === 'running') {
             try { await ctx.suspend(); } catch { /* ignore */ }
@@ -487,9 +487,8 @@ export function createCozyMusic(): CozyMusicSystem {
         ctx = existingCtx;
         ownsCtx = false;
       } else {
-        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-        if (!AudioCtx) return;
-        ctx = new AudioCtx();
+        ctx = createAudioContext();
+        if (!ctx) return;
         ownsCtx = true;
       }
     }

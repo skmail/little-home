@@ -6,6 +6,7 @@ import {
   float32ToStereoAudioBuffer,
   getPrebakedAudioAsync,
 } from './audioPrebake';
+import { createAudioContext } from './audioContext';
 import type { PrebakedAudioRaw } from './audioSynth';
 
 /**
@@ -899,9 +900,8 @@ export function createSpatialAudio(): SpatialAudioSystem {
     if (preparePromise) return preparePromise;
     preparePromise = (async () => {
       if (!ctx) {
-        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-        if (!AudioCtx) return;
-        ctx = new AudioCtx();
+        ctx = createAudioContext();
+        if (!ctx) return;
         // Keep suspended until user interacts (avoids autoplay before first gesture while pre-opening CoreAudio!)
         if (ctx.state === 'running') {
           try { await ctx.suspend(); } catch { /* ignore */ }
@@ -929,9 +929,8 @@ export function createSpatialAudio(): SpatialAudioSystem {
 
     // Create & unlock AudioContext synchronously inside the user gesture (required by iPadOS Safari!)
     if (!ctx) {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (!AudioCtx) return;
-      ctx = new AudioCtx();
+      ctx = createAudioContext();
+      if (!ctx) return;
     }
     const resumeP = ctx.state === 'suspended' ? ctx.resume() : Promise.resolve();
 
