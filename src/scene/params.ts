@@ -1,9 +1,9 @@
 export const SCENE_PARAMS = {
-  // Exact 4-edge + leftV mathematical fit: u=[0.064,0.936], v=[0.281,0.931], leftV=0.599
+  // Intimate storybook village, bridge & cove default hero framing
   camera: {
     fov: 23.0,
-    position: [0, 13.65, 30.2] as [number, number, number],
-    target: [0, 0.80, 0.0] as [number, number, number],
+    position: [5.6, 5.4, 15.8] as [number, number, number],
+    target: [0.45, 0.90, 0.20] as [number, number, number],
   },
 
   // Studio background & table (exact reference #bfb4a3)

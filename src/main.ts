@@ -480,7 +480,7 @@ if (!isCapture) {
   controls.minPolarAngle = 0.14;
   controls.maxPolarAngle = Math.PI * 0.468;
   controls.autoRotate = true;
-  controls.autoRotateSpeed = 0.30;
+  controls.autoRotateSpeed = 0.10;
   controls.target.set(...SCENE_PARAMS.camera.target);
   controls.update();
   lensPass.setOrbitAnchor(controls.target);
