@@ -342,6 +342,7 @@ function createValleyReverbIR(ctx: AudioContext): AudioBuffer {
 }
 
 export function createSpatialAudio(): SpatialAudioSystem {
+  const SFX_MASTER_MAX_GAIN = 0.576; // 0.72 * 0.80 (20% reduction across all non-music SFX)
   let ctx: AudioContext | null = null;
   let masterGain: GainNode | null = null;
   let wetBus: GainNode | null = null;
@@ -903,7 +904,7 @@ export function createSpatialAudio(): SpatialAudioSystem {
 
     masterGain = audioCtx.createGain();
     masterGain.gain.setValueAtTime(0.0001, audioCtx.currentTime);
-    masterGain.gain.linearRampToValueAtTime(0.72, audioCtx.currentTime + 0.9);
+    masterGain.gain.linearRampToValueAtTime(SFX_MASTER_MAX_GAIN, audioCtx.currentTime + 0.9);
 
     wetBus = audioCtx.createGain();
     wetBus.gain.value = 0.18;
@@ -1165,7 +1166,7 @@ export function createSpatialAudio(): SpatialAudioSystem {
     if (!muted && masterGain) {
       const now = ctx.currentTime;
       masterGain.gain.cancelScheduledValues(now);
-      masterGain.gain.setTargetAtTime(0.72, now, 0.25);
+      masterGain.gain.setTargetAtTime(SFX_MASTER_MAX_GAIN, now, 0.25);
     }
   }
 
@@ -1174,7 +1175,7 @@ export function createSpatialAudio(): SpatialAudioSystem {
     if (ctx && masterGain) {
       const now = ctx.currentTime;
       masterGain.gain.cancelScheduledValues(now);
-      masterGain.gain.setTargetAtTime(muted ? 0.0001 : 0.72, now, 0.14);
+      masterGain.gain.setTargetAtTime(muted ? 0.0001 : SFX_MASTER_MAX_GAIN, now, 0.14);
     }
     return muted;
   }
@@ -1234,7 +1235,7 @@ export function createSpatialAudio(): SpatialAudioSystem {
     const zoomCushionSmooth = zoomCushionT * zoomCushionT * (3 - 2 * zoomCushionT);
     const zoomMasterTrim = 1.0 - zoomCushionSmooth * 0.24; // smooth 1.0 -> 0.76 (-2.4 dB) at extreme diorama macro zoom
     if (masterGain) {
-      masterGain.gain.setTargetAtTime(0.72 * zoomMasterTrim, now, 0.14);
+      masterGain.gain.setTargetAtTime(SFX_MASTER_MAX_GAIN * zoomMasterTrim, now, 0.14);
     }
 
     for (let i = 0; i < sources.length; i++) {
