@@ -4,7 +4,8 @@ import { FullScreenQuad, Pass } from 'three/examples/jsm/postprocessing/Pass.js'
 // Warm Vintage 6-Bladed Hexagonal Cinema Depth-of-Field Lens (Dual Far + Near 3-Rhombus Separable Hex Bokeh):
 //
 //   0. focus       Center-spot sky-rejecting median AF-C with instantaneous 1:1 dolly compensation
-//                  (zero zoom lag blur!) + velvety adaptive follow-focus & rotation-motion breathing
+//                  (zero zoom lag blur!) + spring follow-focus that holds on the orbit pivot mid-move
+//                  & rotation-motion breathing
 //                  so zooming in/out, orbiting, and panning glide seamlessly like real cinema glass.
 //   1. prefilter   Half-res Karis-weighted downsample (pre-multiplied by Unreal AO for zero brightness
 //                  pop across the focus plane) + subtle warm golden highlight patina in out-of-focus
@@ -101,9 +102,15 @@ export const LENS_VERT = /* glsl */ `
 
 // Generous, warm vintage 6-bladed hexagonal bokeh ceiling (up to ~48-54 full-res px regular hexagons!)
 const MAX_COC = 0.044;
-// Silky cinema follow-focus base speed (dolly/zoom is ALREADY compensated instantaneously -> zero zoom lag blur!)
-const FOCUS_PULL_BASE = 4.2;
-const FOCUS_PULL_FAST = 8.0;
+// Focus pull is a critically damped spring: it starts from rest (no lurch when a pull begins)
+// and lands without overshoot; ~95% of a rack in 4.74/omega = ~1.35 s. Dolly/zoom is still
+// compensated 1:1 in the shader, so zooming never lags.
+const FOCUS_SPRING_OMEGA = 3.5;
+// While the camera turns faster than this (rad/s), focus holds on the orbit pivot instead of
+// re-measuring the screen centre, whose depth jumps as it slides across grass, ground and sky.
+const FOCUS_HOLD_ROT_SPEED = 0.08;
+const FOCUS_HOLD_ENGAGE_RATE = 12.0;
+const FOCUS_HOLD_RELEASE_RATE = 1.6;
 
 export class LensBlurPass extends Pass {
   /** Lens state spread into CinematicGradeShader in main.ts. */
@@ -148,6 +155,8 @@ export class LensBlurPass extends Pass {
   private readonly prevCamFwd = new THREE.Vector3(0, 0, -1);
   private hasPrevCamPos = false;
   private motionSmooth = 0;
+  private focusHold = 0;
+  private focusVel = 0;
   private readonly tmpVec = new THREE.Vector3();
 
   constructor(
@@ -216,6 +225,7 @@ export class LensBlurPass extends Pass {
         uDt: { value: 0.016 },
         uSnap: { value: 1.0 },
         uCamDeltaFwd: { value: 0.0 },
+        uHold: { value: 0.0 },
       },
       vertexShader: VERT,
       fragmentShader: /* glsl */ `
@@ -223,6 +233,7 @@ export class LensBlurPass extends Pass {
         uniform float uDt;
         uniform float uSnap;
         uniform float uCamDeltaFwd;
+        uniform float uHold;
         uniform vec3 uCamPos;
         uniform vec3 uCamFwd;
         uniform float uHeroDist;
@@ -325,12 +336,20 @@ export class LensBlurPass extends Pass {
 
           focusZ = clamp(focusZ, 1.6, 44.0);
 
-          // Adaptive cinema pull speed
-          float relErr = abs(focusZ - prevDist) / max(prevDist, 2.0);
-          float pullRate = mix(${FOCUS_PULL_BASE.toFixed(2)}, ${FOCUS_PULL_FAST.toFixed(2)}, smoothstep(0.06, 0.36, relErr));
-          float blend = uSnap > 0.5 ? 1.0 : (1.0 - exp(-uDt * pullRate));
-          float nextDist = blend >= 0.999 ? focusZ : mix(prevDist, focusZ, blend);
-          gl_FragColor = vec4(nextDist, 0.0, 0.0, 1.0);
+          // Mid-move, hold on the orbit pivot (an orbit keeps its distance fixed); re-acquire the
+          // subject only as the camera settles, so the focus never hunts while turning.
+          focusZ = mix(focusZ, orbitD, uHold);
+
+          // Critically damped spring (state: r = distance, g = velocity).
+          float nextDist = focusZ;
+          float nextVel = 0.0;
+          if (uSnap < 0.5 && prevDist > 0.5) {
+            float w = ${FOCUS_SPRING_OMEGA.toFixed(2)};
+            float prevVel = texture2D(tPrev, vec2(0.5)).g;
+            nextVel = prevVel + (w * w * (focusZ - prevDist) - 2.0 * w * prevVel) * uDt;
+            nextDist = prevDist + nextVel * uDt;
+          }
+          gl_FragColor = vec4(nextDist, nextVel, 0.0, 1.0);
         }
       `,
       depthWrite: false,
@@ -719,6 +738,11 @@ export class LensBlurPass extends Pass {
     this.motionSmooth += (targetMotion - this.motionSmooth) * (1 - Math.exp(-dt * motionRate));
     this.uniforms.uMotionSoften.value = this.motionSmooth;
 
+    // Engage the focus hold almost at once when the camera turns; release it slowly after.
+    const holdTarget = !this.snapFocus && rotSpeed > FOCUS_HOLD_ROT_SPEED ? 1.0 : 0.0;
+    const holdRate = holdTarget > this.focusHold ? FOCUS_HOLD_ENGAGE_RATE : FOCUS_HOLD_RELEASE_RATE;
+    this.focusHold += (holdTarget - this.focusHold) * (1 - Math.exp(-dt * holdRate));
+
     // Gentle low-angle focal cushion (preserves full 6-bladed hex bokeh while keeping eye-level subjects clean!)
     const camElev = Math.abs(this.uniforms.uCamFwd.value.y);
     const lowAngleFactor = 1.0 - Math.min(1.0, Math.max(0.0, (camElev - 0.10) / 0.30));
@@ -732,8 +756,11 @@ export class LensBlurPass extends Pass {
       const wantDist = Math.max(1.5, Math.min(48.0, rawDist));
       if (!this.focusPrimed || this.snapFocus) {
         this.smoothedFocusDist = wantDist;
+        this.focusVel = 0;
       } else {
-        this.smoothedFocusDist += (wantDist - this.smoothedFocusDist) * (1 - Math.exp(-dt * FOCUS_PULL_FAST));
+        const w = FOCUS_SPRING_OMEGA;
+        this.focusVel += (w * w * (wantDist - this.smoothedFocusDist) - 2 * w * this.focusVel) * dt;
+        this.smoothedFocusDist += this.focusVel * dt;
       }
       this.focusPrimed = true;
       this.uniforms.uManualFocusDist.value = this.smoothedFocusDist;
@@ -750,6 +777,7 @@ export class LensBlurPass extends Pass {
       this.focus.uniforms.tPrev.value = this.focusRead.texture;
       this.focus.uniforms.uCamDeltaFwd.value = camDeltaFwd;
       this.focus.uniforms.uDt.value = dt;
+      this.focus.uniforms.uHold.value = this.focusHold;
       this.focus.uniforms.uSnap.value = this.snapFocus || !this.focusPrimed ? 1.0 : 0.0;
       this.focusPrimed = true;
       this.quad.material = this.focus;
