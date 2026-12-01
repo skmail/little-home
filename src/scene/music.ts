@@ -12,7 +12,15 @@
  * phrases so it wraps cozily around the 3D river, birdsong, and forest wind without overpowering them.
  */
 
+import {
+  float32ToMonoAudioBuffer,
+  float32ToStereoAudioBuffer,
+  getPrebakedAudioAsync,
+} from './audioPrebake';
+import type { PrebakedAudioRaw } from './audioSynth';
+
 export interface CozyMusicSystem {
+  prepare: (existingCtx?: AudioContext) => Promise<void>;
   start: (existingCtx?: AudioContext) => Promise<void>;
   toggleMute: () => boolean;
   isMuted: () => boolean;
@@ -32,48 +40,6 @@ function makeRng(seedInit: number) {
     s = (Math.imul(s, 1664525) + 1013904223) | 0;
     return (s >>> 0) / 4294967296;
   };
-}
-
-/** Synthesizes a lush, silky 2.6 s warm wooden-chamber hall reverb impulse response. */
-function createWarmHallIR(ctx: AudioContext): AudioBuffer {
-  const sr = ctx.sampleRate;
-  const len = Math.floor(sr * 2.6);
-  const ir = ctx.createBuffer(2, len, sr);
-  const rng = makeRng(44109);
-  for (let ch = 0; ch < 2; ch++) {
-    const d = ir.getChannelData(ch);
-    let lp1 = 0;
-    let lp2 = 0;
-    const preDelay = Math.floor(sr * (0.022 + ch * 0.006));
-    for (let i = 0; i < len; i++) {
-      if (i < preDelay) { d[i] = 0; continue; }
-      const t = (i - preDelay) / (len - preDelay);
-      const env = Math.pow(1 - t, 2.55) * (i - preDelay < sr * 0.04 ? (i - preDelay) / (sr * 0.04) : 1);
-      // Progressive warm high-frequency absorption across the hall tail
-      const damp = 0.08 + 0.24 * (1 - t);
-      lp1 = lp1 * (1 - damp) + (rng() * 2 - 1) * damp;
-      lp2 = lp2 * (1 - damp) + lp1 * damp;
-      d[i] = lp2 * env * 0.44;
-    }
-  }
-  return ir;
-}
-
-/** Short soft low-passed noise buffer for felt piano hammer strike thumps. */
-function createHammerBuffer(ctx: AudioContext): AudioBuffer {
-  const sr = ctx.sampleRate;
-  const len = Math.floor(sr * 0.06);
-  const buf = ctx.createBuffer(1, len, sr);
-  const d = buf.getChannelData(0);
-  const rng = makeRng(9907);
-  let lp = 0;
-  for (let i = 0; i < len; i++) {
-    const t = i / len;
-    const env = Math.exp(-t * 9.5) * (i < 16 ? i / 16 : 1);
-    lp = lp * 0.88 + (rng() * 2 - 1) * 0.12;
-    d[i] = lp * env;
-  }
-  return buf;
 }
 
 interface ChordDef {
@@ -143,8 +109,11 @@ export function createCozyMusic(): CozyMusicSystem {
   const BAR_SEC = BEAT_SEC * BEATS_PER_BAR;
   const TARGET_GAIN = 0.34; // Cozy, warm ambient level tucked gracefully under nature & birds!
 
-  function buildBus(audioCtx: AudioContext) {
-    hammerBuf = createHammerBuffer(audioCtx);
+  let busBuilt = false;
+  let startPromise: Promise<void> | null = null;
+
+  function buildBus(audioCtx: AudioContext, raw: PrebakedAudioRaw) {
+    hammerBuf = float32ToMonoAudioBuffer(audioCtx, raw.hammerNoise, raw.sampleRate);
 
     const warmLP = audioCtx.createBiquadFilter();
     warmLP.type = 'lowpass';
@@ -169,7 +138,7 @@ export function createCozyMusic(): CozyMusicSystem {
     wetBus.gain.value = 0.54;
 
     const reverb = audioCtx.createConvolver();
-    reverb.buffer = createWarmHallIR(audioCtx);
+    reverb.buffer = float32ToStereoAudioBuffer(audioCtx, raw.hallReverbL, raw.hallReverbR, raw.sampleRate);
 
     dryBus.connect(warmLP);
     wetBus.connect(reverb);
@@ -473,8 +442,46 @@ export function createCozyMusic(): CozyMusicSystem {
     }
   }
 
+  let preparePromise: Promise<void> | null = null;
+
+  async function prepare(existingCtx?: AudioContext): Promise<void> {
+    if (disposed || busBuilt) return;
+    if (preparePromise) return preparePromise;
+    preparePromise = (async () => {
+      if (!ctx) {
+        if (existingCtx) {
+          ctx = existingCtx;
+          ownsCtx = false;
+        } else {
+          const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+          if (!AudioCtx) return;
+          ctx = new AudioCtx();
+          ownsCtx = true;
+          if (ctx.state === 'running') {
+            try { await ctx.suspend(); } catch { /* ignore */ }
+          }
+        }
+      }
+      const raw = await getPrebakedAudioAsync();
+      if (disposed || !ctx || busBuilt) return;
+      busBuilt = true;
+      buildBus(ctx, raw);
+      if (musicMaster) {
+        musicMaster.gain.cancelScheduledValues(ctx.currentTime);
+        musicMaster.gain.setValueAtTime(0.0001, ctx.currentTime);
+      }
+    })();
+    try {
+      await preparePromise;
+    } finally {
+      preparePromise = null;
+    }
+  }
+
   async function start(existingCtx?: AudioContext): Promise<void> {
     if (disposed) return;
+    if (startPromise) return startPromise;
+
     if (!ctx) {
       if (existingCtx) {
         ctx = existingCtx;
@@ -485,17 +492,35 @@ export function createCozyMusic(): CozyMusicSystem {
         ctx = new AudioCtx();
         ownsCtx = true;
       }
-      buildBus(ctx);
+    }
+    const resumeP = ctx.state === 'suspended' ? ctx.resume() : Promise.resolve();
+
+    startPromise = (async () => {
+      if (!busBuilt) {
+        const raw = await getPrebakedAudioAsync();
+        await resumeP;
+        if (disposed || !ctx) return;
+        if (!busBuilt) {
+          busBuilt = true;
+          buildBus(ctx, raw);
+        }
+      } else {
+        await resumeP;
+      }
+      if (disposed || !ctx) return;
       nextBarTime = ctx.currentTime + 0.25;
-    }
-    if (ctx.state === 'suspended') {
-      await ctx.resume();
-    }
-    started = true;
-    if (!muted && musicMaster) {
-      const now = ctx.currentTime;
-      musicMaster.gain.cancelScheduledValues(now);
-      musicMaster.gain.setTargetAtTime(TARGET_GAIN, now, 0.45);
+      started = true;
+      if (!muted && musicMaster) {
+        const now = ctx.currentTime;
+        musicMaster.gain.cancelScheduledValues(now);
+        musicMaster.gain.setTargetAtTime(TARGET_GAIN, now, 0.45);
+      }
+    })();
+
+    try {
+      await startPromise;
+    } finally {
+      startPromise = null;
     }
   }
 
@@ -531,6 +556,7 @@ export function createCozyMusic(): CozyMusicSystem {
   }
 
   return {
+    prepare,
     start,
     toggleMute,
     isMuted: () => muted,

@@ -6,6 +6,7 @@ import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { buildSceneAsync } from './scene/buildScene';
 import { createSpatialAudio, type SpatialAudioSystem } from './scene/audio';
 import { createCozyMusic, type CozyMusicSystem } from './scene/music';
+import { prewarmAudioBuffersAsync } from './scene/audioPrebake';
 import { LENS_COC_GLSL, LENS_VERT, LensBlurPass } from './lens';
 import { UnrealDepthLightingPass } from './unrealDepthLight';
 import { WaterBackdropRenderPass } from './waterPass';
@@ -99,6 +100,10 @@ container.appendChild(renderer.domElement);
 
 async function boot(): Promise<void> {
   const t0 = performance.now();
+  // Kick off off-screen audio DSP synthesis in parallel with procedural texture worker!
+  if (!isCapture) {
+    void prewarmAudioBuffersAsync();
+  }
   const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
   const built = await buildSceneAsync(initSize.w / initSize.h, renderer, {
     onProgress: (pct, label) => setLoaderProgress(pct * 0.94, label),
@@ -595,9 +600,12 @@ if (!isCapture) {
   }, { passive: true });
 
   // Procedural 3D spatialized nature soundscape + warm felt-piano & violin chamber music
-  // (both unlock smoothly on first user interaction or pill click, with independent M / N toggles!)
+  // Pre-open the suspended AudioContext + HRTF/Convolver graphs during loading so the user's
+  // very first click/touch to grab the camera only calls ctx.resume() (0.05 ms -> ZERO freeze!).
   spatialAudio = createSpatialAudio();
   cozyMusic = createCozyMusic();
+  await spatialAudio.prepare();
+  await cozyMusic.prepare(spatialAudio.getContext() ?? undefined);
 
   const soundBar = document.createElement('div');
   soundBar.className = 'scene-bar';

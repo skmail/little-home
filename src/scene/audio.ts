@@ -1,6 +1,12 @@
 import * as THREE from 'three';
 import { LAYOUT } from './layout';
 import { WIND_UNIFORMS } from './wind';
+import {
+  float32ToMonoAudioBuffer,
+  float32ToStereoAudioBuffer,
+  getPrebakedAudioAsync,
+} from './audioPrebake';
+import type { PrebakedAudioRaw } from './audioSynth';
 
 /**
  * 100% Procedural 3D Spatialized Physical-Acoustics Audio Engine (Web Audio API — zero external files!).
@@ -20,6 +26,8 @@ import { WIND_UNIFORMS } from './wind';
  */
 
 export interface SpatialAudioSystem {
+  /** Pre-creates the suspended AudioContext + HRTF graph during loading so first user click has 0 ms stall! */
+  prepare: () => Promise<void>;
   start: () => Promise<void>;
   toggleMute: () => boolean;
   isMuted: () => boolean;
@@ -59,286 +67,17 @@ function makeRng(seedInit: number) {
   };
 }
 
-/** Applies a smooth equal-power cosine loop crossfade over the last `xfSamples` into the start. */
-function makeSeamlessLoop(data: Float32Array, xfSamples: number): void {
-  const len = data.length;
-  for (let i = 0; i < xfSamples; i++) {
-    const t = i / xfSamples;
-    const wIn = Math.sin(t * Math.PI * 0.5);
-    const wOut = Math.cos(t * Math.PI * 0.5);
-    data[i] = data[i] * wIn + data[len - xfSamples + i] * wOut;
-  }
-}
-
-/** One-pole low-pass + DC blocker pass in-place to guarantee warm, zero-click buffers. */
-function filterBufferWarm(data: Float32Array, sr: number, lpHz: number, hpHz = 28): void {
-  const lpAlpha = 1 - Math.exp((-2 * Math.PI * lpHz) / sr);
-  const hpR = Math.exp((-2 * Math.PI * hpHz) / sr);
-  let lp1 = 0;
-  let lp2 = 0;
-  let prevIn = 0;
-  let prevHp = 0;
-  for (let i = 0; i < data.length; i++) {
-    const x = data[i];
-    // 1st-order DC / sub-rumble blocker
-    const hp = x - prevIn + hpR * prevHp;
-    prevIn = x;
-    prevHp = hp;
-    // Smooth 2-pole (12 dB/oct) warm low-pass
-    lp1 += (hp - lp1) * lpAlpha;
-    lp2 += (lp1 - lp2) * lpAlpha;
-    data[i] = lp2;
-  }
-}
-
-/** Normalizes peak smoothly to target ceiling (prevents clipping & compressor pumping). */
-function normalizeBuffer(data: Float32Array, targetPeak: number): void {
-  let maxAbs = 1e-6;
-  for (let i = 0; i < data.length; i++) {
-    const a = Math.abs(data[i]);
-    if (a > maxAbs) maxAbs = a;
-  }
-  const scale = targetPeak / maxAbs;
-  for (let i = 0; i < data.length; i++) data[i] *= scale;
-}
-
-/**
- * Generates decorrelated, physically modeled 9-second acoustic buffers once on audio start (~35 ms):
- * - ZERO harsh flat white noise
- * - Granular tumbling water splashes + physical Minnaert chirping bubbles
- * - Granular rustling leaves + silky low-passed pine breeze
- */
-function createAcousticBuffers(ctx: AudioContext): AcousticBuffers {
-  const sr = ctx.sampleRate;
-  const durSec = 6;
-  const len = sr * durSec;
-  const xf = Math.floor(sr * 0.5);
-
-  // 1. Deep Pillowy Waterfall Basin Swell (rolling low-end hydrodynamic turbulence, 35–240 Hz)
-  const waterRumble = ctx.createBuffer(1, len, sr);
-  {
-    const d = waterRumble.getChannelData(0);
-    const rng = makeRng(10139);
-    let b = 0;
-    let eddy = 0;
-    for (let i = 0; i < len; i++) {
-      const w = rng() * 2 - 1;
-      b = (b + 0.018 * w) / 1.018;
-      // Slow irregular pressure eddy modulation (so the plunge pool gently churns & breathes!)
-      eddy = eddy * 0.9997 + (rng() * 2 - 1) * 0.0008;
-      const swell = 0.72 + 0.35 * Math.sin((i / sr) * 0.85 + eddy * 40.0) * 0.5 + eddy * 14.0;
-      d[i] = b * Math.max(0.35, Math.min(1.35, swell));
-    }
-    filterBufferWarm(d, sr, 240, 38);
-    makeSeamlessLoop(d, xf);
-    normalizeBuffer(d, 0.78);
-  }
-
-  // 2 & 3. Granular Tumbling Waterfall Cascade Sheets (two independent decorrelated buffers!)
-  // Built from ~2,600 overlapping Hanning-windowed filtered liquid splash bursts — sounds like
-  // real churning, cascading water rather than continuous flat radio static!
-  const buildGranularCascade = (seed: number, lpHz: number) => {
-    const buf = ctx.createBuffer(1, len, sr);
-    const d = buf.getChannelData(0);
-    const rng = makeRng(seed);
-
-    // Subtle warm pink underbed (very quiet, softly rolled off)
-    let p0 = 0, p1 = 0, p2 = 0, p3 = 0;
-    for (let i = 0; i < len; i++) {
-      const w = rng() * 2 - 1;
-      p0 = 0.997 * p0 + w * 0.05;
-      p1 = 0.985 * p1 + w * 0.08;
-      p2 = 0.940 * p2 + w * 0.14;
-      p3 = 0.780 * p3 + w * 0.22;
-      d[i] = (p0 + p1 + p2 + p3) * 0.14;
-    }
-
-    // Stamp 1,450 overlapping soft tumbling liquid splash grains (28–125 ms each)
-    const numGrains = 1450;
-    for (let g = 0; g < numGrains; g++) {
-      const start = Math.floor(rng() * len);
-      const gLen = Math.floor((0.028 + rng() * 0.11) * sr);
-      const amp = 0.12 + rng() * 0.26;
-      // Each grain has its own resonant liquid band (260 Hz – 2600 Hz)
-      const fCut = 260 + Math.pow(rng(), 1.65) * 2400;
-      const alpha = 1 - Math.exp((-2 * Math.PI * fCut) / sr);
-      const hpR = Math.exp((-2 * Math.PI * (fCut * 0.42)) / sr);
-      let lp = 0;
-      let prevX = 0;
-      let prevHp = 0;
-      const invLen = 1 / gLen;
-      for (let k = 0; k < gLen; k++) {
-        const t = k * invLen;
-        // Asymmetric liquid splash envelope (soft quick rise, natural rolling tail)
-        const env = Math.sin(Math.pow(t, 0.72) * Math.PI);
-        const w = rng() * 2 - 1;
-        const hp = w - prevX + hpR * prevHp;
-        prevX = w;
-        prevHp = hp;
-        lp += (hp - lp) * alpha;
-        const idx = (start + k) % len;
-        d[idx] += lp * env * amp;
-      }
-    }
-
-    // Sprinkle 260 subtle submerged waterfall plunge bubbles right into the cascade body!
-    for (let b = 0; b < 260; b++) {
-      const start = Math.floor(rng() * len);
-      const f0 = 320 + Math.pow(rng(), 1.8) * 1450;
-      const bLen = Math.floor((0.016 + rng() * 0.036) * sr);
-      const amp = 0.045 + rng() * 0.075;
-      const tau = bLen * 0.32;
-      let phase = 0;
-      for (let k = 0; k < bLen; k++) {
-        const env = (k < 48 ? k / 48 : 1) * Math.exp(-k / tau);
-        const freq = f0 * (1 + 0.22 * (1 - Math.exp(-k / (tau * 0.9))));
-        phase += (2 * Math.PI * freq) / sr;
-        d[(start + k) % len] += Math.sin(phase) * env * amp;
-      }
-    }
-
-    filterBufferWarm(d, sr, lpHz, 120);
-    makeSeamlessLoop(d, xf);
-    normalizeBuffer(d, 0.76);
-    return buf;
-  };
-
-  const waterCascadeA = buildGranularCascade(21401, 3400);
-  const waterCascadeB = buildGranularCascade(33911, 2950);
-
-  // 4. Physical Minnaert Resonant Water Bubbles & Brook Sparkle (1,800 overlapping liquid droplets!)
-  // This is the acoustic signature that makes a stream/waterfall unmistakably LIQUID & REFRESHING!
-  const minnaertBubbles = ctx.createBuffer(1, len, sr);
-  {
-    const d = minnaertBubbles.getChannelData(0);
-    const rng = makeRng(47809);
-    const numBubbles = 1150;
-    for (let b = 0; b < numBubbles; b++) {
-      const start = Math.floor(rng() * len);
-      // Natural log-distributed bubble sizes (larger warm gulps 420–950 Hz + delicate crisp droplets 1100–3400 Hz)
-      const f0 = 420 * Math.pow(8.2, rng());
-      const decaySec = Math.max(0.008, Math.min(0.052, 26 / f0)) * (0.75 + rng() * 0.65);
-      const bLen = Math.floor(decaySec * 3.4 * sr);
-      const amp = (0.08 + rng() * 0.22) * (f0 > 2200 ? 0.62 : 1.0);
-      const chirpAmt = 0.16 + rng() * 0.24; // upward Minnaert pitch glide as bubble rises to surface!
-      const tau = decaySec * sr;
-      const att = Math.max(12, Math.floor(0.0014 * sr));
-      let phase = 0;
-      for (let k = 0; k < bLen; k++) {
-        const env = (k < att ? k / att : 1) * Math.exp(-k / tau);
-        const freq = f0 * (1 + chirpAmt * (1 - Math.exp(-k / (tau * 0.85))));
-        phase += (2 * Math.PI * freq) / sr;
-        d[(start + k) % len] += Math.sin(phase) * env * amp;
-      }
-    }
-    filterBufferWarm(d, sr, 4600, 260);
-    makeSeamlessLoop(d, xf);
-    normalizeBuffer(d, 0.72);
-  }
-
-  // 5. Realistic Deciduous Oak Leaf-Flutter & Patter (organic 2.5–6.5 Hz leafy swish-patter waves, ZERO harsh static!)
-  const leafRustle = ctx.createBuffer(1, len, sr);
-  {
-    const d = leafRustle.getChannelData(0);
-    const rng = makeRng(58217);
-    // Layer 220 overlapping organic leafy flutter waves (each wave = 0.25–0.75 s flutter-modulated soft brush)
-    for (let wv = 0; wv < 220; wv++) {
-      const start = Math.floor(rng() * len);
-      const wLen = Math.floor((0.24 + rng() * 0.52) * sr);
-      const flutterHz = 2.6 + rng() * 4.2; // natural leaf-on-leaf flutter cadence!
-      const flutterPh = rng() * Math.PI * 2;
-      const amp = 0.08 + rng() * 0.14;
-      const lpHz = 1150 + rng() * 1450; // warm leafy mid-highs (500–2600 Hz), zero harsh hiss!
-      const hpHz = 440 + rng() * 480;
-      const lpA = 1 - Math.exp((-2 * Math.PI * lpHz) / sr);
-      const hpR = Math.exp((-2 * Math.PI * hpHz) / sr);
-      let lp = 0;
-      let prevX = 0;
-      let prevHp = 0;
-      const invLen = 1 / wLen;
-      for (let k = 0; k < wLen; k++) {
-        const t = k * invLen;
-        const env = Math.sin(t * Math.PI);
-        // Flutter modulation gives unmistakable organic leafy shimmer instead of continuous static!
-        const flutter = 0.42 + 0.58 * Math.pow(0.5 + 0.5 * Math.sin((k / sr) * flutterHz * Math.PI * 2 + flutterPh), 1.6);
-        const w = rng() * 2 - 1;
-        const hp = w - prevX + hpR * prevHp;
-        prevX = w;
-        prevHp = hp;
-        lp += (hp - lp) * lpA;
-        d[(start + k) % len] += lp * env * env * flutter * amp;
-      }
-    }
-    filterBufferWarm(d, sr, 2650, 380);
-    makeSeamlessLoop(d, xf);
-    normalizeBuffer(d, 0.64);
-  }
-
-  // 6. Silky Whispering Pine-Needle Sigh ("Psithurism", 220–980 Hz warm airy breath through conifer needles)
-  const pineWhisper = ctx.createBuffer(1, len, sr);
-  {
-    const d = pineWhisper.getChannelData(0);
-    const rng = makeRng(69403);
-    let b0 = 0, b1 = 0, b2 = 0;
-    for (let i = 0; i < len; i++) {
-      const w = rng() * 2 - 1;
-      b0 = 0.994 * b0 + w * 0.045;
-      b1 = 0.970 * b1 + w * 0.075;
-      b2 = 0.905 * b2 + w * 0.115;
-      // Gentle slow organic needle-comb undulation
-      const comb = 0.65 + 0.35 * Math.sin((i / sr) * 1.45 + b0 * 6.0);
-      d[i] = (b0 + b1 + b2) * comb;
-    }
-    filterBufferWarm(d, sr, 920, 180);
-    makeSeamlessLoop(d, xf);
-    normalizeBuffer(d, 0.66);
-  }
-
-  // 7. Short clean buffer for hearth wood crackles & wooden paddle accents
-  const crackleNoise = ctx.createBuffer(1, sr * 3, sr);
-  {
-    const d = crackleNoise.getChannelData(0);
-    const rng = makeRng(79109);
-    let p = 0;
-    for (let i = 0; i < d.length; i++) {
-      p = 0.86 * p + (rng() * 2 - 1) * 0.25;
-      d[i] = p;
-    }
-    filterBufferWarm(d, sr, 4400, 180);
-    normalizeBuffer(d, 0.75);
-  }
-
+function hydrateAcousticBuffers(ctx: AudioContext, raw: PrebakedAudioRaw): AcousticBuffers {
+  const sr = raw.sampleRate;
   return {
-    waterRumble,
-    waterCascadeA,
-    waterCascadeB,
-    minnaertBubbles,
-    leafRustle,
-    pineWhisper,
-    crackleNoise,
+    waterRumble: float32ToMonoAudioBuffer(ctx, raw.waterRumble, sr),
+    waterCascadeA: float32ToMonoAudioBuffer(ctx, raw.waterCascadeA, sr),
+    waterCascadeB: float32ToMonoAudioBuffer(ctx, raw.waterCascadeB, sr),
+    minnaertBubbles: float32ToMonoAudioBuffer(ctx, raw.minnaertBubbles, sr),
+    leafRustle: float32ToMonoAudioBuffer(ctx, raw.leafRustle, sr),
+    pineWhisper: float32ToMonoAudioBuffer(ctx, raw.pineWhisper, sr),
+    crackleNoise: float32ToMonoAudioBuffer(ctx, raw.crackleNoise, sr),
   };
-}
-
-/** Synthesizes a warm, smooth 1.1 s outdoor valley acoustic impulse response (silky high-frequency air roll-off). */
-function createValleyReverbIR(ctx: AudioContext): AudioBuffer {
-  const sr = ctx.sampleRate;
-  const len = Math.floor(sr * 1.1);
-  const ir = ctx.createBuffer(2, len, sr);
-  const rng = makeRng(918273);
-  for (let ch = 0; ch < 2; ch++) {
-    const d = ir.getChannelData(ch);
-    let lp1 = 0;
-    let lp2 = 0;
-    for (let i = 0; i < len; i++) {
-      const t = i / len;
-      const decay = Math.pow(1 - t, 3.0) * (i < sr * 0.022 ? i / (sr * 0.022) : 1);
-      const damp = 0.16 + 0.36 * (1 - t);
-      lp1 = lp1 * (1 - damp) + (rng() * 2 - 1) * damp;
-      lp2 = lp2 * (1 - damp) + lp1 * damp;
-      d[i] = lp2 * decay * 0.38;
-    }
-  }
-  return ir;
 }
 
 export function createSpatialAudio(): SpatialAudioSystem {
@@ -885,9 +624,11 @@ export function createSpatialAudio(): SpatialAudioSystem {
   }
 
   let buffers: AcousticBuffers | null = null;
+  let graphBuilt = false;
+  let startPromise: Promise<void> | null = null;
 
-  function buildGraph(audioCtx: AudioContext) {
-    buffers = createAcousticBuffers(audioCtx);
+  function buildGraph(audioCtx: AudioContext, raw: PrebakedAudioRaw) {
+    buffers = hydrateAcousticBuffers(audioCtx, raw);
 
     // Master smooth air-taming shelf + clamped soft-knee limiter (keeps close-ups velvety & NEVER noisy!)
     const airTamer = audioCtx.createBiquadFilter();
@@ -909,7 +650,7 @@ export function createSpatialAudio(): SpatialAudioSystem {
     wetBus = audioCtx.createGain();
     wetBus.gain.value = 0.18;
     const reverb = audioCtx.createConvolver();
-    reverb.buffer = createValleyReverbIR(audioCtx);
+    reverb.buffer = float32ToStereoAudioBuffer(audioCtx, raw.valleyReverbL, raw.valleyReverbR, raw.sampleRate);
     wetBus.connect(reverb);
     reverb.connect(masterGain);
 
@@ -1151,22 +892,74 @@ export function createSpatialAudio(): SpatialAudioSystem {
     });
   }
 
+  let preparePromise: Promise<void> | null = null;
+
+  async function prepare(): Promise<void> {
+    if (disposed || graphBuilt) return;
+    if (preparePromise) return preparePromise;
+    preparePromise = (async () => {
+      if (!ctx) {
+        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        if (!AudioCtx) return;
+        ctx = new AudioCtx();
+        // Keep suspended until user interacts (avoids autoplay before first gesture while pre-opening CoreAudio!)
+        if (ctx.state === 'running') {
+          try { await ctx.suspend(); } catch { /* ignore */ }
+        }
+      }
+      const raw = await getPrebakedAudioAsync();
+      if (disposed || !ctx || graphBuilt) return;
+      graphBuilt = true;
+      buildGraph(ctx, raw);
+      if (masterGain) {
+        masterGain.gain.cancelScheduledValues(ctx.currentTime);
+        masterGain.gain.setValueAtTime(0.0001, ctx.currentTime);
+      }
+    })();
+    try {
+      await preparePromise;
+    } finally {
+      preparePromise = null;
+    }
+  }
+
   async function start(): Promise<void> {
     if (disposed) return;
+    if (startPromise) return startPromise;
+
+    // Create & unlock AudioContext synchronously inside the user gesture (required by iPadOS Safari!)
     if (!ctx) {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return;
       ctx = new AudioCtx();
-      buildGraph(ctx);
     }
-    if (ctx.state === 'suspended') {
-      await ctx.resume();
-    }
-    started = true;
-    if (!muted && masterGain) {
-      const now = ctx.currentTime;
-      masterGain.gain.cancelScheduledValues(now);
-      masterGain.gain.setTargetAtTime(SFX_MASTER_MAX_GAIN, now, 0.25);
+    const resumeP = ctx.state === 'suspended' ? ctx.resume() : Promise.resolve();
+
+    startPromise = (async () => {
+      if (!graphBuilt) {
+        const raw = await getPrebakedAudioAsync();
+        await resumeP;
+        if (disposed || !ctx) return;
+        if (!graphBuilt) {
+          graphBuilt = true;
+          buildGraph(ctx, raw);
+        }
+      } else {
+        await resumeP;
+      }
+      if (disposed || !ctx) return;
+      started = true;
+      if (!muted && masterGain) {
+        const now = ctx.currentTime;
+        masterGain.gain.cancelScheduledValues(now);
+        masterGain.gain.setTargetAtTime(SFX_MASTER_MAX_GAIN, now, 0.25);
+      }
+    })();
+
+    try {
+      await startPromise;
+    } finally {
+      startPromise = null;
     }
   }
 
@@ -1373,6 +1166,7 @@ export function createSpatialAudio(): SpatialAudioSystem {
   }
 
   return {
+    prepare,
     start,
     toggleMute,
     isMuted: () => muted,
