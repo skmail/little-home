@@ -12,9 +12,11 @@ import { UnrealDepthLightingPass } from './unrealDepthLight';
 import { WaterBackdropRenderPass } from './waterPass';
 import { HybridShadowSystem, installHybridPCSSShadowChunk } from './scene/hybridShadows';
 import { SCENE_PARAMS } from './scene/params';
+import { updateProceduralFavicon } from './favicon';
 
 // Install our custom 1-tap early-out Contact-Hardening PCSS shadow shader chunk BEFORE materials compile!
 installHybridPCSSShadowChunk();
+updateProceduralFavicon(false);
 
 declare global {
   interface Window {
@@ -668,6 +670,7 @@ if (!isCapture) {
     dayNightBtn.classList.toggle('is-day', !isNight);
     dayNightBtn.setAttribute('aria-pressed', String(isNight));
     dayNightBtn.setAttribute('aria-label', isNight ? 'Switch to Day' : 'Switch to Night');
+    updateProceduralFavicon(isNight);
   };
 
   refreshAudioLabel();
