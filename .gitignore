@@ -30,3 +30,8 @@ scratch/closeups/
 renders/
 scratch/**/*.png
 !scratch/ref/*.png
+
+# Probe output (local only): frame grabs and measurement dumps
+scratch/**/*.jpg
+scratch/**/trace.json
+scratch/audio_mix_*.json
