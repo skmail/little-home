@@ -1170,8 +1170,8 @@ export function buildLifeAndAtmosphere(
     for (let i = 0; i < sheepAgents.length; i++) {
       const a = sheepAgents[i];
       const r = SHEEP_BODY_R * a.scale;
-      // A hand-placed home that overlaps a rock moves to the nearest clear grass.
-      if (grid.nearestStandable(a.homeX, a.homeZ, r, 1.0, sheepFreeTmp)) {
+      // A hand-placed home inside rocks or forest moves to the nearest clear grass.
+      if (grid.nearestStandable(a.homeX, a.homeZ, r, 2.0, sheepFreeTmp)) {
         a.homeX = a.x = a.targetX = sheepFreeTmp.x;
         a.homeZ = a.z = a.targetZ = sheepFreeTmp.z;
       }

@@ -16,7 +16,9 @@ export function smax(a: number, b: number, k: number): number {
 }
 
 export function sdSphere(px: number, py: number, pz: number, cx: number, cy: number, cz: number, r: number): number {
-  return Math.hypot(px - cx, py - cy, pz - cz) - r;
+  const dx = px - cx, dy = py - cy, dz = pz - cz;
+  // sqrt of squares, not Math.hypot: identical result, several times faster in V8 (SDF builds call this millions of times).
+  return Math.sqrt(dx * dx + dy * dy + dz * dz) - r;
 }
 
 export function sdEllipsoid(
@@ -25,9 +27,11 @@ export function sdEllipsoid(
   rx: number, ry: number, rz: number
 ): number {
   const dx = px - cx, dy = py - cy, dz = pz - cz;
-  const k0 = Math.hypot(dx / rx, dy / ry, dz / rz);
+  const ax = dx / rx, ay = dy / ry, az = dz / rz;
+  const k0 = Math.sqrt(ax * ax + ay * ay + az * az);
   if (k0 < 1e-6) return -Math.min(rx, ry, rz);
-  const k1 = Math.hypot(dx / (rx * rx), dy / (ry * ry), dz / (rz * rz));
+  const bx = ax / rx, by = ay / ry, bz = az / rz;
+  const k1 = Math.sqrt(bx * bx + by * by + bz * bz);
   return (k0 * (k0 - 1.0)) / k1;
 }
 
@@ -42,7 +46,8 @@ export function sdCapsule(
   const ba2 = bax * bax + bay * bay + baz * baz;
   const h = ba2 > 1e-8 ? Math.max(0, Math.min(1, (pax * bax + pay * bay + paz * baz) / ba2)) : 0;
   const r = ra + (rb - ra) * h;
-  return Math.hypot(pax - bax * h, pay - bay * h, paz - baz * h) - r;
+  const qx = pax - bax * h, qy = pay - bay * h, qz = paz - baz * h;
+  return Math.sqrt(qx * qx + qy * qy + qz * qz) - r;
 }
 
 export function sdRoundBox(
@@ -54,7 +59,8 @@ export function sdRoundBox(
   const qx = Math.abs(px - cx) - hx + rad;
   const qy = Math.abs(py - cy) - hy + rad;
   const qz = Math.abs(pz - cz) - hz + rad;
-  const out = Math.hypot(Math.max(qx, 0), Math.max(qy, 0), Math.max(qz, 0));
+  const ox = Math.max(qx, 0), oy = Math.max(qy, 0), oz = Math.max(qz, 0);
+  const out = Math.sqrt(ox * ox + oy * oy + oz * oz);
   const ins = Math.min(Math.max(qx, Math.max(qy, qz)), 0);
   return out + ins - rad;
 }

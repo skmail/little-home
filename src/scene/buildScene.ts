@@ -9,6 +9,8 @@ import { buildVegetation } from './vegetation';
 import { createWaterMaterial } from './water';
 import { createParticleField } from './particles';
 import { buildLifeAndAtmosphere } from './life';
+import { buildFarmyardAnimals, FARMYARD_GROUP_NAME } from './farmyard';
+import { buildWalkGrid } from './walkGrid';
 import { WIND_UNIFORMS } from './wind';
 
 export interface BuiltScene {
@@ -182,8 +184,11 @@ export function buildScene(aspect: number, renderer: THREE.WebGLRenderer): Built
   const textures = track(createProceduralTextures());
 
   // Assemble all procedural diorama subsystems
+  // Everything added here is ground, not an obstacle, for the animals' walk grid.
+  const groundStart = scene.children.length;
   const plateTable = buildPlateAndTable(scene, textures, track);
   buildTerrain(scene, textures, track);
+  const groundObjects = scene.children.slice(groundStart);
   // One water material for the river, the side pool and the mill race.
   const water = createWaterMaterial(SCENE_PARAMS.island.radius - 0.02);
   water.setLighting(0, key.position);
@@ -217,6 +222,30 @@ export function buildScene(aspect: number, renderer: THREE.WebGLRenderer): Built
     arch.getBridgeDeckY,
     track
   );
+  const __t0 = performance.now();
+  const farmyard = buildFarmyardAnimals(scene, track);
+  const __t1 = performance.now();
+
+  // Built last, from the finished scene: every rock, wall, prop and water surface blocks the animals.
+  const walkGrid = buildWalkGrid(renderer, scene, {
+    terrainMeshes: groundObjects,
+    waterMaterial: water.material,
+    ignoreSubtrees: ['sheepFlock', FARMYARD_GROUP_NAME],
+  });
+  console.warn(`TIMING farmyard ${(__t1-__t0).toFixed(1)} ms, walkGrid ${(performance.now()-__t1).toFixed(1)} ms`);
+  life.attachWalkGrid(walkGrid);
+  farmyard.attachWalkGrid(walkGrid);
+  if (import.meta.env.DEV) {
+    // Probe hook for scratch/farmyard_probe.mjs: steps the animals at a fixed dt and checks them on the grid.
+    Object.assign(window, {
+      __ANIMALS__: {
+        scene,
+        walkGrid,
+        step: (t: number, dt: number) => { life.update(t, dt); farmyard.update(t, dt); },
+        setNight: (e: number) => { life.setNight(e); farmyard.setNight(e); },
+      },
+    });
+  }
 
   // =========================================================================
   // CINEMA EASED DAY <-> SUNSET <-> MOONLIT NIGHT LIGHTING CONTROLLER
@@ -316,6 +345,7 @@ export function buildScene(aspect: number, renderer: THREE.WebGLRenderer): Built
     arch.setNight(e);
     particles.setNight(e);
     life.setNight(e);
+    farmyard.setNight(e);
   };
 
   const isCapture = new URLSearchParams(window.location.search).has('capture');
@@ -354,6 +384,7 @@ export function buildScene(aspect: number, renderer: THREE.WebGLRenderer): Built
         river.update(time);
         arch.update(time, dt);
         life.update(time, dt);
+        farmyard.update(time, dt);
       }
     },
     dispose: () => {

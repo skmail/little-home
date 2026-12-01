@@ -347,7 +347,7 @@ export class HybridShadowSystem {
   }
 
   private classifySceneCasters(): void {
-    const dynamicSubtrees = ['millWaterwheel', 'villagerRockingChair', 'sheepFlock'];
+    const dynamicSubtrees = ['millWaterwheel', 'villagerRockingChair', 'sheepFlock', 'farmyardAnimals'];
     const windDepthCache = new Map<string, THREE.Material>();
 
     this.scene.traverse((obj) => {

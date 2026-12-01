@@ -39,7 +39,8 @@ const ISLAND_MARGIN = 0.3;
 const MAX_CLEAR = 1.0;
 const MAX_BODIES = 16;
 
-// Wind-swayed vegetation below this height is grass, ferns, flowers and reeds: animals walk through it.
+// Wind-swayed ground plants below this height (grass, ferns, flowers, reeds) are walked through.
+// Canopy foliage (bushes, low boughs) blocks; leaves above HEAD_ROOM still let animals pass beneath.
 const SOFT_WIND_MAX_HEIGHT = 0.7;
 const DECAL_NAMES = /Moss|IvySculptedLeaves|IvyWoodyStems|Flagstones|smoke|Sunbeam|Bird|Butterfl|Dragonfl/i;
 
@@ -72,7 +73,7 @@ function decodeHeight(px: Uint8Array, i: number): number {
 function isSoftWindVegetation(mesh: THREE.Mesh): boolean {
   const mat = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as THREE.Material;
   const key = mat.customProgramCacheKey?.() ?? '';
-  if (!key.startsWith('wind_')) return false;
+  if (!key.startsWith('wind_') || mat.userData.windCanopy) return false;
   const g = mesh.geometry;
   if (!g.boundingBox) g.computeBoundingBox();
   const bb = g.boundingBox!;

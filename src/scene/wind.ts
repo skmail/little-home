@@ -37,6 +37,8 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
   const foliageSpec = opts.foliageSpec ?? 0.22;
   const translucency = opts.translucency ?? 0.0;
   const isStandard = mat instanceof THREE.MeshStandardMaterial;
+  // Bush and tree foliage (canopy) is solid to walking animals; ground plants (grass, ferns, flowers) are not.
+  mat.userData.windCanopy = canopyMode === 1.0;
 
   const prevCompile = mat.onBeforeCompile;
   mat.onBeforeCompile = (shader, renderer) => {
