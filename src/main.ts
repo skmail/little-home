@@ -600,45 +600,66 @@ if (!isCapture) {
   cozyMusic = createCozyMusic();
 
   const soundBar = document.createElement('div');
-  soundBar.style.cssText =
-    'position:fixed;left:max(14px,env(safe-area-inset-left));bottom:max(14px,env(safe-area-inset-bottom));' +
-    'display:flex;gap:8px;z-index:10;';
+  soundBar.className = 'scene-bar';
 
-  const pillCss =
-    'padding:6px 12px;border-radius:999px;border:1px solid rgba(255,255,255,0.16);' +
-    'background:rgba(18,18,16,0.52);color:rgba(245,242,235,0.92);font:500 11px/1.3 system-ui,-apple-system,sans-serif;' +
-    'backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);letter-spacing:0.02em;cursor:pointer;' +
-    'user-select:none;-webkit-user-select:none;touch-action:manipulation;transition:background 0.2s;';
+  const ICON_AUDIO_ON =
+    '<svg class="scene-pill-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<path d="M2.5 6.2h2.4l3.3-2.7v9L4.9 9.8H2.5a.8.8 0 0 1-.8-.8V7a.8.8 0 0 1 .8-.8z"/>' +
+    '<path d="M11 5.6a3.4 3.4 0 0 1 0 4.8"/><path d="M13 3.7a6 6 0 0 1 0 8.6"/></svg>';
+  const ICON_AUDIO_OFF =
+    '<svg class="scene-pill-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<path d="M2.5 6.2h2.4l3.3-2.7v9L4.9 9.8H2.5a.8.8 0 0 1-.8-.8V7a.8.8 0 0 1 .8-.8z"/>' +
+    '<path d="M11 6l3.2 4"/><path d="M14.2 6L11 10"/></svg>';
+  const ICON_MUSIC_ON =
+    '<svg class="scene-pill-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<path d="M6.2 12.2V4.3l7-1.5v7.9"/><circle cx="4.5" cy="12.2" r="1.7"/><circle cx="11.5" cy="10.7" r="1.7"/></svg>';
+  const ICON_MUSIC_OFF =
+    '<svg class="scene-pill-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<path d="M6.2 12.2V4.3l7-1.5v5.1"/><circle cx="4.5" cy="12.2" r="1.7"/><path d="M2.2 2.2l11.6 11.6"/></svg>';
+  const ICON_SUN =
+    '<svg class="scene-pill-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<circle cx="8" cy="8" r="2.9"/><path d="M8 1.6v1.5M8 12.9v1.5M1.6 8h1.5M12.9 8h1.5M3.5 3.5l1.1 1.1M11.4 11.4l1.1 1.1M12.5 3.5l-1.1 1.1M4.6 11.4l-1.1 1.1"/></svg>';
+  const ICON_MOON =
+    '<svg class="scene-pill-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<path d="M13.2 9.8A5.4 5.4 0 0 1 6.2 2.8a5.6 5.6 0 1 0 7 7z"/></svg>';
 
   const audioBtn = document.createElement('button');
   audioBtn.type = 'button';
   audioBtn.className = 'scene-pill';
-  audioBtn.style.cssText = pillCss;
 
   const musicBtn = document.createElement('button');
   musicBtn.type = 'button';
   musicBtn.className = 'scene-pill';
-  musicBtn.style.cssText = pillCss;
 
   const dayNightBtn = document.createElement('button');
   dayNightBtn.type = 'button';
   dayNightBtn.className = 'scene-pill';
-  dayNightBtn.style.cssText = pillCss;
+
+  const setPillContent = (btn: HTMLButtonElement, iconSvg: string, label: string, keyHint: string) => {
+    btn.innerHTML = `${iconSvg}<span>${label}</span><span class="scene-pill-key">${keyHint}</span>`;
+  };
 
   const refreshAudioLabel = () => {
-    const active = spatialAudio?.isStarted() && !spatialAudio.isMuted();
-    audioBtn.textContent = active ? '🔊 3D Audio: On (M)' : '🔇 3D Audio: Off (M)';
-    audioBtn.style.background = active ? 'rgba(28,54,48,0.68)' : 'rgba(18,18,16,0.52)';
+    const active = Boolean(spatialAudio?.isStarted() && !spatialAudio.isMuted());
+    setPillContent(audioBtn, active ? ICON_AUDIO_ON : ICON_AUDIO_OFF, '3D Audio', 'M');
+    audioBtn.classList.toggle('is-audio-on', active);
+    audioBtn.setAttribute('aria-pressed', String(active));
+    audioBtn.setAttribute('aria-label', active ? 'Mute 3D Audio' : 'Unmute 3D Audio');
   };
   const refreshMusicLabel = () => {
-    const active = cozyMusic?.isStarted() && !cozyMusic.isMuted();
-    musicBtn.textContent = active ? '🎻 Music: On (N)' : '🎵 Music: Off (N)';
-    musicBtn.style.background = active ? 'rgba(72,48,28,0.72)' : 'rgba(18,18,16,0.52)';
+    const active = Boolean(cozyMusic?.isStarted() && !cozyMusic.isMuted());
+    setPillContent(musicBtn, active ? ICON_MUSIC_ON : ICON_MUSIC_OFF, 'Music', 'N');
+    musicBtn.classList.toggle('is-music-on', active);
+    musicBtn.setAttribute('aria-pressed', String(active));
+    musicBtn.setAttribute('aria-label', active ? 'Mute Music' : 'Unmute Music');
   };
   const refreshDayNightLabel = () => {
     const isNight = built.isNightTarget();
-    dayNightBtn.textContent = isNight ? '🌙 Night (T)' : '☀️ Day (T)';
-    dayNightBtn.style.background = isNight ? 'rgba(26,38,76,0.76)' : 'rgba(84,62,28,0.68)';
+    setPillContent(dayNightBtn, isNight ? ICON_MOON : ICON_SUN, isNight ? 'Night' : 'Day', 'T');
+    dayNightBtn.classList.toggle('is-night', isNight);
+    dayNightBtn.classList.toggle('is-day', !isNight);
+    dayNightBtn.setAttribute('aria-pressed', String(isNight));
+    dayNightBtn.setAttribute('aria-label', isNight ? 'Switch to Day' : 'Switch to Night');
   };
 
   refreshAudioLabel();
