@@ -33,6 +33,7 @@ interface SpatialSource {
   panner: PannerNode;
   clarityLP: BiquadFilterNode;
   gain: GainNode;
+  baseGain: number;
   pos: THREE.Vector3;
   minCutoff: number;
   maxCutoff: number;
@@ -441,6 +442,7 @@ export function createSpatialAudio(): SpatialAudioSystem {
       panner,
       clarityLP,
       gain,
+      baseGain: opts.baseGain,
       pos: new THREE.Vector3(x, y, z),
       minCutoff: opts.minCutoff,
       maxCutoff: opts.maxCutoff,
@@ -1107,9 +1109,9 @@ export function createSpatialAudio(): SpatialAudioSystem {
       sheepPastures.push(makeSpatialSource(audioCtx, sx, sy, sz, {
         refDistance: 3.6,
         rolloff: 1.32,
-        baseGain: 0.68,
+        baseGain: 0.50,
         minCutoff: 1450,
-        maxCutoff: 8800,
+        maxCutoff: 7600,
         nearDist: 2.2,
         farDist: 24.0,
         reverbSend: 0.24,
@@ -1224,14 +1226,31 @@ export function createSpatialAudio(): SpatialAudioSystem {
       birdSkySpatial.panner.positionZ.setTargetAtTime(bz, now, 0.05);
     }
 
-    // 3. Dynamic distance-based air-absorption clarity: zooming in smoothly reveals high-frequency detail!
+    // 3. Dynamic air-absorption clarity + extreme-close-up proximity comfort taming:
+    //    Zooming very close smoothly ducks each source (counteracting Web Audio's steep inverse-distance jump)
+    //    and adds a gentle global close-zoom cushion so macro inspection stays relaxing & ambient, never blaring!
+    const camCenterDist = Math.hypot(camPos.x, camPos.y - 1.2, camPos.z);
+    const zoomCushionT = Math.max(0, Math.min(1, (8.2 - camCenterDist) / 5.7));
+    const zoomCushionSmooth = zoomCushionT * zoomCushionT * (3 - 2 * zoomCushionT);
+    const zoomMasterTrim = 1.0 - zoomCushionSmooth * 0.24; // smooth 1.0 -> 0.76 (-2.4 dB) at extreme diorama macro zoom
+    if (masterGain) {
+      masterGain.gain.setTargetAtTime(0.72 * zoomMasterTrim, now, 0.14);
+    }
+
     for (let i = 0; i < sources.length; i++) {
       const s = sources[i];
       const d = camPos.distanceTo(s.pos);
       const t = Math.max(0, Math.min(1, (d - s.nearDist) / Math.max(0.1, s.farDist - s.nearDist)));
       const ratio = s.maxCutoff / s.minCutoff;
-      const cutoff = s.maxCutoff / Math.pow(ratio, t * 0.92);
-      s.clarityLP.frequency.setTargetAtTime(cutoff, now, 0.08);
+      // Softly warm extreme close-ups slightly so water/leaves/hearth stay velvety rather than sharp/hissy
+      const extremeCloseT = Math.max(0, Math.min(1, (6.0 - d) / 4.8));
+      const closeEase = extremeCloseT * extremeCloseT * (3 - 2 * extremeCloseT);
+      const cutoff = (s.maxCutoff / Math.pow(ratio, t * 0.92)) * (1.0 - closeEase * 0.22);
+      s.clarityLP.frequency.setTargetAtTime(Math.max(s.minCutoff, cutoff), now, 0.08);
+
+      // Counteract Web Audio inverse-distance +16 dB surge at extreme zoom: smoothly taper down to 0.34x baseGain
+      const proximityAtten = 1.0 - closeEase * 0.66;
+      s.gain.gain.setTargetAtTime(s.baseGain * proximityAtten, now, 0.10);
     }
 
     // 4. Subtle natural hydrodynamic breathing on waterfalls (no cyclic loop sensation!)
@@ -1303,14 +1322,14 @@ export function createSpatialAudio(): SpatialAudioSystem {
       }
       wasNearSheep = nearSheep;
 
-      // Continuous, organic grazing bronze bell cadence while near a sheep pasture (alternating between two sheep bells!)
+      // Relaxed, organic grazing bronze bell cadence while near a sheep pasture (ambient & pleasant, never spammy!)
       if (time >= nextSheepBell) {
         const target = nearSheep ? nearestSheep : sheepPastures[Math.floor(nextRand() * sheepPastures.length)];
         const bellVoiceBias = nextRand() < 0.55 ? 0.92 : 1.12;
         triggerSheepBell(ctx, target.clarityLP, buffers ? buffers.crackleNoise : null, 0, true, bellVoiceBias);
         nextSheepBell = nearSheep
-          ? (time + 0.72 + nextRand() * 0.82)
-          : (time + 5.5 + nextRand() * 4.5);
+          ? (time + 2.4 + nextRand() * 2.2)
+          : (time + 5.8 + nextRand() * 4.5);
       }
 
       // Expressive 2-voice sheep "Baaa!" calls & call-and-response duets
@@ -1318,8 +1337,8 @@ export function createSpatialAudio(): SpatialAudioSystem {
         const target = nearSheep ? nearestSheep : sheepPastures[Math.floor(nextRand() * sheepPastures.length)];
         triggerSheepBleat(ctx, target.clarityLP, buffers ? buffers.crackleNoise : null);
         nextSheepBleat = nearSheep
-          ? (time + 3.4 + nextRand() * 2.8)
-          : (time + 10.5 + nextRand() * 7.5);
+          ? (time + 6.5 + nextRand() * 5.0)
+          : (time + 11.0 + nextRand() * 7.5);
       }
     }
 
