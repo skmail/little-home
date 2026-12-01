@@ -222,9 +222,7 @@ export function buildScene(aspect: number, renderer: THREE.WebGLRenderer): Built
     arch.getBridgeDeckY,
     track
   );
-  const __t0 = performance.now();
   const farmyard = buildFarmyardAnimals(scene, track);
-  const __t1 = performance.now();
 
   // Built last, from the finished scene: every rock, wall, prop and water surface blocks the animals.
   const walkGrid = buildWalkGrid(renderer, scene, {
@@ -232,7 +230,6 @@ export function buildScene(aspect: number, renderer: THREE.WebGLRenderer): Built
     waterMaterial: water.material,
     ignoreSubtrees: ['sheepFlock', FARMYARD_GROUP_NAME],
   });
-  console.warn(`TIMING farmyard ${(__t1-__t0).toFixed(1)} ms, walkGrid ${(performance.now()-__t1).toFixed(1)} ms`);
   life.attachWalkGrid(walkGrid);
   farmyard.attachWalkGrid(walkGrid);
   if (import.meta.env.DEV) {
