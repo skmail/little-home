@@ -1,36 +1,86 @@
 import * as THREE from 'three';
 import { fbm2D, mulberry32, ridged2D } from './noise';
-import { forgeProceduralPBRMaterials, type ForgedPBRCollection } from './pbrMaterialForge';
+import {
+  collectPBRTransferables,
+  forgeProceduralPBRRaw,
+  hydrateProceduralPBRMaterials,
+  type ForgedPBRCollection,
+  type RawPBRCollection,
+} from './pbrMaterialForge';
 
 export interface ProceduralTextureSet {
   pbr: ForgedPBRCollection;
-  plateColor: THREE.CanvasTexture;
-  stoneColor: THREE.CanvasTexture;
-  stoneBump: THREE.CanvasTexture;
-  castleStoneColor: THREE.CanvasTexture;
-  castleStoneBump: THREE.CanvasTexture;
-  roofColor: THREE.CanvasTexture;
-  roofBump: THREE.CanvasTexture;
-  woodColor: THREE.CanvasTexture;
-  woodBump: THREE.CanvasTexture;
-  beamWoodColor: THREE.CanvasTexture;
-  beamWoodBump: THREE.CanvasTexture;
-  limestoneBlockColor: THREE.CanvasTexture;
-  limestoneBlockBump: THREE.CanvasTexture;
-  soilColor: THREE.CanvasTexture;
-  soilBump: THREE.CanvasTexture;
-  terrainDetail: THREE.CanvasTexture;
-  rockColor: THREE.CanvasTexture;
-  rockBump: THREE.CanvasTexture;
-  leafCluster: THREE.CanvasTexture;
-  pineBough: THREE.CanvasTexture;
-  spruceWhorl: THREE.CanvasTexture;
-  fernFrond: THREE.CanvasTexture;
-  smokeSprite: THREE.CanvasTexture;
+  plateColor: THREE.Texture;
+  stoneColor: THREE.Texture;
+  stoneBump: THREE.Texture;
+  castleStoneColor: THREE.Texture;
+  castleStoneBump: THREE.Texture;
+  roofColor: THREE.Texture;
+  roofBump: THREE.Texture;
+  woodColor: THREE.Texture;
+  woodBump: THREE.Texture;
+  beamWoodColor: THREE.Texture;
+  beamWoodBump: THREE.Texture;
+  limestoneBlockColor: THREE.Texture;
+  limestoneBlockBump: THREE.Texture;
+  soilColor: THREE.Texture;
+  soilBump: THREE.Texture;
+  terrainDetail: THREE.Texture;
+  rockColor: THREE.Texture;
+  rockBump: THREE.Texture;
+  leafCluster: THREE.Texture;
+  pineBough: THREE.Texture;
+  spruceWhorl: THREE.Texture;
+  fernFrond: THREE.Texture;
+  smokeSprite: THREE.Texture;
   dispose: () => void;
 }
 
-function makeCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
+export interface RawTextureData {
+  width: number;
+  height: number;
+  data: Uint8Array;
+  repeat: [number, number];
+  srgb: boolean;
+  clamp: boolean;
+}
+
+export interface RawProceduralTextureBundle {
+  pbr: RawPBRCollection;
+  plateColor: RawTextureData;
+  stoneColor: RawTextureData;
+  stoneBump: RawTextureData;
+  castleStoneColor: RawTextureData;
+  castleStoneBump: RawTextureData;
+  roofColor: RawTextureData;
+  roofBump: RawTextureData;
+  woodColor: RawTextureData;
+  woodBump: RawTextureData;
+  beamWoodColor: RawTextureData;
+  beamWoodBump: RawTextureData;
+  limestoneBlockColor: RawTextureData;
+  limestoneBlockBump: RawTextureData;
+  soilColor: RawTextureData;
+  soilBump: RawTextureData;
+  terrainDetail: RawTextureData;
+  rockColor: RawTextureData;
+  rockBump: RawTextureData;
+  leafCluster: RawTextureData;
+  pineBough: RawTextureData;
+  spruceWhorl: RawTextureData;
+  fernFrond: RawTextureData;
+  smokeSprite: RawTextureData;
+}
+
+type AnyCanvas = HTMLCanvasElement | OffscreenCanvas;
+type AnyCtx2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+
+function makeCanvas(w: number, h: number): [AnyCanvas, AnyCtx2D] {
+  if (typeof OffscreenCanvas !== 'undefined') {
+    const c = new OffscreenCanvas(w, h);
+    const ctx = c.getContext('2d');
+    if (ctx) return [c, ctx];
+  }
   const c = document.createElement('canvas');
   c.width = w;
   c.height = h;
@@ -42,8 +92,8 @@ function makeCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingCo
  * Dilates RGB from opaque texels into adjacent transparent (alpha=0) texels so GPU mipmaps
  * and bilinear filtering never bleed black (0,0,0) fringes into alpha-cutout foliage edges.
  */
-function bleedTransparentRGB(canvas: HTMLCanvasElement, passes = 4): void {
-  const ctx = canvas.getContext('2d');
+function bleedTransparentRGB(canvas: AnyCanvas, passes = 4): void {
+  const ctx = canvas.getContext('2d') as AnyCtx2D | null;
   if (!ctx) return;
   const w = canvas.width;
   const h = canvas.height;
@@ -89,29 +139,43 @@ function bleedTransparentRGB(canvas: HTMLCanvasElement, passes = 4): void {
   ctx.putImageData(img, 0, 0);
 }
 
-function finalizeTexture(
-  canvas: HTMLCanvasElement,
+function packCanvasRaw(
+  canvas: AnyCanvas,
   { repeat = [1, 1], srgb = true, clamp = false }: { repeat?: [number, number]; srgb?: boolean; clamp?: boolean } = {}
-): THREE.CanvasTexture {
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = clamp ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
-  tex.wrapT = clamp ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
-  tex.repeat.set(repeat[0], repeat[1]);
-  tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+): RawTextureData {
+  const ctx = canvas.getContext('2d') as AnyCtx2D;
+  const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const data = new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength);
+  return {
+    width: canvas.width,
+    height: canvas.height,
+    data,
+    repeat,
+    srgb,
+    clamp,
+  };
+}
+
+function hydrateRawTexture(raw: RawTextureData, maxAniso = 8): THREE.DataTexture {
+  const tex = new THREE.DataTexture(raw.data, raw.width, raw.height, THREE.RGBAFormat);
+  // Match CanvasTexture orientation (flipY = true) identically across Chrome, Firefox, macOS & iPadOS Safari!
+  tex.flipY = true;
+  tex.wrapS = raw.clamp ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
+  tex.wrapT = raw.clamp ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
+  tex.repeat.set(raw.repeat[0], raw.repeat[1]);
+  tex.colorSpace = raw.srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
   tex.generateMipmaps = true;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.magFilter = THREE.LinearFilter;
-  tex.anisotropy = 8;
+  tex.anisotropy = maxAniso;
   tex.needsUpdate = true;
   return tex;
 }
 
-export function createProceduralTextures(): ProceduralTextureSet {
-  const created: THREE.Texture[] = [];
-  const reg = <T extends THREE.Texture>(t: T): T => {
-    created.push(t);
-    return t;
-  };
+export function generateProceduralTexturesRaw(
+  onProgress?: (pct: number, label: string) => void
+): RawProceduralTextureBundle {
+  onProgress?.(0.02, 'Glazing stoneware plate…');
 
   // 1. Ceramic stoneware plate: off-white glaze with grey kiln smudges, fine veins and specks.
   // No shading is baked in; the light rig shades the rim.
@@ -144,10 +208,11 @@ export function createProceduralTextures(): ProceduralTextureSet {
     }
     plateCtx.putImageData(img, 0, 0);
   }
-  const plateColor = reg(finalizeTexture(plateC, { srgb: true }));
+  const plateColor = packCanvasRaw(plateC, { srgb: true });
+  onProgress?.(0.08, 'Carving fieldstone masonry…');
 
   // 2. Organic Hand-Laid Fieldstone & Medieval Rubble Masonry (proportional bevels, Voronoi-irregular stones, natural limestone palette — ZERO wedgy zebra artifacts!)
-  function buildRubbleStone(seed: number, baseBright: number, warmShift: number, rows: number, mortarLuma = 84): [HTMLCanvasElement, HTMLCanvasElement] {
+  function buildRubbleStone(seed: number, baseBright: number, warmShift: number, rows: number, mortarLuma = 84): [AnyCanvas, AnyCanvas] {
     const S = 512;
     const [c, ctx] = makeCanvas(S, S);
     const [bc, bctx] = makeCanvas(S, S);
@@ -292,10 +357,11 @@ export function createProceduralTextures(): ProceduralTextureSet {
   // Fine organic European limestone fieldstone rubble (20 courses for cottage/chimney, 18 for castle/bridge!)
   const [stoneC, stoneBC] = buildRubbleStone(4242, 168, 12, 20, 74);
   const [castleStoneC, castleStoneBC] = buildRubbleStone(7171, 154, 7, 18, 72);
-  const stoneColor = reg(finalizeTexture(stoneC, { repeat: [1, 1], srgb: true }));
-  const stoneBump = reg(finalizeTexture(stoneBC, { repeat: [1, 1], srgb: false }));
-  const castleStoneColor = reg(finalizeTexture(castleStoneC, { repeat: [1, 1], srgb: true }));
-  const castleStoneBump = reg(finalizeTexture(castleStoneBC, { repeat: [1, 1], srgb: false }));
+  const stoneColor = packCanvasRaw(stoneC, { repeat: [1, 1], srgb: true });
+  const stoneBump = packCanvasRaw(stoneBC, { repeat: [1, 1], srgb: false });
+  const castleStoneColor = packCanvasRaw(castleStoneC, { repeat: [1, 1], srgb: true });
+  const castleStoneBump = packCanvasRaw(castleStoneBC, { repeat: [1, 1], srgb: false });
+  onProgress?.(0.20, 'Weaving mossy roof shingles…');
 
   // 3. Detailed Overlapping Weathered Slate Roof Shingles + Fibrous Moss Tufts (no blurry Perlin clouds!)
   const [roofC, roofCtx] = makeCanvas(512, 512);
@@ -376,8 +442,9 @@ export function createProceduralTextures(): ProceduralTextureSet {
     roofCtx.putImageData(img, 0, 0);
     roofBCtx.putImageData(bImg, 0, 0);
   }
-  const roofColor = reg(finalizeTexture(roofC, { repeat: [1, 1], srgb: true }));
-  const roofBump = reg(finalizeTexture(roofBC, { repeat: [1, 1], srgb: false }));
+  const roofColor = packCanvasRaw(roofC, { repeat: [1, 1], srgb: true });
+  const roofBump = packCanvasRaw(roofBC, { repeat: [1, 1], srgb: false });
+  onProgress?.(0.28, 'Graining weathered oak timber…');
 
   // 4. High-Detail Weathered Oak Timber Planks + Damp Green Algae/Moss Patina (color + bump!)
   const [woodC, woodCtx] = makeCanvas(512, 512);
@@ -448,8 +515,8 @@ export function createProceduralTextures(): ProceduralTextureSet {
     woodCtx.putImageData(img, 0, 0);
     woodBCtx.putImageData(bImg, 0, 0);
   }
-  const woodColor = reg(finalizeTexture(woodC, { srgb: true }));
-  const woodBump = reg(finalizeTexture(woodBC, { srgb: false }));
+  const woodColor = packCanvasRaw(woodC, { srgb: true });
+  const woodBump = packCanvasRaw(woodBC, { srgb: false });
 
   // 4a. Continuous Solid Timber Beam Wood (horizontal fibers along U, ZERO plank seams -> bargeboards, lintels, beams!)
   const [beamC, beamCtx] = makeCanvas(256, 256);
@@ -497,8 +564,9 @@ export function createProceduralTextures(): ProceduralTextureSet {
     beamCtx.putImageData(img, 0, 0);
     beamBCtx.putImageData(bImg, 0, 0);
   }
-  const beamWoodColor = reg(finalizeTexture(beamC, { srgb: true }));
-  const beamWoodBump = reg(finalizeTexture(beamBC, { srgb: false }));
+  const beamWoodColor = packCanvasRaw(beamC, { srgb: true });
+  const beamWoodBump = packCanvasRaw(beamBC, { srgb: false });
+  onProgress?.(0.35, 'Sculpting limestone & cliff rock…');
 
   // 4b. Fine-Grained Dressed Weathered Limestone Surface (specifically for individual 3D stone blocks — NO black cliff-crack blotches!)
   const [lsC, lsCtx] = makeCanvas(512, 512);
@@ -548,8 +616,8 @@ export function createProceduralTextures(): ProceduralTextureSet {
     lsCtx.putImageData(img, 0, 0);
     lsBCtx.putImageData(bImg, 0, 0);
   }
-  const limestoneBlockColor = reg(finalizeTexture(lsC, { repeat: [1, 1], srgb: true }));
-  const limestoneBlockBump = reg(finalizeTexture(lsBC, { repeat: [1, 1], srgb: false }));
+  const limestoneBlockColor = packCanvasRaw(lsC, { repeat: [1, 1], srgb: true });
+  const limestoneBlockBump = packCanvasRaw(lsBC, { repeat: [1, 1], srgb: false });
 
   // 5. High-Frequency Craggy Soil & Roots Cutout Cross-Section (color + bump -> lifts soil Gx from 3.1 to >6.5!)
   const [soilC, soilCtx] = makeCanvas(512, 256);
@@ -598,8 +666,8 @@ export function createProceduralTextures(): ProceduralTextureSet {
     soilCtx.putImageData(img, 0, 0);
     soilBCtx.putImageData(bImg, 0, 0);
   }
-  const soilColor = reg(finalizeTexture(soilC, { repeat: [11, 1], srgb: true }));
-  const soilBump = reg(finalizeTexture(soilBC, { repeat: [11, 1], srgb: false }));
+  const soilColor = packCanvasRaw(soilC, { repeat: [11, 1], srgb: true });
+  const soilBump = packCanvasRaw(soilBC, { repeat: [11, 1], srgb: false });
 
   // 6. High-Frequency Terrain Micro-Detail Texture (pebbles, soil grain & dark turf crevices)
   const [tdC, tdCtx] = makeCanvas(512, 512);
@@ -619,7 +687,7 @@ export function createProceduralTextures(): ProceduralTextureSet {
     }
     tdCtx.putImageData(img, 0, 0);
   }
-  const terrainDetail = reg(finalizeTexture(tdC, { repeat: [9, 9], srgb: true }));
+  const terrainDetail = packCanvasRaw(tdC, { repeat: [9, 9], srgb: true });
 
   // 7. Fractured Stratified Granite & Limestone Cliff Rock (sharp cleavage cracks, strata ledges, mineral grain!)
   const [rkC, rkCtx] = makeCanvas(512, 512);
@@ -671,8 +739,9 @@ export function createProceduralTextures(): ProceduralTextureSet {
     rkCtx.putImageData(img, 0, 0);
     rkBCtx.putImageData(bImg, 0, 0);
   }
-  const rockColor = reg(finalizeTexture(rkC, { repeat: [1, 1], srgb: true }));
-  const rockBump = reg(finalizeTexture(rkBC, { repeat: [1, 1], srgb: false }));
+  const rockColor = packCanvasRaw(rkC, { repeat: [1, 1], srgb: true });
+  const rockBump = packCanvasRaw(rkBC, { repeat: [1, 1], srgb: false });
+  onProgress?.(0.46, 'Drawing forest canopy & ferns…');
 
   // 8. ANTI-ALIASED LUSH LEAFY CLUSTER (continuous organic core + overlapping crisp leaves + RGB bleed -> ZERO mipmap shimmer!)
   const [leafC, leafCtx] = makeCanvas(256, 256);
@@ -756,7 +825,7 @@ export function createProceduralTextures(): ProceduralTextureSet {
     }
     bleedTransparentRGB(leafC, 5);
   }
-  const leafCluster = reg(finalizeTexture(leafC, { srgb: true, clamp: true }));
+  const leafCluster = packCanvasRaw(leafC, { srgb: true, clamp: true });
 
   // 9. HIGH-CONTRAST FEATHERY SPRUCE/PINE BOUGH (dark shaded interior + crisp fine needles + RGB bleed!)
   const [pineC, pineCtx] = makeCanvas(256, 256);
@@ -797,7 +866,7 @@ export function createProceduralTextures(): ProceduralTextureSet {
     }
     bleedTransparentRGB(pineC, 4);
   }
-  const pineBough = reg(finalizeTexture(pineC, { srgb: true, clamp: true }));
+  const pineBough = packCanvasRaw(pineC, { srgb: true, clamp: true });
 
   // 9b. Spruce whorl seen from above: 11 boughs of uneven length, each with forward-swept side twigs
   // that carry fine needles. Drawn at 1024 px so single needles still resolve in close-up views.
@@ -874,8 +943,7 @@ export function createProceduralTextures(): ProceduralTextureSet {
     }
     bleedTransparentRGB(spruceC, 3);
   }
-  const spruceWhorl = reg(finalizeTexture(spruceC, { srgb: true, clamp: true }));
-  spruceWhorl.anisotropy = 8;
+  const spruceWhorl = packCanvasRaw(spruceC, { srgb: true, clamp: true });
 
   // 9b. Botanical Serrated Pinnate Fern Frond Texture (256x512, v=0 base -> v=1 tip, crisp leaflets & central rachis!)
   const [fernC, fernCtx] = makeCanvas(256, 512);
@@ -967,8 +1035,7 @@ export function createProceduralTextures(): ProceduralTextureSet {
     }
     bleedTransparentRGB(fernC, 3);
   }
-  const fernFrond = reg(finalizeTexture(fernC, { srgb: true, clamp: true }));
-  fernFrond.anisotropy = 8;
+  const fernFrond = packCanvasRaw(fernC, { srgb: true, clamp: true });
 
 
   // 10. Soft Wispy Smoke Puff Sprite
@@ -992,8 +1059,12 @@ export function createProceduralTextures(): ProceduralTextureSet {
     }
     smCtx.putImageData(img, 0, 0);
   }
-  const smokeSprite = reg(finalizeTexture(smC, { srgb: true, clamp: true }));
-  const pbr = forgeProceduralPBRMaterials();
+  const smokeSprite = packCanvasRaw(smC, { srgb: true, clamp: true });
+  onProgress?.(0.58, 'Forging seamless PBR stonework…');
+
+  const pbr = forgeProceduralPBRRaw((done, total, label) => {
+    onProgress?.(0.58 + (done / total) * 0.42, label);
+  });
 
   return {
     pbr,
@@ -1020,9 +1091,84 @@ export function createProceduralTextures(): ProceduralTextureSet {
     spruceWhorl,
     fernFrond,
     smokeSprite,
+  };
+}
+
+export function collectTextureBundleTransferables(bundle: RawProceduralTextureBundle): Transferable[] {
+  const rawMaps: RawTextureData[] = [
+    bundle.plateColor,
+    bundle.stoneColor,
+    bundle.stoneBump,
+    bundle.castleStoneColor,
+    bundle.castleStoneBump,
+    bundle.roofColor,
+    bundle.roofBump,
+    bundle.woodColor,
+    bundle.woodBump,
+    bundle.beamWoodColor,
+    bundle.beamWoodBump,
+    bundle.limestoneBlockColor,
+    bundle.limestoneBlockBump,
+    bundle.soilColor,
+    bundle.soilBump,
+    bundle.terrainDetail,
+    bundle.rockColor,
+    bundle.rockBump,
+    bundle.leafCluster,
+    bundle.pineBough,
+    bundle.spruceWhorl,
+    bundle.fernFrond,
+    bundle.smokeSprite,
+  ];
+  const out = collectPBRTransferables(bundle.pbr);
+  for (const m of rawMaps) out.push(m.data.buffer);
+  return out;
+}
+
+export function hydrateProceduralTextures(
+  bundle: RawProceduralTextureBundle,
+  maxAniso = 8
+): ProceduralTextureSet {
+  const created: THREE.Texture[] = [];
+  const reg = (raw: RawTextureData) => {
+    const tex = hydrateRawTexture(raw, maxAniso);
+    created.push(tex);
+    return tex;
+  };
+
+  const pbr = hydrateProceduralPBRMaterials(bundle.pbr, maxAniso);
+  return {
+    pbr,
+    plateColor: reg(bundle.plateColor),
+    stoneColor: reg(bundle.stoneColor),
+    stoneBump: reg(bundle.stoneBump),
+    castleStoneColor: reg(bundle.castleStoneColor),
+    castleStoneBump: reg(bundle.castleStoneBump),
+    roofColor: reg(bundle.roofColor),
+    roofBump: reg(bundle.roofBump),
+    woodColor: reg(bundle.woodColor),
+    woodBump: reg(bundle.woodBump),
+    beamWoodColor: reg(bundle.beamWoodColor),
+    beamWoodBump: reg(bundle.beamWoodBump),
+    limestoneBlockColor: reg(bundle.limestoneBlockColor),
+    limestoneBlockBump: reg(bundle.limestoneBlockBump),
+    soilColor: reg(bundle.soilColor),
+    soilBump: reg(bundle.soilBump),
+    terrainDetail: reg(bundle.terrainDetail),
+    rockColor: reg(bundle.rockColor),
+    rockBump: reg(bundle.rockBump),
+    leafCluster: reg(bundle.leafCluster),
+    pineBough: reg(bundle.pineBough),
+    spruceWhorl: reg(bundle.spruceWhorl),
+    fernFrond: reg(bundle.fernFrond),
+    smokeSprite: reg(bundle.smokeSprite),
     dispose: () => {
       pbr.dispose();
       for (const t of created) t.dispose();
     },
   };
+}
+
+export function createProceduralTextures(maxAniso = 8): ProceduralTextureSet {
+  return hydrateProceduralTextures(generateProceduralTexturesRaw(), maxAniso);
 }

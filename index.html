@@ -3,11 +3,28 @@
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <title>Little Country</title>
   </head>
   <body>
     <div id="app"></div>
+    <div id="loader" class="loader" role="status" aria-live="polite">
+      <div class="loader-inner">
+        <div class="loader-mark" aria-hidden="true">
+          <span class="loader-ring"></span>
+        </div>
+        <h1 class="loader-title">Little Country</h1>
+        <div class="loader-track">
+          <div id="loader-bar" class="loader-bar"></div>
+        </div>
+        <p id="loader-status" class="loader-status">Preparing studio…</p>
+      </div>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

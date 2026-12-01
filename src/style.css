@@ -2,15 +2,103 @@
   box-sizing: border-box;
   margin: 0;
   padding: 0;
+  -webkit-tap-highlight-color: transparent;
 }
 html, body, #app {
   width: 100%;
   height: 100%;
   overflow: hidden;
+  overscroll-behavior: none;
   background: #bfb4a3;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
 }
 canvas {
   display: block;
   width: 100%;
   height: 100%;
+  touch-action: none;
+}
+
+/* Minimalist stoneware studio loading screen */
+.loader {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  background: radial-gradient(circle at 50% 42%, #ccc2b2 0%, #bfb4a3 52%, #a89c8a 100%);
+  transition: opacity 0.55s cubic-bezier(0.22, 1, 0.36, 1), visibility 0.55s ease;
+}
+.loader.is-hidden {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+.loader-inner {
+  width: min(260px, 72vw);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  text-align: center;
+}
+.loader-mark {
+  width: 34px;
+  height: 34px;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.loader-ring {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(56, 48, 38, 0.16);
+  border-top-color: rgba(56, 48, 38, 0.72);
+  animation: loaderSpin 1.05s linear infinite;
+}
+@keyframes loaderSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.loader-title {
+  font: 500 18px/1.2 Georgia, "Iowan Old Style", "Palatino Linotype", serif;
+  letter-spacing: 0.08em;
+  color: rgba(42, 36, 28, 0.88);
+  text-transform: uppercase;
+  font-size: 13px;
+}
+.loader-track {
+  width: 100%;
+  height: 2px;
+  border-radius: 999px;
+  background: rgba(56, 48, 38, 0.16);
+  overflow: hidden;
+}
+.loader-bar {
+  width: 4%;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgba(64, 88, 66, 0.85), rgba(48, 108, 110, 0.9));
+  transition: width 0.22s ease-out;
+}
+.loader-status {
+  min-height: 15px;
+  font: 400 11px/1.35 system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  letter-spacing: 0.03em;
+  color: rgba(48, 41, 33, 0.68);
+}
+
+@media (pointer: coarse) {
+  .scene-pill {
+    padding: 9px 14px !important;
+    font-size: 12px !important;
+  }
 }

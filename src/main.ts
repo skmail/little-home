@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
-import { buildScene } from './scene/buildScene';
+import { buildSceneAsync } from './scene/buildScene';
 import { createSpatialAudio, type SpatialAudioSystem } from './scene/audio';
 import { createCozyMusic, type CozyMusicSystem } from './scene/music';
 import { LENS_COC_GLSL, LENS_VERT, LensBlurPass } from './lens';
@@ -36,7 +36,40 @@ declare global {
 }
 
 const isCapture = new URLSearchParams(window.location.search).has('capture');
+const isTouchDevice =
+  (typeof navigator !== 'undefined' &&
+    navigator.maxTouchPoints > 1 &&
+    /Mac|iPad|iPhone|iPod|Android/i.test(navigator.userAgent)) ||
+  (typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches === true);
+
 const container = document.getElementById('app')!;
+const loaderEl = document.getElementById('loader');
+const loaderBarEl = document.getElementById('loader-bar');
+const loaderStatusEl = document.getElementById('loader-status');
+
+const setLoaderProgress = (pct: number, label: string) => {
+  if (loaderBarEl) loaderBarEl.style.width = `${Math.max(4, Math.min(100, Math.round(pct)))}%`;
+  if (loaderStatusEl) loaderStatusEl.textContent = label;
+};
+
+const dismissLoader = (immediate = false) => {
+  if (!loaderEl) return;
+  if (immediate) {
+    loaderEl.remove();
+    return;
+  }
+  loaderEl.classList.add('is-hidden');
+  window.setTimeout(() => loaderEl.remove(), 620);
+};
+
+if (isCapture && loaderEl) {
+  loaderEl.style.display = 'none';
+}
+
+const getViewportSize = () => ({
+  w: Math.max(1, Math.round(window.visualViewport?.width ?? window.innerWidth)),
+  h: Math.max(1, Math.round(window.visualViewport?.height ?? window.innerHeight)),
+});
 
 const renderer = new THREE.WebGLRenderer({
   // All 3D rendering goes into msaaTarget; disabling default-canvas MSAA avoids a wasted full-res resolve on gradePass!
@@ -44,10 +77,12 @@ const renderer = new THREE.WebGLRenderer({
   powerPreference: 'high-performance',
   preserveDrawingBuffer: isCapture,
 });
-// Cap live Retina DPR at 1.35 (full 1080p HD on 1280x800 viewports; 1.82x supersampling + FXAA + CAS -> locked 60 FPS!)
-const dpr = isCapture ? 1 : Math.min(window.devicePixelRatio, 1.35);
+// Cap live Retina DPR (1.25 on iPad/touch for sustained 60 FPS & low VRAM; 1.35 on desktop Retina)
+const dprCap = isTouchDevice ? 1.25 : 1.35;
+const dpr = isCapture ? 1 : Math.min(window.devicePixelRatio || 1, dprCap);
+const initSize = getViewportSize();
 renderer.setPixelRatio(dpr);
-renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setSize(initSize.w, initSize.h);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 // Custom fused AgX-Punchy cinema tonemapper + sRGB OETF + anti-banding dither runs inside CinematicGradeShader
 // (eliminates Three.js's separate full-res OutputPass draw call & texture copy every frame!)
@@ -62,25 +97,37 @@ renderer.shadowMap.needsUpdate = false;
 renderer.info.autoReset = false;
 container.appendChild(renderer.domElement);
 
-const t0 = performance.now();
-const built = buildScene(window.innerWidth / window.innerHeight, renderer);
+async function boot(): Promise<void> {
+  const t0 = performance.now();
+  const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  const built = await buildSceneAsync(initSize.w / initSize.h, renderer, {
+    onProgress: (pct, label) => setLoaderProgress(pct * 0.94, label),
+    yieldFrames: !isCapture,
+    maxAnisotropy: maxAniso,
+  });
 
-// =========================================================================
-// AAA SINGLE-MERGED POST-PROCESSING PIPELINE (MSAA HalfFloat + Subtle Bloom + Filmic Grading!)
-// =========================================================================
-const rtW = Math.floor(window.innerWidth * dpr);
-const rtH = Math.floor(window.innerHeight * dpr);
-const msaaTarget = new THREE.WebGLRenderTarget(rtW, rtH, {
-  type: THREE.HalfFloatType,
-  // On Retina (1.5x DPR = 2.25x native supersampling + full-res FXAA), skip MSAA resolve completely!
-  // On standard 1x displays, 2x MSAA + FXAA keeps silhouettes crisp at half the 4x resolve cost.
-  samples: isCapture ? 4 : (dpr > 1.2 ? 0 : 2),
-  // The lens blur reads scene depth. The composer clones this target, so each buffer gets its own.
-  depthTexture: new THREE.DepthTexture(rtW, rtH),
-});
-const composer = new EffectComposer(renderer, msaaTarget);
-composer.setPixelRatio(dpr);
-composer.setSize(window.innerWidth, window.innerHeight);
+  setLoaderProgress(96, 'Warming optics & shadows…');
+  if (!isCapture) {
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+  }
+
+  // =========================================================================
+  // AAA SINGLE-MERGED POST-PROCESSING PIPELINE (HalfFloat + Filmic Grading!)
+  // =========================================================================
+  const curSize = getViewportSize();
+  const rtW = Math.floor(curSize.w * dpr);
+  const rtH = Math.floor(curSize.h * dpr);
+  const msaaTarget = new THREE.WebGLRenderTarget(rtW, rtH, {
+    type: THREE.HalfFloatType,
+    // On iPad/touch & Retina (>1.2x DPR), skip MSAA resolve (FXAA + CAS keeps silhouettes crisp & avoids iOS MSAA depth quirks!)
+    // On standard 1x desktop displays, 2x MSAA + FXAA keeps silhouettes crisp at half the 4x resolve cost.
+    samples: isCapture ? 4 : (isTouchDevice || dpr > 1.2 ? 0 : 2),
+    // The lens blur reads scene depth. The composer clones this target, so each buffer gets its own.
+    depthTexture: new THREE.DepthTexture(rtW, rtH),
+  });
+  const composer = new EffectComposer(renderer, msaaTarget);
+  composer.setPixelRatio(dpr);
+  composer.setSize(curSize.w, curSize.h);
 
 // Zero-extra-draw-call Opaque Backdrop Pass -> enables real-time liquid refraction & Screen-Space Reflections in water.ts!
 const renderPass = new WaterBackdropRenderPass(built.scene, built.camera);
@@ -411,9 +458,16 @@ if (!isCapture) {
   controls = new OrbitControls(built.camera, renderer.domElement);
   controls.enableDamping = true;
   controls.dampingFactor = 0.042;
-  controls.rotateSpeed = 0.56;
-  controls.panSpeed = 0.54;
-  controls.enableZoom = false; // Handled below with silky exponential eased dolly!
+  controls.rotateSpeed = isTouchDevice ? 0.64 : 0.56;
+  controls.panSpeed = isTouchDevice ? 0.62 : 0.54;
+  controls.zoomSpeed = isTouchDevice ? 0.92 : 0.85;
+  // Keep enableZoom = true so iPad 2-finger pinch-to-zoom works natively via DOLLY_PAN;
+  // desktop wheel events are intercepted in capture phase below for silky exponential dolly!
+  controls.enableZoom = true;
+  controls.touches = {
+    ONE: THREE.TOUCH.ROTATE,
+    TWO: THREE.TOUCH.DOLLY_PAN,
+  };
   controls.minDistance = 2.8;
   controls.maxDistance = 32.0;
   controls.minPolarAngle = 0.14;
@@ -424,28 +478,67 @@ if (!isCapture) {
   controls.update();
   lensPass.setOrbitAnchor(controls.target);
 
-  targetZoomDist = built.camera.position.distanceTo(controls.target);
-
   const stopAutoOrbit = () => {
     autoOrbit = false;
     if (controls) controls.autoRotate = false;
   };
 
+  // Prevent Safari pinch-to-zoom page hijacking on iPadOS
+  const preventGesture = (e: Event) => e.preventDefault();
+  renderer.domElement.addEventListener('gesturestart', preventGesture, { passive: false });
+  renderer.domElement.addEventListener('gesturechange', preventGesture, { passive: false });
+
   // Stop showcase auto-rotation the instant the user interacts, handing over full control!
+  const activeTouchPointers = new Set<number>();
+  let tapDownX = 0;
+  let tapDownY = 0;
+  let tapDownTime = 0;
+  let tapMoved = false;
+  let lastTapTime = 0;
+  let lastTapX = 0;
+  let lastTapY = 0;
+
   renderer.domElement.addEventListener(
     'pointerdown',
-    () => {
+    (e: PointerEvent) => {
       stopAutoOrbit();
       lastInteractTime = performance.now();
+      if (e.pointerType === 'touch') {
+        activeTouchPointers.add(e.pointerId);
+        if (activeTouchPointers.size === 1) {
+          tapDownX = e.clientX;
+          tapDownY = e.clientY;
+          tapDownTime = performance.now();
+          tapMoved = false;
+        } else {
+          // Multi-touch (pinch/pan): cancel any single-finger tap detection & clear wheel dolly target
+          tapMoved = true;
+          targetZoomDist = null;
+        }
+      }
     },
     { passive: true }
   );
 
-  // Smooth exponential dolly zoom on wheel / trackpad pinch!
+  renderer.domElement.addEventListener(
+    'pointermove',
+    (e: PointerEvent) => {
+      if (e.pointerType === 'touch' && activeTouchPointers.size === 1 && !tapMoved) {
+        if (Math.hypot(e.clientX - tapDownX, e.clientY - tapDownY) > 16) {
+          tapMoved = true;
+        }
+      }
+    },
+    { passive: true }
+  );
+
+  // Smooth exponential dolly zoom on desktop wheel / trackpad (capture phase overrides OrbitControls wheel handler cleanly
+  // while leaving iPad 2-finger pinch-to-zoom intact!)
   renderer.domElement.addEventListener(
     'wheel',
     (e: WheelEvent) => {
       e.preventDefault();
+      e.stopPropagation();
       flyT = 1.0; // Cancel any active fly-to gracefully
       stopAutoOrbit();
       lastInteractTime = performance.now();
@@ -454,14 +547,15 @@ if (!isCapture) {
       const factor = Math.exp(delta * 0.00125);
       targetZoomDist = Math.max(controls!.minDistance, Math.min(controls!.maxDistance, curDist * factor));
     },
-    { passive: false }
+    { capture: true, passive: false }
   );
 
   controls.addEventListener('start', () => {
     flyT = 1.0;
     stopAutoOrbit();
     lastInteractTime = performance.now();
-    targetZoomDist = built.camera.position.distanceTo(controls!.target);
+    // Release desktop wheel dolly easing so touch 2-finger pinch-to-zoom never gets fought!
+    targetZoomDist = null;
   });
 
   const flyToPreset = (idx: number) => {
@@ -477,6 +571,29 @@ if (!isCapture) {
     lastInteractTime = performance.now();
   };
 
+  // Double-tap anywhere on the canvas on iPad/touch to smoothly fly back to Hero Overview!
+  const onTouchPointerEnd = (e: PointerEvent) => {
+    if (e.pointerType !== 'touch') return;
+    const wasSingle = activeTouchPointers.size === 1;
+    activeTouchPointers.delete(e.pointerId);
+    if (!wasSingle || tapMoved) return;
+    const nowMs = performance.now();
+    if (nowMs - tapDownTime > 280) return;
+    if (nowMs - lastTapTime < 340 && Math.hypot(e.clientX - lastTapX, e.clientY - lastTapY) < 34) {
+      lastTapTime = 0;
+      flyToPreset(0);
+    } else {
+      lastTapTime = nowMs;
+      lastTapX = e.clientX;
+      lastTapY = e.clientY;
+    }
+  };
+  renderer.domElement.addEventListener('pointerup', onTouchPointerEnd, { passive: true });
+  renderer.domElement.addEventListener('pointercancel', (e: PointerEvent) => {
+    activeTouchPointers.delete(e.pointerId);
+    tapMoved = true;
+  }, { passive: true });
+
   // Procedural 3D spatialized nature soundscape + warm felt-piano & violin chamber music
   // (both unlock smoothly on first user interaction or pill click, with independent M / N toggles!)
   spatialAudio = createSpatialAudio();
@@ -484,23 +601,28 @@ if (!isCapture) {
 
   const soundBar = document.createElement('div');
   soundBar.style.cssText =
-    'position:fixed;left:14px;bottom:14px;display:flex;gap:8px;z-index:10;';
+    'position:fixed;left:max(14px,env(safe-area-inset-left));bottom:max(14px,env(safe-area-inset-bottom));' +
+    'display:flex;gap:8px;z-index:10;';
 
   const pillCss =
     'padding:6px 12px;border-radius:999px;border:1px solid rgba(255,255,255,0.16);' +
     'background:rgba(18,18,16,0.52);color:rgba(245,242,235,0.92);font:500 11px/1.3 system-ui,-apple-system,sans-serif;' +
-    'backdrop-filter:blur(8px);letter-spacing:0.02em;cursor:pointer;user-select:none;transition:background 0.2s;';
+    'backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);letter-spacing:0.02em;cursor:pointer;' +
+    'user-select:none;-webkit-user-select:none;touch-action:manipulation;transition:background 0.2s;';
 
   const audioBtn = document.createElement('button');
   audioBtn.type = 'button';
+  audioBtn.className = 'scene-pill';
   audioBtn.style.cssText = pillCss;
 
   const musicBtn = document.createElement('button');
   musicBtn.type = 'button';
+  musicBtn.className = 'scene-pill';
   musicBtn.style.cssText = pillCss;
 
   const dayNightBtn = document.createElement('button');
   dayNightBtn.type = 'button';
+  dayNightBtn.className = 'scene-pill';
   dayNightBtn.style.cssText = pillCss;
 
   const refreshAudioLabel = () => {
@@ -585,6 +707,8 @@ if (!isCapture) {
     handleDayNightToggle();
   });
   renderer.domElement.addEventListener('pointerdown', ensureAudioStarted, { passive: true });
+  renderer.domElement.addEventListener('pointerup', ensureAudioStarted, { passive: true });
+  renderer.domElement.addEventListener('touchend', ensureAudioStarted, { passive: true });
   renderer.domElement.addEventListener('wheel', ensureAudioStarted, { passive: true });
 
   window.addEventListener('keydown', (e: KeyboardEvent) => {
@@ -638,15 +762,14 @@ let prev = performance.now();
 let liveFrameIdx = 0;
 let activeDpr = dpr;
 let emaFrameMs = 12.0;
-const maxDpr = isCapture ? 1 : Math.min(window.devicePixelRatio, 1.35);
-const minDpr = 1.0;
+const maxDpr = isCapture ? 1 : Math.min(window.devicePixelRatio || 1, dprCap);
+const minDpr = isTouchDevice ? 0.85 : 1.0;
 
 function applyPixelRatio(nextDpr: number) {
   activeDpr = nextDpr;
   renderer.setPixelRatio(activeDpr);
   composer.setPixelRatio(activeDpr);
-  const w = window.innerWidth;
-  const h = window.innerHeight;
+  const { w, h } = getViewportSize();
   renderer.setSize(w, h);
   composer.setSize(w, h);
   gradePass.uniforms.uTexelSize.value.set(
@@ -660,7 +783,9 @@ const liveSunDir = new THREE.Vector3();
 function animate(now: number) {
   requestAnimationFrame(animate);
   const rawMs = now - prev;
-  const dt = Math.min(0.05, rawMs / 1000);
+  // The rAF timestamp can precede the performance.now() that seeded `prev`, so the first frame's
+  // rawMs can be negative (-3 s on production); a negative dt blows up the animal pose smoothers.
+  const dt = Math.min(0.05, Math.max(0, rawMs / 1000));
   prev = now;
   const c0 = performance.now();
 
@@ -727,12 +852,24 @@ function animate(now: number) {
     window.__CPU_FRAME_MS__.push(c1 - c0);
   }
 }
-requestAnimationFrame(animate);
+  setLoaderProgress(100, 'Ready');
+  if (isCapture) {
+    dismissLoader(true);
+  } else {
+    requestAnimationFrame(() => dismissLoader(false));
+  }
 
-window.addEventListener('resize', () => {
-  const w = window.innerWidth;
-  const h = window.innerHeight;
-  built.camera.aspect = w / h;
-  built.camera.updateProjectionMatrix();
-  applyPixelRatio(activeDpr);
-});
+  requestAnimationFrame(animate);
+
+  const handleViewportResize = () => {
+    const { w, h } = getViewportSize();
+    built.camera.aspect = w / h;
+    built.camera.updateProjectionMatrix();
+    applyPixelRatio(activeDpr);
+  };
+  window.addEventListener('resize', handleViewportResize);
+  window.addEventListener('orientationchange', handleViewportResize);
+  window.visualViewport?.addEventListener('resize', handleViewportResize);
+}
+
+void boot();

@@ -19,6 +19,22 @@ import * as THREE from 'three';
  *                       vertical weather splits, iron peg accents & creeping damp moss streaks
  */
 
+export interface RawPBRMaterialData {
+  size: number;
+  albedo: Uint8Array;
+  normal: Uint8Array;
+  pack: Uint8Array;
+}
+
+export interface RawPBRCollection {
+  stoneWall: RawPBRMaterialData;
+  stoneFlagstone: RawPBRMaterialData;
+  naturalStone: RawPBRMaterialData;
+  mossyRoof: RawPBRMaterialData;
+  agedWood: RawPBRMaterialData;
+  timberBeam: RawPBRMaterialData;
+}
+
 export interface PBRMaterialSet {
   albedo: THREE.DataTexture;
   normal: THREE.DataTexture;
@@ -152,7 +168,7 @@ function buildNormalFromHeight(height: Float32Array, S: number, strength: number
   return out;
 }
 
-function finalizeDataTex(data: Uint8Array, S: number, srgb: boolean): THREE.DataTexture {
+function finalizeDataTex(data: Uint8Array, S: number, srgb: boolean, maxAniso = 8): THREE.DataTexture {
   const tex = new THREE.DataTexture(data, S, S, THREE.RGBAFormat);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
@@ -160,9 +176,21 @@ function finalizeDataTex(data: Uint8Array, S: number, srgb: boolean): THREE.Data
   tex.generateMipmaps = true;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.magFilter = THREE.LinearFilter;
-  tex.anisotropy = 8;
+  tex.anisotropy = maxAniso;
   tex.needsUpdate = true;
   return tex;
+}
+
+function hydratePBRSet(raw: RawPBRMaterialData, maxAniso = 8): PBRMaterialSet {
+  const albedoTex = finalizeDataTex(raw.albedo, raw.size, true, maxAniso);
+  const normalTex = finalizeDataTex(raw.normal, raw.size, false, maxAniso);
+  const packTex = finalizeDataTex(raw.pack, raw.size, false, maxAniso);
+  return {
+    albedo: albedoTex,
+    normal: normalTex,
+    pack: packTex,
+    dispose: () => { albedoTex.dispose(); normalTex.dispose(); packTex.dispose(); },
+  };
 }
 
 /**
@@ -240,7 +268,7 @@ function carveWrappedCracks(
  * - Varied irregular stone courses with occasional double-height hero stones + wedged small chinking stones
  * - Fractured chiseled rock cleavage facets + branching cracks + spalled edges + white lichen + damp mossy joints
  */
-function forgeStoneWall(S: number): PBRMaterialSet {
+function forgeStoneWall(S: number): RawPBRMaterialData {
   const albedo = new Uint8Array(S * S * 4);
   const pack = new Uint8Array(S * S * 4);
   const height = new Float32Array(S * S);
@@ -417,15 +445,7 @@ function forgeStoneWall(S: number): PBRMaterialSet {
   }
 
   const normalBytes = buildNormalFromHeight(height, S, 2.85);
-  const albedoTex = finalizeDataTex(albedo, S, true);
-  const normalTex = finalizeDataTex(normalBytes, S, false);
-  const packTex = finalizeDataTex(pack, S, false);
-  return {
-    albedo: albedoTex,
-    normal: normalTex,
-    pack: packTex,
-    dispose: () => { albedoTex.dispose(); normalTex.dispose(); packTex.dispose(); },
-  };
+  return { size: S, albedo, normal: normalBytes, pack };
 }
 
 /**
@@ -433,7 +453,7 @@ function forgeStoneWall(S: number): PBRMaterialSet {
  * Matches the user's far-right `Stone Details` / `Stone rough details` panels!
  * Harmonized mineral palette with `stoneWall` so top & side stone faces fuse seamlessly!
  */
-function forgeStoneFlagstone(S: number): PBRMaterialSet {
+function forgeStoneFlagstone(S: number): RawPBRMaterialData {
   const albedo = new Uint8Array(S * S * 4);
   const pack = new Uint8Array(S * S * 4);
   const height = new Float32Array(S * S);
@@ -569,15 +589,7 @@ function forgeStoneFlagstone(S: number): PBRMaterialSet {
   }
 
   const normalBytes = buildNormalFromHeight(height, S, 2.95);
-  const albedoTex = finalizeDataTex(albedo, S, true);
-  const normalTex = finalizeDataTex(normalBytes, S, false);
-  const packTex = finalizeDataTex(pack, S, false);
-  return {
-    albedo: albedoTex,
-    normal: normalTex,
-    pack: packTex,
-    dispose: () => { albedoTex.dispose(); normalTex.dispose(); packTex.dispose(); },
-  };
+  return { size: S, albedo, normal: normalBytes, pack };
 }
 
 /**
@@ -586,7 +598,7 @@ function forgeStoneFlagstone(S: number): PBRMaterialSet {
  * - Layered weathered thatch/shingle strands underneath thick billowy tufted velvet moss
  * - Deep emerald-shadow hollows, golden-olive sunlit moss ridges, tiny scattered dried twigs & needles!
  */
-function forgeMossyRoof(S: number): PBRMaterialSet {
+function forgeMossyRoof(S: number): RawPBRMaterialData {
   const albedo = new Uint8Array(S * S * 4);
   const pack = new Uint8Array(S * S * 4);
   const height = new Float32Array(S * S);
@@ -665,15 +677,7 @@ function forgeMossyRoof(S: number): PBRMaterialSet {
   }
 
   const normalBytes = buildNormalFromHeight(height, S, 3.8);
-  const albedoTex = finalizeDataTex(albedo, S, true);
-  const normalTex = finalizeDataTex(normalBytes, S, false);
-  const packTex = finalizeDataTex(pack, S, false);
-  return {
-    albedo: albedoTex,
-    normal: normalTex,
-    pack: packTex,
-    dispose: () => { albedoTex.dispose(); normalTex.dispose(); packTex.dispose(); },
-  };
+  return { size: S, albedo, normal: normalBytes, pack };
 }
 
 /**
@@ -682,7 +686,7 @@ function forgeMossyRoof(S: number): PBRMaterialSet {
  * - Irregular hand-sawn oak planks with deep recessed board seams, strong cathedral grain fibers,
  *   vertical weather splits, dark wood knots, silvery aging, and creeping mossy damp streaks!
  */
-function forgeAgedWood(S: number): PBRMaterialSet {
+function forgeAgedWood(S: number): RawPBRMaterialData {
   const albedo = new Uint8Array(S * S * 4);
   const pack = new Uint8Array(S * S * 4);
   const height = new Float32Array(S * S);
@@ -798,15 +802,7 @@ function forgeAgedWood(S: number): PBRMaterialSet {
   }
 
   const normalBytes = buildNormalFromHeight(height, S, 3.0);
-  const albedoTex = finalizeDataTex(albedo, S, true);
-  const normalTex = finalizeDataTex(normalBytes, S, false);
-  const packTex = finalizeDataTex(pack, S, false);
-  return {
-    albedo: albedoTex,
-    normal: normalTex,
-    pack: packTex,
-    dispose: () => { albedoTex.dispose(); normalTex.dispose(); packTex.dispose(); },
-  };
+  return { size: S, albedo, normal: normalBytes, pack };
 }
 
 /**
@@ -815,7 +811,7 @@ function forgeAgedWood(S: number): PBRMaterialSet {
  * silvered weathered grain crests, dark umber crevices & high-contrast depth map (pack.b) for
  * real-time Parallax Occlusion Mapping on window frames, lintels, sills, mullions & sloped bargeboards.
  */
-function forgeTimberBeam(S: number): PBRMaterialSet {
+function forgeTimberBeam(S: number): RawPBRMaterialData {
   const albedo = new Uint8Array(S * S * 4);
   const pack = new Uint8Array(S * S * 4);
   const height = new Float32Array(S * S);
@@ -909,15 +905,7 @@ function forgeTimberBeam(S: number): PBRMaterialSet {
 
   // Smooth, tactile, realistic oak normal relief (never harsh or crunchy!)
   const normalBytes = buildNormalFromHeight(height, S, 2.35);
-  const albedoTex = finalizeDataTex(albedo, S, true);
-  const normalTex = finalizeDataTex(normalBytes, S, false);
-  const packTex = finalizeDataTex(pack, S, false);
-  return {
-    albedo: albedoTex,
-    normal: normalTex,
-    pack: packTex,
-    dispose: () => { albedoTex.dispose(); normalTex.dispose(); packTex.dispose(); },
-  };
+  return { size: S, albedo, normal: normalBytes, pack };
 }
 
 /**
@@ -926,7 +914,7 @@ function forgeTimberBeam(S: number): PBRMaterialSet {
  * lintels, sills & chiseled coping caps: natural sedimentary strata, fractured cleavage planes,
  * subtle branching hairline mineral fissures, pitted limestone pores & faint pale lichen flecks.
  */
-function forgeNaturalStone(S: number): PBRMaterialSet {
+function forgeNaturalStone(S: number): RawPBRMaterialData {
   const albedo = new Uint8Array(S * S * 4);
   const pack = new Uint8Array(S * S * 4);
   const height = new Float32Array(S * S);
@@ -1007,26 +995,54 @@ function forgeNaturalStone(S: number): PBRMaterialSet {
   }
 
   const normalBytes = buildNormalFromHeight(height, S, 2.75);
-  const albedoTex = finalizeDataTex(albedo, S, true);
-  const normalTex = finalizeDataTex(normalBytes, S, false);
-  const packTex = finalizeDataTex(pack, S, false);
+  return { size: S, albedo, normal: normalBytes, pack };
+}
+
+/** Forges all six seamless 512x512 PBR material sets into raw Uint8Arrays (100% Web Worker safe!). */
+export function forgeProceduralPBRRaw(
+  onStep?: (completed: number, total: number, label: string) => void
+): RawPBRCollection {
+  const S = 512;
+  onStep?.(0, 6, 'Forging fieldstone PBR…');
+  const stoneWall = forgeStoneWall(S);
+  onStep?.(1, 6, 'Forging limestone flagstones…');
+  const stoneFlagstone = forgeStoneFlagstone(S);
+  onStep?.(2, 6, 'Forging weathered rock…');
+  const naturalStone = forgeNaturalStone(S);
+  onStep?.(3, 6, 'Forging mossy thatch roof…');
+  const mossyRoof = forgeMossyRoof(S);
+  onStep?.(4, 6, 'Forging aged oak planks…');
+  const agedWood = forgeAgedWood(S);
+  onStep?.(5, 6, 'Forging rough-hewn timber…');
+  const timberBeam = forgeTimberBeam(S);
+  onStep?.(6, 6, 'PBR materials ready');
+
   return {
-    albedo: albedoTex,
-    normal: normalTex,
-    pack: packTex,
-    dispose: () => { albedoTex.dispose(); normalTex.dispose(); packTex.dispose(); },
+    stoneWall,
+    stoneFlagstone,
+    naturalStone,
+    mossyRoof,
+    agedWood,
+    timberBeam,
   };
 }
 
-/** Forges all six seamless 512x512 PBR material sets once at startup (~360 ms total!). */
-export function forgeProceduralPBRMaterials(): ForgedPBRCollection {
-  const S = 512;
-  const stoneWall = forgeStoneWall(S);
-  const stoneFlagstone = forgeStoneFlagstone(S);
-  const naturalStone = forgeNaturalStone(S);
-  const mossyRoof = forgeMossyRoof(S);
-  const agedWood = forgeAgedWood(S);
-  const timberBeam = forgeTimberBeam(S);
+export function collectPBRTransferables(raw: RawPBRCollection): Transferable[] {
+  const sets = [raw.stoneWall, raw.stoneFlagstone, raw.naturalStone, raw.mossyRoof, raw.agedWood, raw.timberBeam];
+  const out: Transferable[] = [];
+  for (const s of sets) {
+    out.push(s.albedo.buffer, s.normal.buffer, s.pack.buffer);
+  }
+  return out;
+}
+
+export function hydrateProceduralPBRMaterials(raw: RawPBRCollection, maxAniso = 8): ForgedPBRCollection {
+  const stoneWall = hydratePBRSet(raw.stoneWall, maxAniso);
+  const stoneFlagstone = hydratePBRSet(raw.stoneFlagstone, maxAniso);
+  const naturalStone = hydratePBRSet(raw.naturalStone, maxAniso);
+  const mossyRoof = hydratePBRSet(raw.mossyRoof, maxAniso);
+  const agedWood = hydratePBRSet(raw.agedWood, maxAniso);
+  const timberBeam = hydratePBRSet(raw.timberBeam, maxAniso);
 
   return {
     stoneWall,
@@ -1044,4 +1060,9 @@ export function forgeProceduralPBRMaterials(): ForgedPBRCollection {
       timberBeam.dispose();
     },
   };
+}
+
+/** Forges all six seamless 512x512 PBR material sets synchronously on the current thread. */
+export function forgeProceduralPBRMaterials(maxAniso = 8): ForgedPBRCollection {
+  return hydrateProceduralPBRMaterials(forgeProceduralPBRRaw(), maxAniso);
 }

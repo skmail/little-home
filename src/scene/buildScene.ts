@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { SCENE_PARAMS } from './params';
-import { createProceduralTextures } from './textures';
+import { createProceduralTextures, type ProceduralTextureSet } from './textures';
+import { createProceduralTexturesAsync } from './textureLoader';
 import { buildPlateAndTable } from './plateAndTable';
 import { buildTerrain, getTerrainHeight } from './terrain';
 import { buildRiver } from './river';
@@ -107,12 +108,57 @@ function buildProceduralStudioEnvironment(renderer: THREE.WebGLRenderer): THREE.
   return envRT;
 }
 
+export interface BuildSceneOptions {
+  onProgress?: (pct: number, label: string) => void;
+  yieldFrames?: boolean;
+  maxAnisotropy?: number;
+}
+
+function nextPaintFrame(): Promise<void> {
+  return new Promise((resolve) => requestAnimationFrame(() => resolve()));
+}
+
+export async function buildSceneAsync(
+  aspect: number,
+  renderer: THREE.WebGLRenderer,
+  opts: BuildSceneOptions = {}
+): Promise<BuiltScene> {
+  const { onProgress, yieldFrames = true, maxAnisotropy = 8 } = opts;
+  const maybeYield = async () => {
+    if (yieldFrames) await nextPaintFrame();
+  };
+
+  // Phase 1 (0 -> 54%): Off-screen Web Worker generates all 38 procedural textures & PBR triplets (0 ms main-thread freeze!)
+  onProgress?.(2, 'Starting procedural texture forge…');
+  const textures = await createProceduralTexturesAsync((workerPct, label) => {
+    onProgress?.(Math.round(3 + workerPct * 51), label);
+  }, maxAnisotropy);
+
+  onProgress?.(56, 'Lighting stoneware studio…');
+  await maybeYield();
+
+  return assembleBuiltScene(aspect, renderer, textures, onProgress, maybeYield);
+}
+
 export function buildScene(aspect: number, renderer: THREE.WebGLRenderer): BuiltScene {
+  const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  const textures = createProceduralTextures(maxAniso);
+  return assembleBuiltSceneSync(aspect, renderer, textures);
+}
+
+async function assembleBuiltScene(
+  aspect: number,
+  renderer: THREE.WebGLRenderer,
+  textures: ProceduralTextureSet,
+  onProgress?: (pct: number, label: string) => void,
+  maybeYield: () => Promise<void> = async () => {}
+): Promise<BuiltScene> {
   const disposables: Array<{ dispose: () => void }> = [];
   const track = <T extends { dispose: () => void }>(obj: T): T => {
     disposables.push(obj);
     return obj;
   };
+  track(textures);
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(SCENE_PARAMS.table.color);
@@ -126,11 +172,6 @@ export function buildScene(aspect: number, renderer: THREE.WebGLRenderer): Built
   camera.position.set(...SCENE_PARAMS.camera.position);
   camera.lookAt(...SCENE_PARAMS.camera.target);
 
-  // Unreal Engine–style multi-temperature directional + practical lighting rig:
-  // 1) Crisp golden sun key from back-right with tight 2048x2048 shadow frustum (+/-9.8 -> 17% sharper texels!)
-  // 2) Cool azure sky-shadow fill from front-left (rich cool-indigo crevices instead of muddy grey)
-  // 3) Warm sunlit meadow/plate ground bounce from low front-right (Lumen GI bounce under eaves & arches!)
-  // 4) Two zero-shadow localized warm practical point lights (village hearth lantern & castle keep brazier)
   const L = SCENE_PARAMS.lights;
   const hemi = new THREE.HemisphereLight(L.hemiSky, L.hemiGround, L.hemiIntensity);
   scene.add(hemi);
@@ -138,8 +179,6 @@ export function buildScene(aspect: number, renderer: THREE.WebGLRenderer): Built
   const key = new THREE.DirectionalLight(L.keyColor, L.keyIntensity);
   key.position.set(...L.keyPosition);
   key.castShadow = true;
-  // 1024x1024 VSM (Variance Shadow Map) with hardware separable Gaussian blur:
-  // 1-tap fragment lookup (saves ~2.5 ms!) -> enables silky 60 FPS every-frame waterwheel shadows & velvety soft plate penumbrae!
   key.shadow.mapSize.set(1024, 1024);
   key.shadow.camera.near = 4;
   key.shadow.camera.far = 44;
@@ -161,17 +200,14 @@ export function buildScene(aspect: number, renderer: THREE.WebGLRenderer): Built
   warmBounce.position.set(...L.bouncePosition);
   scene.add(warmBounce);
 
-  // Practical warm lantern/hearth spill tucked by the cottage window eaves (subtle in Day, blooms cozy at dusk/night!)
   const villageLantern = new THREE.PointLight(0xffa042, 0.08, 2.6, 2.0);
   villageLantern.position.set(-3.22, 1.84, 0.42);
   scene.add(villageLantern);
 
-  // Practical warm torch/brazier glow tightly focused inside keep window chamber (lights window sills without bleeding outside!)
   const castleBrazier = new THREE.PointLight(0xff8c30, 1.25, 1.95, 2.0);
   castleBrazier.position.set(6.32, 3.05, -1.02);
   scene.add(castleBrazier);
 
-  // Additional cozy practical night lanterns (0.0 in Day -> eased warm golden glow blooming at dusk/night!)
   const frontLantern = new THREE.PointLight(0xff9c40, 0.0, 4.4, 2.0);
   frontLantern.position.set(-3.82, 1.88, 2.76);
   scene.add(frontLantern);
@@ -180,33 +216,181 @@ export function buildScene(aspect: number, renderer: THREE.WebGLRenderer): Built
   millLantern.position.set(-1.56, 1.82, 0.34);
   scene.add(millLantern);
 
-  // Procedural textures
-  const textures = track(createProceduralTextures());
+  onProgress?.(60, 'Shaping porcelain plate & hills…');
+  await maybeYield();
 
-  // Assemble all procedural diorama subsystems
-  // Everything added here is ground, not an obstacle, for the animals' walk grid.
   const groundStart = scene.children.length;
   const plateTable = buildPlateAndTable(scene, textures, track);
   buildTerrain(scene, textures, track);
   const groundObjects = scene.children.slice(groundStart);
-  // One water material for the river, the side pool and the mill race.
+
+  onProgress?.(68, 'Carving river, bridge & village…');
+  await maybeYield();
+
   const water = createWaterMaterial(SCENE_PARAMS.island.radius - 0.02);
   water.setLighting(0, key.position);
   track(water.material);
-  // One particle layer for the whole scene; the river and the mill add their splash and mist emitters to it.
   const particles = createParticleField();
   const river = buildRiver(scene, textures, track, water, particles);
   const arch = buildArchitecture(scene, textures, track, water, particles);
   particles.addMotes(180, SCENE_PARAMS.island.radius - 0.8, getTerrainHeight);
-  particles.addLeaves(16, -7.0, -0.5, -7.0, -1.5, getTerrainHeight); // the forest, back left
-  // Delicate bioluminescent night fireflies weaving gently between the forest trees (subtle accent at night!)
+  particles.addLeaves(16, -7.0, -0.5, -7.0, -1.5, getTerrainHeight);
   particles.addFireflies(
     [
-      // Back-left dense pine & oak forest (tucked between trunks & beneath canopy boughs)
       { x0: -7.0, x1: -2.6, z0: -5.6, z1: -1.3, yMin: 0.45, yMax: 2.45, count: 14 },
-      // Front-left pine grove flanking the smaller stone cottage
       { x0: -7.1, x1: -4.4, z0: -0.9, z1: 3.2, yMin: 0.35, yMax: 1.95, count: 8 },
-      // Back-center oak grove behind the watermill & upper river
+      { x0: -2.2, x1: 1.6, z0: -6.9, z1: -2.6, yMin: 0.42, yMax: 2.15, count: 8 },
+    ],
+    SCENE_PARAMS.island.radius - 0.65,
+    getTerrainHeight
+  );
+  particles.build(scene, track);
+
+  onProgress?.(76, 'Planting forest, ferns & wildflowers…');
+  await maybeYield();
+
+  buildVegetation(scene, textures, track);
+
+  onProgress?.(84, 'Sculpting sheep, birds & cottage life…');
+  await maybeYield();
+
+  const life = buildLifeAndAtmosphere(
+    scene,
+    textures,
+    arch.chimney1Top,
+    arch.chimney2Top,
+    arch.getBridgeDeckY,
+    track
+  );
+  const farmyard = buildFarmyardAnimals(scene, track);
+
+  onProgress?.(92, 'Mapping meadows & warming shaders…');
+  await maybeYield();
+
+  const walkGrid = buildWalkGrid(renderer, scene, {
+    terrainMeshes: groundObjects,
+    waterMaterial: water.material,
+    ignoreSubtrees: ['sheepFlock', FARMYARD_GROUP_NAME],
+  });
+  life.attachWalkGrid(walkGrid);
+  farmyard.attachWalkGrid(walkGrid);
+  if (import.meta.env.DEV) {
+    Object.assign(window, {
+      __ANIMALS__: {
+        scene,
+        walkGrid,
+        step: (t: number, dt: number) => { life.update(t, dt); farmyard.update(t, dt); },
+        setNight: (e: number) => { life.setNight(e); farmyard.setNight(e); },
+      },
+    });
+  }
+
+  return createLightingController({
+    scene,
+    camera,
+    hemi,
+    key,
+    coolSkyFill,
+    warmBounce,
+    villageLantern,
+    castleBrazier,
+    frontLantern,
+    millLantern,
+    plateTable,
+    water,
+    particles,
+    river,
+    arch,
+    life,
+    farmyard,
+    disposables,
+  });
+}
+
+function assembleBuiltSceneSync(
+  aspect: number,
+  renderer: THREE.WebGLRenderer,
+  textures: ProceduralTextureSet
+): BuiltScene {
+  const disposables: Array<{ dispose: () => void }> = [];
+  const track = <T extends { dispose: () => void }>(obj: T): T => {
+    disposables.push(obj);
+    return obj;
+  };
+  track(textures);
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(SCENE_PARAMS.table.color);
+
+  const envRT = track(buildProceduralStudioEnvironment(renderer));
+  scene.environment = envRT.texture;
+  scene.environmentIntensity = SCENE_PARAMS.lights.envIntensity;
+
+  const camera = new THREE.PerspectiveCamera(SCENE_PARAMS.camera.fov, aspect, 0.5, 140);
+  camera.position.set(...SCENE_PARAMS.camera.position);
+  camera.lookAt(...SCENE_PARAMS.camera.target);
+
+  const L = SCENE_PARAMS.lights;
+  const hemi = new THREE.HemisphereLight(L.hemiSky, L.hemiGround, L.hemiIntensity);
+  scene.add(hemi);
+
+  const key = new THREE.DirectionalLight(L.keyColor, L.keyIntensity);
+  key.position.set(...L.keyPosition);
+  key.castShadow = true;
+  key.shadow.mapSize.set(1024, 1024);
+  key.shadow.camera.near = 4;
+  key.shadow.camera.far = 44;
+  key.shadow.camera.left = -9.8;
+  key.shadow.camera.right = 9.8;
+  key.shadow.camera.top = 9.8;
+  key.shadow.camera.bottom = -9.8;
+  key.shadow.bias = -0.00035;
+  key.shadow.normalBias = 0.012;
+  key.shadow.radius = 3.6;
+  key.shadow.blurSamples = 8;
+  scene.add(key);
+
+  const coolSkyFill = new THREE.DirectionalLight(L.fillColor, L.fillIntensity);
+  coolSkyFill.position.set(...L.fillPosition);
+  scene.add(coolSkyFill);
+
+  const warmBounce = new THREE.DirectionalLight(L.bounceColor, L.bounceIntensity);
+  warmBounce.position.set(...L.bouncePosition);
+  scene.add(warmBounce);
+
+  const villageLantern = new THREE.PointLight(0xffa042, 0.08, 2.6, 2.0);
+  villageLantern.position.set(-3.22, 1.84, 0.42);
+  scene.add(villageLantern);
+
+  const castleBrazier = new THREE.PointLight(0xff8c30, 1.25, 1.95, 2.0);
+  castleBrazier.position.set(6.32, 3.05, -1.02);
+  scene.add(castleBrazier);
+
+  const frontLantern = new THREE.PointLight(0xff9c40, 0.0, 4.4, 2.0);
+  frontLantern.position.set(-3.82, 1.88, 2.76);
+  scene.add(frontLantern);
+
+  const millLantern = new THREE.PointLight(0xff983b, 0.0, 4.4, 2.0);
+  millLantern.position.set(-1.56, 1.82, 0.34);
+  scene.add(millLantern);
+
+  const groundStart = scene.children.length;
+  const plateTable = buildPlateAndTable(scene, textures, track);
+  buildTerrain(scene, textures, track);
+  const groundObjects = scene.children.slice(groundStart);
+
+  const water = createWaterMaterial(SCENE_PARAMS.island.radius - 0.02);
+  water.setLighting(0, key.position);
+  track(water.material);
+  const particles = createParticleField();
+  const river = buildRiver(scene, textures, track, water, particles);
+  const arch = buildArchitecture(scene, textures, track, water, particles);
+  particles.addMotes(180, SCENE_PARAMS.island.radius - 0.8, getTerrainHeight);
+  particles.addLeaves(16, -7.0, -0.5, -7.0, -1.5, getTerrainHeight);
+  particles.addFireflies(
+    [
+      { x0: -7.0, x1: -2.6, z0: -5.6, z1: -1.3, yMin: 0.45, yMax: 2.45, count: 14 },
+      { x0: -7.1, x1: -4.4, z0: -0.9, z1: 3.2, yMin: 0.35, yMax: 1.95, count: 8 },
       { x0: -2.2, x1: 1.6, z0: -6.9, z1: -2.6, yMin: 0.42, yMax: 2.15, count: 8 },
     ],
     SCENE_PARAMS.island.radius - 0.65,
@@ -224,7 +408,6 @@ export function buildScene(aspect: number, renderer: THREE.WebGLRenderer): Built
   );
   const farmyard = buildFarmyardAnimals(scene, track);
 
-  // Built last, from the finished scene: every rock, wall, prop and water surface blocks the animals.
   const walkGrid = buildWalkGrid(renderer, scene, {
     terrainMeshes: groundObjects,
     waterMaterial: water.material,
@@ -232,17 +415,70 @@ export function buildScene(aspect: number, renderer: THREE.WebGLRenderer): Built
   });
   life.attachWalkGrid(walkGrid);
   farmyard.attachWalkGrid(walkGrid);
-  if (import.meta.env.DEV) {
-    // Probe hook for scratch/farmyard_probe.mjs: steps the animals at a fixed dt and checks them on the grid.
-    Object.assign(window, {
-      __ANIMALS__: {
-        scene,
-        walkGrid,
-        step: (t: number, dt: number) => { life.update(t, dt); farmyard.update(t, dt); },
-        setNight: (e: number) => { life.setNight(e); farmyard.setNight(e); },
-      },
-    });
-  }
+
+  return createLightingController({
+    scene,
+    camera,
+    hemi,
+    key,
+    coolSkyFill,
+    warmBounce,
+    villageLantern,
+    castleBrazier,
+    frontLantern,
+    millLantern,
+    plateTable,
+    water,
+    particles,
+    river,
+    arch,
+    life,
+    farmyard,
+    disposables,
+  });
+}
+
+function createLightingController(parts: {
+  scene: THREE.Scene;
+  camera: THREE.PerspectiveCamera;
+  hemi: THREE.HemisphereLight;
+  key: THREE.DirectionalLight;
+  coolSkyFill: THREE.DirectionalLight;
+  warmBounce: THREE.DirectionalLight;
+  villageLantern: THREE.PointLight;
+  castleBrazier: THREE.PointLight;
+  frontLantern: THREE.PointLight;
+  millLantern: THREE.PointLight;
+  plateTable: ReturnType<typeof buildPlateAndTable>;
+  water: ReturnType<typeof createWaterMaterial>;
+  particles: ReturnType<typeof createParticleField>;
+  river: ReturnType<typeof buildRiver>;
+  arch: ReturnType<typeof buildArchitecture>;
+  life: ReturnType<typeof buildLifeAndAtmosphere>;
+  farmyard: ReturnType<typeof buildFarmyardAnimals>;
+  disposables: Array<{ dispose: () => void }>;
+}): BuiltScene {
+  const {
+    scene,
+    camera,
+    hemi,
+    key,
+    coolSkyFill,
+    warmBounce,
+    villageLantern,
+    castleBrazier,
+    frontLantern,
+    millLantern,
+    plateTable,
+    water,
+    particles,
+    river,
+    arch,
+    life,
+    farmyard,
+    disposables,
+  } = parts;
+  const L = SCENE_PARAMS.lights;
 
   // =========================================================================
   // CINEMA EASED DAY <-> SUNSET <-> MOONLIT NIGHT LIGHTING CONTROLLER
