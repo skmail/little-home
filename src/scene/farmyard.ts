@@ -363,7 +363,7 @@ function buildRabbitGeometry(seed: number): THREE.BufferGeometry {
         const napeT = clamp01(1 - Math.hypot(x - 0.024, y - 0.090, p.az * 0.8) / 0.020);
         c = mix3(c, nape, napeT * 0.8);
         const ring = Math.hypot(x - 0.060, y - 0.092) - 0.0085;
-        if (p.head < p.body && p.az > 0.014 && ring < 0.0012 && ring > -0.0008) c = mix3(c, eyeRing, 0.55);
+        if (p.head < p.body && p.az > 0.014 && ring < 0.0012 && ring > -0.0008) c = mix3(c, eyeRing, 0.4);
         if (Math.hypot(x - RABBIT_RIG.noseX, y - RABBIT_RIG.noseY, z) < 0.006) c = noseCol;
         if (near(p.paws) && p.paws < p.body - 0.0015) c = mix3(c, belly, 0.35);
       }
