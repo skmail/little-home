@@ -296,7 +296,7 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
         // Enrich sheltered emerald cove with crystal jade-aquamarine luminance
         body = mix(body, body * vec3(0.92, 1.12, 1.08), (1.0 - flowMask) * 0.45);
         // Deepen body naturally to velvety midnight-sapphire lagoon at Night
-        body *= mix(vec3(1.0), vec3(0.42, 0.58, 0.82), uNight * 0.72);
+        body *= mix(vec3(1.0), vec3(0.22, 0.32, 0.46), uNight);
         // Subtle optical ripple brightening
         body *= mix(1.0, mix(0.90, 1.15, smoothstep(0.22, 0.80, relief)), mix(0.25, 1.0, flowMask));
 
@@ -392,7 +392,8 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
         `#include <roughnessmap_fragment>
         // Glass-slick liquid micro-roughness (0.04..0.11 on clear ripples -> matte 0.88 on bubbly foam!)
         float waterRough = mix(0.04, 0.11, smoothstep(0.10, 0.70, turb));
-        roughnessFactor = mix(waterRough, 0.88, smoothstep(0.14, 0.72, foam));`
+        // Night: lantern and moon light turned the glass-slick surface into plastic sheets; spread the lobes.
+        roughnessFactor = mix(mix(waterRough, 0.35, uNight), 0.88, smoothstep(0.14, 0.72, foam));`
       )
       .replace(
         '#include <normal_fragment_maps>',
@@ -452,7 +453,7 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
             vec3 glassTrans = exp(-optDepth * vec3(3.65, 1.22, 0.76));
             vec3 litWaterBody = (reflectedLight.directDiffuse + reflectedLight.indirectDiffuse);
             float bodyBlend = clamp((1.0 - glassTrans.g) * 0.74 + aeratedVeil * 0.62 + vFall * 0.68, 0.0, 0.94);
-            vec3 refrAtten = refrCol * glassTrans * mix(vec3(1.0), vec3(0.62, 0.76, 0.92), uNight);
+            vec3 refrAtten = refrCol * glassTrans * mix(vec3(1.0), vec3(0.34, 0.44, 0.56), uNight);
             vec3 transmitted = mix(refrAtten, litWaterBody, bodyBlend);
 
             // B) Real-Time 4-Step Quadratic Jittered Screen-Space Reflections (SSR, L2-cached 560px!)
@@ -497,8 +498,9 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
             vec3 litFoam = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse;
             vec3 reflRadiance = mix(skyReflCol * mix(0.56, 0.40, uNight), ssrCol, ssrVis);
             // Physically balanced mirror gain: rich rippling reflections in calm pools, crisp volume in flowing river!
-            float ssrMirrorGain = ssrVis * mix(0.36, 0.22, flowMask) * clearWaterMask;
-            float reflWeight = clamp(fresnel * mix(1.35, 1.05, flowMask) + ssrMirrorGain, 0.0, 0.84);
+            // Night water is matte: no mirror of the lit mill and bank.
+            float ssrMirrorGain = ssrVis * mix(0.36, 0.22, flowMask) * clearWaterMask * (1.0 - uNight);
+            float reflWeight = clamp(fresnel * mix(1.35, 1.05, flowMask) * mix(1.0, 0.3, uNight) + ssrMirrorGain, 0.0, 0.84);
             vec3 clearComposite = mix(transmitted, reflRadiance, reflWeight);
 
             reflectedLight.directDiffuse = mix(clearComposite, litFoam, foam);
@@ -515,7 +517,11 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
           float broadGlint = pow(sunAlignW, 140.0) * 0.48;
           float diamondSparkle = pow(sunAlignW, 720.0) * 2.35;
           vec3 glintCol = mix(vec3(1.60, 1.45, 1.14), vec3(0.82, 1.02, 1.52), uNight);
-          reflectedLight.directSpecular += glintCol * (broadGlint + diamondSparkle) * (1.0 - foam * 0.86) * waterBumpFade;
+          // No moon glints: at night they clipped to white hotspots.
+          reflectedLight.directSpecular += glintCol * (broadGlint + diamondSparkle) * (1.0 - foam * 0.86) * waterBumpFade * (1.0 - uNight);
+
+          // Night water is the darkest surface in the frame: only a soft moon sheen, never a pale satin sheet.
+          reflectedLight.directSpecular *= mix(1.0, 0.4, uNight);
 
           // 4. Backlit Exotic Aquamarine-Jade Subsurface Volume Scatter (glows through waterfall lips & clear swells!)
           float backLit = pow(max(dot(vWorldDirL, -normalize(uSunDir)), 0.0), 2.6) * 0.65 + 0.35;
@@ -527,10 +533,9 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
           if (uNight > 0.02) {
             vec3 toMillLantern = vec3(-1.55, 1.75, 0.35) - vWorldPos;
             float millDist = length(toMillLantern);
-            vec3 lDir = toMillLantern / max(millDist, 0.05);
-            float lanternSpec = pow(max(dot(reflDir, lDir), 0.0), 36.0) * smoothstep(5.8, 0.6, millDist);
-            float lanternDiff = smoothstep(4.6, 0.5, millDist) * 0.16;
-            reflectedLight.directSpecular += vec3(1.45, 0.72, 0.22) * (lanternSpec * 1.15 + lanternDiff) * uNight * (1.0 - foam * 0.55);
+            // Warm lantern spill only, no mirror lobe: the lobe made broad orange sheets across the pond.
+            float lanternDiff = smoothstep(3.2, 0.5, millDist) * 0.08;
+            reflectedLight.directDiffuse += vec3(1.45, 0.72, 0.22) * lanternDiff * uNight * (1.0 - foam * 0.55);
 
             float bioMask = (smoothstep(0.28, 0.88, turb) * smoothstep(0.42, 0.82, lace) + vFall * 0.55) * uNight;
             reflectedLight.indirectDiffuse += vec3(0.025, 0.20, 0.25) * bioMask;
@@ -538,7 +543,7 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
         }`
       );
   };
-  material.customProgramCacheKey = () => 'water_glass_v5';
+  material.customProgramCacheKey = () => 'water_glass_v6';
 
   return {
     material,

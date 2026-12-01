@@ -22,6 +22,8 @@ export interface BuiltScene {
   toggleDayNight: () => boolean;
   isNightTarget: () => boolean;
   getNightBlend: () => number;
+  /** Jump straight to a day/night blend; capture-mode shots only (the live app animates via toggleDayNight). */
+  setNightBlend: (e: number) => void;
   getKeyLightDir: (out: THREE.Vector3) => THREE.Vector3;
   isTransitioning: () => boolean;
   dispose: () => void;
@@ -593,6 +595,11 @@ function createLightingController(parts: {
     },
     isNightTarget: () => targetNight === 1,
     getNightBlend: () => nightE,
+    setNightBlend: (e: number) => {
+      nightProgress = nightE = Math.max(0, Math.min(1, e));
+      targetNight = nightE >= 0.5 ? 1 : 0;
+      applyLightingAt(nightE, 0);
+    },
     getKeyLightDir: (out: THREE.Vector3) => out.copy(key.position).normalize(),
     isTransitioning: () => transitioning,
     update: (time: number, dt: number) => {

@@ -26,6 +26,7 @@ declare global {
     __RENDERER__?: THREE.WebGLRenderer;
     __LENS__?: Record<string, { value: unknown }>;
     __RENDER_FRAME__?: () => void;
+    __SET_NIGHT__?: (e: number) => void;
     __GEN_TIME_MS__?: number;
     __CPU_FRAME_MS__?: number[];
     __RENDERER_INFO__?: {
@@ -774,6 +775,7 @@ if (isCapture) {
   window.__CAMERA__ = built.camera;
   window.__RENDERER__ = renderer;
   window.__LENS__ = lensPass.uniforms;
+  window.__SET_NIGHT__ = built.setNightBlend;
   window.__RENDER_FRAME__ = () => {
     renderer.info.reset();
     composer.render();
