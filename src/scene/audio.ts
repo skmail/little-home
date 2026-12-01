@@ -6,7 +6,7 @@ import {
   float32ToStereoAudioBuffer,
   getPrebakedAudioAsync,
 } from './audioPrebake';
-import { createAudioContext } from './audioContext';
+import { createAudioContext, fadeParam } from './audioContext';
 import type { PrebakedAudioRaw } from './audioSynth';
 
 /**
@@ -34,7 +34,8 @@ export interface SpatialAudioSystem {
   isMuted: () => boolean;
   isStarted: () => boolean;
   getContext: () => AudioContext | null;
-  update: (camera: THREE.Camera, time: number, dt: number) => void;
+  /** `nightBlend` is the scene's 0 (day) .. 1 (night) blend, so audio follows the visual transition. */
+  update: (camera: THREE.Camera, time: number, dt: number, nightBlend: number) => void;
   dispose: () => void;
 }
 
@@ -43,6 +44,8 @@ interface SpatialSource {
   clarityLP: BiquadFilterNode;
   gain: GainNode;
   baseGain: number;
+  /** Level multiplier at full night (1 = unchanged, 0 = silent at night). */
+  nightGain: number;
   pos: THREE.Vector3;
   minCutoff: number;
   maxCutoff: number;
@@ -82,9 +85,22 @@ function hydrateAcousticBuffers(ctx: AudioContext, raw: PrebakedAudioRaw): Acous
 }
 
 export function createSpatialAudio(): SpatialAudioSystem {
-  const SFX_MASTER_MAX_GAIN = 0.576; // 0.72 * 0.80 (20% reduction across all non-music SFX)
+  // Calm-diorama mix (measured with scratch/audio_mix_probe.mjs): effects sit under the music.
+  const SFX_MASTER_MAX_GAIN = 0.45;
+  // Beds swell in first on the first touch; events are held back until the swell is under way.
+  const START_SWELL_SEC = 2.5;
+  const MUTE_OUT_SEC = 0.3;
+  const MUTE_IN_SEC = 0.6;
+  // Far views wash into the valley reverb, close views turn dry and detailed. Power-balanced,
+  // normalised so the mid view (wet fraction 0.3) matches the original dry/wet balance.
+  const WET_BUS_GAIN = 0.18;
+  const WET_FRACTION_NEAR = 0.22;
+  const WET_FRACTION_FAR = 0.45;
+  const WET_FRACTION_REF = 0.3;
   let ctx: AudioContext | null = null;
   let masterGain: GainNode | null = null;
+  let fadeGain: GainNode | null = null;
+  let dryBus: GainNode | null = null;
   let wetBus: GainNode | null = null;
   let started = false;
   let muted = false;
@@ -145,6 +161,7 @@ export function createSpatialAudio(): SpatialAudioSystem {
       nearDist: number;
       farDist: number;
       reverbSend?: number;
+      nightGain?: number;
     }
   ): SpatialSource {
     const panner = audioCtx.createPanner();
@@ -170,7 +187,7 @@ export function createSpatialAudio(): SpatialAudioSystem {
 
     clarityLP.connect(gain);
     gain.connect(panner);
-    panner.connect(masterGain!);
+    panner.connect(dryBus!);
 
     if (wetBus && (opts.reverbSend ?? 0) > 0) {
       const send = audioCtx.createGain();
@@ -184,6 +201,7 @@ export function createSpatialAudio(): SpatialAudioSystem {
       clarityLP,
       gain,
       baseGain: opts.baseGain,
+      nightGain: opts.nightGain ?? 1,
       pos: new THREE.Vector3(x, y, z),
       minCutoff: opts.minCutoff,
       maxCutoff: opts.maxCutoff,
@@ -644,18 +662,24 @@ export function createSpatialAudio(): SpatialAudioSystem {
     limiter.attack.value = 0.008;
     limiter.release.value = 0.18;
 
+    // masterGain: mix level x zoom trim (written every frame). fadeGain: start swell and mute only,
+    // so the per-frame trim never overwrites a fade in flight. Silent until start().
     masterGain = audioCtx.createGain();
-    masterGain.gain.setValueAtTime(0.0001, audioCtx.currentTime);
-    masterGain.gain.linearRampToValueAtTime(SFX_MASTER_MAX_GAIN, audioCtx.currentTime + 0.9);
+    masterGain.gain.value = SFX_MASTER_MAX_GAIN;
+    fadeGain = audioCtx.createGain();
+    fadeGain.gain.value = 0;
 
+    dryBus = audioCtx.createGain();
+    dryBus.connect(masterGain);
     wetBus = audioCtx.createGain();
-    wetBus.gain.value = 0.18;
+    wetBus.gain.value = WET_BUS_GAIN;
     const reverb = audioCtx.createConvolver();
     reverb.buffer = float32ToStereoAudioBuffer(audioCtx, raw.valleyReverbL, raw.valleyReverbR, raw.sampleRate);
     wetBus.connect(reverb);
     reverb.connect(masterGain);
 
-    masterGain.connect(airTamer);
+    masterGain.connect(fadeGain);
+    fadeGain.connect(airTamer);
     airTamer.connect(limiter);
     limiter.connect(audioCtx.destination);
 
@@ -664,7 +688,7 @@ export function createSpatialAudio(): SpatialAudioSystem {
     const lowerFall = makeSpatialSource(audioCtx, 0.45, 0.72, 4.70, {
       refDistance: 3.4,
       rolloff: 1.45,
-      baseGain: 0.28,
+      baseGain: 0.16, // -5 dB: loudest bed close up
       minCutoff: 820,
       maxCutoff: 3400,
       nearDist: 3.0,
@@ -694,7 +718,7 @@ export function createSpatialAudio(): SpatialAudioSystem {
     const upperFall = makeSpatialSource(audioCtx, 2.95, 1.32, -4.45, {
       refDistance: 3.2,
       rolloff: 1.48,
-      baseGain: 0.24,
+      baseGain: 0.17, // -3 dB
       minCutoff: 780,
       maxCutoff: 3200,
       nearDist: 3.2,
@@ -724,7 +748,7 @@ export function createSpatialAudio(): SpatialAudioSystem {
     const brook = makeSpatialSource(audioCtx, 0.95, 0.65, 2.25, {
       refDistance: 3.0,
       rolloff: 1.48,
-      baseGain: 0.30,
+      baseGain: 0.17, // -5 dB: bright bubbles tire the ear
       minCutoff: 1050,
       maxCutoff: 4200,
       nearDist: 2.6,
@@ -749,7 +773,7 @@ export function createSpatialAudio(): SpatialAudioSystem {
     millSpatial = makeSpatialSource(audioCtx, -0.75, 1.15, -0.22, {
       refDistance: 2.6,
       rolloff: 1.55,
-      baseGain: 0.42,
+      baseGain: 0.33, // -2 dB
       minCutoff: 950,
       maxCutoff: 4600,
       nearDist: 2.2,
@@ -779,6 +803,7 @@ export function createSpatialAudio(): SpatialAudioSystem {
         nearDist: 2.2,
         farDist: 19.0,
         reverbSend: 0.20,
+        nightGain: 0.8, // stiller night air
       });
 
       const pineFilter = audioCtx.createBiquadFilter();
@@ -803,12 +828,13 @@ export function createSpatialAudio(): SpatialAudioSystem {
     hearthSpatial = makeSpatialSource(audioCtx, -3.1, 1.5, 0.2, {
       refDistance: 2.2,
       rolloff: 1.65,
-      baseGain: 0.40,
+      baseGain: 0.32, // -2 dB by day
       minCutoff: 950,
       maxCutoff: 7500,
       nearDist: 2.2,
       farDist: 18.0,
       reverbSend: 0.10,
+      nightGain: 1.4, // +3 dB: the fire carries the night
     });
     const hearthLow = audioCtx.createBiquadFilter();
     hearthLow.type = 'lowpass';
@@ -852,12 +878,13 @@ export function createSpatialAudio(): SpatialAudioSystem {
       sheepPastures.push(makeSpatialSource(audioCtx, sx, sy, sz, {
         refDistance: 3.6,
         rolloff: 1.32,
-        baseGain: 0.50,
+        baseGain: 0.35, // -3 dB: bleats and bells stood out
         minCutoff: 1450,
         maxCutoff: 7600,
         nearDist: 2.2,
         farDist: 24.0,
         reverbSend: 0.24,
+        nightGain: 0.7
       }));
     }
 
@@ -870,6 +897,7 @@ export function createSpatialAudio(): SpatialAudioSystem {
       nearDist: 4.5,
       farDist: 34.0,
       reverbSend: 0.34,
+      nightGain: 0, // roosting
     });
     birdForestSpatial = makeSpatialSource(audioCtx, -3.8, 3.3, -2.8, {
       refDistance: 3.8,
@@ -880,6 +908,7 @@ export function createSpatialAudio(): SpatialAudioSystem {
       nearDist: 3.5,
       farDist: 30.0,
       reverbSend: 0.32,
+      nightGain: 0, // roosting
     });
     birdCastleSpatial = makeSpatialSource(audioCtx, 5.6, 4.4, -0.8, {
       refDistance: 3.8,
@@ -890,6 +919,7 @@ export function createSpatialAudio(): SpatialAudioSystem {
       nearDist: 3.5,
       farDist: 30.0,
       reverbSend: 0.34,
+      nightGain: 0, // roosting
     });
   }
 
@@ -911,10 +941,6 @@ export function createSpatialAudio(): SpatialAudioSystem {
       if (disposed || !ctx || graphBuilt) return;
       graphBuilt = true;
       buildGraph(ctx, raw);
-      if (masterGain) {
-        masterGain.gain.cancelScheduledValues(ctx.currentTime);
-        masterGain.gain.setValueAtTime(0.0001, ctx.currentTime);
-      }
     })();
     try {
       await preparePromise;
@@ -948,11 +974,7 @@ export function createSpatialAudio(): SpatialAudioSystem {
       }
       if (disposed || !ctx) return;
       started = true;
-      if (!muted && masterGain) {
-        const now = ctx.currentTime;
-        masterGain.gain.cancelScheduledValues(now);
-        masterGain.gain.setTargetAtTime(SFX_MASTER_MAX_GAIN, now, 0.25);
-      }
+      if (!muted && fadeGain) fadeParam(ctx, fadeGain.gain, 1, START_SWELL_SEC);
     })();
 
     try {
@@ -964,26 +986,29 @@ export function createSpatialAudio(): SpatialAudioSystem {
 
   function toggleMute(): boolean {
     muted = !muted;
-    if (ctx && masterGain) {
-      const now = ctx.currentTime;
-      masterGain.gain.cancelScheduledValues(now);
-      masterGain.gain.setTargetAtTime(muted ? 0.0001 : SFX_MASTER_MAX_GAIN, now, 0.14);
+    if (ctx && fadeGain) {
+      fadeParam(ctx, fadeGain.gain, muted ? 0 : 1, muted ? MUTE_OUT_SEC : MUTE_IN_SEC);
     }
+    // update() skips while muted, so every event timer falls due; re-prime them so unmuting
+    // does not fire a bell, bleat, bird and creak in the same frame.
+    if (!muted) timersPrimed = false;
     return muted;
   }
 
-  function update(camera: THREE.Camera, time: number, _dt: number): void {
+  function update(camera: THREE.Camera, time: number, _dt: number, nightBlend: number): void {
     if (!started || !ctx || ctx.state !== 'running' || muted) return;
 
+    // Beds (wheel, hearth) come in with the swell; character events wait until it is half up.
     if (!timersPrimed) {
       timersPrimed = true;
       nextWheelSplash = time + 0.4;
       nextHearthCrackle = time + 0.3;
-      nextTreeCreak = time + 2.2;
-      nextSheepBell = time + 1.5;
-      nextSheepBleat = time + 3.0;
-      nextBirdChirp = time + 0.9;
+      nextTreeCreak = time + 2.6;
+      nextSheepBell = time + 2.2;
+      nextSheepBleat = time + 3.6;
+      nextBirdChirp = time + 1.6;
     }
+    const night = Math.max(0, Math.min(1, nightBlend));
 
     // 1. Sync 3D AudioListener pose to active Three.js camera
     camera.getWorldPosition(camPos);
@@ -1029,6 +1054,15 @@ export function createSpatialAudio(): SpatialAudioSystem {
     if (masterGain) {
       masterGain.gain.setTargetAtTime(SFX_MASTER_MAX_GAIN * zoomMasterTrim, now, 0.14);
     }
+    // Near = dry detail, far = valley wash. Power-balanced so total loudness holds while the
+    // character shifts; slow time constant so a preset flight glides instead of stepping.
+    if (dryBus && wetBus) {
+      const farT = Math.max(0, Math.min(1, (camCenterDist - 5.0) / 11.0));
+      const farEase = farT * farT * (3 - 2 * farT);
+      const wetFraction = WET_FRACTION_NEAR + (WET_FRACTION_FAR - WET_FRACTION_NEAR) * farEase;
+      dryBus.gain.setTargetAtTime(Math.sqrt((1 - wetFraction) / (1 - WET_FRACTION_REF)), now, 0.35);
+      wetBus.gain.setTargetAtTime(WET_BUS_GAIN * Math.sqrt(wetFraction / WET_FRACTION_REF), now, 0.35);
+    }
 
     for (let i = 0; i < sources.length; i++) {
       const s = sources[i];
@@ -1043,7 +1077,9 @@ export function createSpatialAudio(): SpatialAudioSystem {
 
       // Counteract Web Audio inverse-distance +16 dB surge at extreme zoom: smoothly taper down to 0.34x baseGain
       const proximityAtten = 1.0 - closeEase * 0.66;
-      s.gain.gain.setTargetAtTime(s.baseGain * proximityAtten, now, 0.10);
+      // Power-interpolate between the day and night level, so a fade-out is -3 dB at mid-dusk.
+      const dayNight = Math.sqrt((1 - night) + night * s.nightGain * s.nightGain);
+      s.gain.gain.setTargetAtTime(s.baseGain * proximityAtten * dayNight, now, 0.10);
     }
 
     // 4. Subtle natural hydrodynamic breathing on waterfalls (no cyclic loop sensation!)
@@ -1120,15 +1156,17 @@ export function createSpatialAudio(): SpatialAudioSystem {
         const target = nearSheep ? nearestSheep : sheepPastures[Math.floor(nextRand() * sheepPastures.length)];
         const bellVoiceBias = nextRand() < 0.55 ? 0.92 : 1.12;
         triggerSheepBell(ctx, target.clarityLP, buffers ? buffers.crackleNoise : null, 0, true, bellVoiceBias);
-        nextSheepBell = nearSheep
-          ? (time + 2.4 + nextRand() * 2.2)
-          : (time + 5.8 + nextRand() * 4.5);
+        // Resting flock at night: bells swing half as often.
+        nextSheepBell = time + (1 + night) * (nearSheep ? (2.4 + nextRand() * 2.2) : (5.8 + nextRand() * 4.5));
       }
 
       // Expressive 2-voice sheep "Baaa!" calls & call-and-response duets
       if (time >= nextSheepBleat) {
         const target = nearSheep ? nearestSheep : sheepPastures[Math.floor(nextRand() * sheepPastures.length)];
-        triggerSheepBleat(ctx, target.clarityLP, buffers ? buffers.crackleNoise : null);
+        // Sheep rarely call at night: skip in proportion to the night blend.
+        if (nextRand() >= night * 0.85) {
+          triggerSheepBleat(ctx, target.clarityLP, buffers ? buffers.crackleNoise : null);
+        }
         nextSheepBleat = nearSheep
           ? (time + 6.5 + nextRand() * 5.0)
           : (time + 11.0 + nextRand() * 7.5);
@@ -1136,9 +1174,13 @@ export function createSpatialAudio(): SpatialAudioSystem {
     }
 
     // 9. Living birdsong across sky flock, forest canopy & ruined castle
+    // Birds roost at night: songs thin out through dusk (their bus level also fades via nightGain 0).
     if (birdSkySpatial && birdForestSpatial && birdCastleSpatial && time >= nextBirdChirp) {
+      const roosting = nextRand() < night;
       const r = nextRand();
-      if (r < 0.38) {
+      if (roosting) {
+        // no song this slot; the timer below still advances
+      } else if (r < 0.38) {
         triggerBirdSong(ctx, birdSkySpatial.clarityLP, true);
       } else if (r < 0.74) {
         triggerBirdSong(ctx, birdForestSpatial.clarityLP, false);

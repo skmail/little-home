@@ -849,7 +849,7 @@ function animate(now: number) {
   }
 
   if (spatialAudio) {
-    spatialAudio.update(built.camera, now * 0.001, dt);
+    spatialAudio.update(built.camera, now * 0.001, dt, built.getNightBlend());
   }
   if (cozyMusic) {
     cozyMusic.update();

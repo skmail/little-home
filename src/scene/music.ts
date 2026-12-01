@@ -17,7 +17,7 @@ import {
   float32ToStereoAudioBuffer,
   getPrebakedAudioAsync,
 } from './audioPrebake';
-import { createAudioContext } from './audioContext';
+import { createAudioContext, fadeParam } from './audioContext';
 import type { PrebakedAudioRaw } from './audioSynth';
 
 export interface CozyMusicSystem {
@@ -109,6 +109,11 @@ export function createCozyMusic(): CozyMusicSystem {
   const BEATS_PER_BAR = 6;
   const BAR_SEC = BEAT_SEC * BEATS_PER_BAR;
   const TARGET_GAIN = 0.34; // Cozy, warm ambient level tucked gracefully under nature & birds!
+  // Music enters after the nature beds have started their swell, and rises more slowly.
+  const ENTRY_DELAY_SEC = 1.2;
+  const ENTRY_SWELL_SEC = 3.0;
+  const MUTE_OUT_SEC = 0.3;
+  const MUTE_IN_SEC = 0.6;
 
   let busBuilt = false;
   let startPromise: Promise<void> | null = null;
@@ -129,8 +134,7 @@ export function createCozyMusic(): CozyMusicSystem {
     comp.release.value = 0.25;
 
     musicMaster = audioCtx.createGain();
-    musicMaster.gain.setValueAtTime(0.0001, audioCtx.currentTime);
-    musicMaster.gain.linearRampToValueAtTime(TARGET_GAIN, audioCtx.currentTime + 1.8);
+    musicMaster.gain.value = 0; // silent until start()
 
     dryBus = audioCtx.createGain();
     dryBus.gain.value = 0.56;
@@ -466,10 +470,6 @@ export function createCozyMusic(): CozyMusicSystem {
       if (disposed || !ctx || busBuilt) return;
       busBuilt = true;
       buildBus(ctx, raw);
-      if (musicMaster) {
-        musicMaster.gain.cancelScheduledValues(ctx.currentTime);
-        musicMaster.gain.setValueAtTime(0.0001, ctx.currentTime);
-      }
     })();
     try {
       await preparePromise;
@@ -507,13 +507,10 @@ export function createCozyMusic(): CozyMusicSystem {
         await resumeP;
       }
       if (disposed || !ctx) return;
-      nextBarTime = ctx.currentTime + 0.25;
+      // First bar lands as the swell begins, so the phrase opens instead of being cut in mid-way.
+      nextBarTime = ctx.currentTime + ENTRY_DELAY_SEC;
       started = true;
-      if (!muted && musicMaster) {
-        const now = ctx.currentTime;
-        musicMaster.gain.cancelScheduledValues(now);
-        musicMaster.gain.setTargetAtTime(TARGET_GAIN, now, 0.45);
-      }
+      if (!muted && musicMaster) fadeParam(ctx, musicMaster.gain, TARGET_GAIN, ENTRY_SWELL_SEC, ENTRY_DELAY_SEC);
     })();
 
     try {
@@ -526,9 +523,7 @@ export function createCozyMusic(): CozyMusicSystem {
   function toggleMute(): boolean {
     muted = !muted;
     if (ctx && musicMaster) {
-      const now = ctx.currentTime;
-      musicMaster.gain.cancelScheduledValues(now);
-      musicMaster.gain.setTargetAtTime(muted ? 0.0001 : TARGET_GAIN, now, 0.25);
+      fadeParam(ctx, musicMaster.gain, muted ? 0 : TARGET_GAIN, muted ? MUTE_OUT_SEC : MUTE_IN_SEC);
     }
     return muted;
   }
