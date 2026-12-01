@@ -12,10 +12,13 @@ import {
   smin,
 } from './sdfSculpt';
 import type { ProceduralTextureSet } from './textures';
+import type { WalkGrid } from './walkGrid';
 
 export interface LifeSystem {
   update: (time: number, dt: number) => void;
   setNight: (nightE: number) => void;
+  /** Sheep only walk where the grid says they fit; until attached they graze in place. */
+  attachWalkGrid: (grid: WalkGrid) => void;
 }
 
 function hexToLinearRGB(hex: number): [number, number, number] {
@@ -1058,7 +1061,24 @@ export function buildLifeAndAtmosphere(
     timer: number;
     phase: number;
     seed: number;
+    bodyId: number;
+    // Smoothly blended pose channels (zero snapping between grazing, looking up & walking!)
+    curDip: number;
+    dipVel: number;
+    curTurn: number;
+    turnVel: number;
+    curWalkW: number;
+    curRx: number;
+    curRz: number;
+    curBob: number;
+    curBell: number;
+    bellVel: number;
   }
+
+  // Body radius against scenery and other animals, before scale: covers nose to rump (0.44 long).
+  const SHEEP_BODY_R = 0.19;
+  let sheepWalk: WalkGrid | null = null;
+  const sheepFreeTmp = { x: 0, z: 0 };
 
   const sheepAgents: SheepAgent[] = [];
   const fleeceTints = [0xffffff, 0xfbf4e8, 0xf7f2ea, 0xfdf8ef, 0xf5efe2];
@@ -1112,6 +1132,10 @@ export function buildLifeAndAtmosphere(
     sheepInst.setColorAt(i, sheepColorTmp);
     writeSheepInstance(i, sx, sy, sz, 0, rotY, 0, sc, bellIdx, 0);
 
+    const initState = i % 3 === 0 ? 1 : 0;
+    const initDip = initState === 1 ? -0.08 : 0.32;
+    const initRz = initState === 1 ? 0 : -0.04;
+    const initBell = initState === 1 ? 0 : 0.25;
     sheepAgents.push({
       scale: sc,
       bellIdx,
@@ -1123,12 +1147,37 @@ export function buildLifeAndAtmosphere(
       yaw: rotY,
       targetX: sx,
       targetZ: sz,
-      state: i % 3 === 0 ? 1 : 0,
+      state: initState,
       timer: 1.8 + (i * 1.17) % 4.2,
       phase: i * 1.7,
       seed: 17 + i * 31,
+      bodyId: -1,
+      curDip: initDip,
+      dipVel: 0,
+      curTurn: 0,
+      turnVel: 0,
+      curWalkW: initState === 1 ? 1.0 : 0.0,
+      curRx: 0,
+      curRz: initRz,
+      curBob: 0,
+      curBell: initBell,
+      bellVel: 0,
     });
   });
+
+  function attachSheepWalkGrid(grid: WalkGrid) {
+    sheepWalk = grid;
+    for (let i = 0; i < sheepAgents.length; i++) {
+      const a = sheepAgents[i];
+      const r = SHEEP_BODY_R * a.scale;
+      // A hand-placed home that overlaps a rock moves to the nearest clear grass.
+      if (grid.nearestStandable(a.homeX, a.homeZ, r, 1.0, sheepFreeTmp)) {
+        a.homeX = a.x = a.targetX = sheepFreeTmp.x;
+        a.homeZ = a.z = a.targetZ = sheepFreeTmp.z;
+      }
+      a.bodyId = grid.addBody(a.x, a.z, r);
+    }
+  }
 
   sheepInst.instanceMatrix.needsUpdate = true;
   if (sheepInst.instanceColor) sheepInst.instanceColor.needsUpdate = true;
@@ -1163,13 +1212,23 @@ export function buildLifeAndAtmosphere(
         if (a.state === 1) {
           a.state = rChoice < 0.72 ? 0 : 2;
           a.timer = 3.2 + detRand(a.seed + 7) * 4.8;
-        } else if (rChoice < 0.56) {
-          const ang = detRand(a.seed + 3) * Math.PI * 2;
-          const dist = (0.28 + detRand(a.seed + 11) * 0.72) * a.roamR;
-          a.targetX = a.homeX + Math.cos(ang) * dist;
-          a.targetZ = a.homeZ + Math.sin(ang) * dist;
-          a.state = 1;
-          a.timer = 4.8 + detRand(a.seed + 13) * 3.8;
+        } else if (rChoice < 0.56 && sheepWalk) {
+          // Only walk to a spot reachable in a straight, clear line; otherwise keep grazing.
+          const r = SHEEP_BODY_R * a.scale;
+          let found = false;
+          for (let tries = 0; tries < 6 && !found; tries++) {
+            const ang = detRand(a.seed + 3 + tries * 29) * Math.PI * 2;
+            const dist = (0.28 + detRand(a.seed + 11 + tries * 29) * 0.72) * a.roamR;
+            const tx = a.homeX + Math.cos(ang) * dist;
+            const tz = a.homeZ + Math.sin(ang) * dist;
+            if (sheepWalk.canWalk(a.x, a.z, tx, tz, r)) {
+              a.targetX = tx;
+              a.targetZ = tz;
+              found = true;
+            }
+          }
+          a.state = found ? 1 : 0;
+          a.timer = found ? 4.8 + detRand(a.seed + 13) * 3.8 : 2.0 + detRand(a.seed + 13) * 2.0;
         } else {
           a.state = a.state === 0 ? 2 : 0;
           a.timer = 2.4 + detRand(a.seed + 19) * 3.6;
@@ -1177,6 +1236,14 @@ export function buildLifeAndAtmosphere(
       }
 
       const off = i * 4;
+      let targetDip: number;
+      let targetTurn: number;
+      let targetWalkW: number;
+      let targetRx: number;
+      let targetRz: number;
+      let targetBob: number;
+      let targetBell: number;
+
       if (a.state === 1) {
         const dx = a.targetX - a.x;
         const dz = a.targetZ - a.z;
@@ -1188,34 +1255,98 @@ export function buildLifeAndAtmosphere(
           const wantYaw = Math.atan2(-dz, dx);
           const diff = wrapAngle(wantYaw - a.yaw);
           a.yaw += diff * Math.min(1, dt * 3.0);
-          const speed = 0.22;
-          const step = Math.min(dist, speed * dt);
-          a.x += (dx / dist) * step;
-          a.z += (dz / dist) * step;
-          a.phase += dt * 7.2;
+          // Walk only along the facing direction: turn on the spot first, never slide sideways.
+          const align = Math.max(0, Math.cos(diff));
+          const step = Math.min(dist, 0.22 * dt * align * align);
+          const nx = a.x + Math.cos(a.yaw) * step;
+          const nz = a.z - Math.sin(a.yaw) * step;
+          const r = SHEEP_BODY_R * a.scale;
+          if (sheepWalk && sheepWalk.canStand(nx, nz, r) && sheepWalk.bodyFree(a.bodyId, nx, nz)) {
+            a.x = nx;
+            a.z = nz;
+            sheepWalk.setBody(a.bodyId, nx, nz);
+            a.phase += dt * 7.2 * (0.25 + 0.75 * align);
+          } else {
+            a.state = 0;
+            a.timer = 2.0 + detRand(a.seed + 29) * 2.5;
+          }
         }
-        const y = getTerrainHeight(a.x, a.z) + 0.004 + Math.abs(Math.sin(a.phase)) * 0.014;
-        writeSheepInstance(i, a.x, y, a.z, Math.sin(a.phase) * 0.04, a.yaw, 0, a.scale, a.bellIdx, Math.sin(a.phase * 1.15) * 0.34);
-        sheepAnimData[off] = -0.08;
-        sheepAnimData[off + 1] = Math.sin(a.phase * 0.5) * 0.06;
-        sheepAnimData[off + 2] = a.phase;
-        sheepAnimData[off + 3] = 1.0;
-      } else if (a.state === 0) {
-        const chew = Math.sin(time * 4.2 + a.phase) * 0.07 + Math.sin(time * 1.1 + a.phase) * 0.10;
-        const y = getTerrainHeight(a.x, a.z) + 0.004;
-        writeSheepInstance(i, a.x, y, a.z, 0, a.yaw, -0.04 + Math.sin(time * 1.4 + a.phase) * 0.02, a.scale, a.bellIdx, 0.25 + Math.sin(time * 3.6 + a.phase) * 0.14);
-        sheepAnimData[off] = 0.32 + chew;
-        sheepAnimData[off + 1] = Math.sin(time * 1.6 + a.phase) * 0.08;
-        sheepAnimData[off + 2] = 0;
-        sheepAnimData[off + 3] = 0.0;
-      } else {
-        const y = getTerrainHeight(a.x, a.z) + 0.004;
-        writeSheepInstance(i, a.x, y, a.z, 0, a.yaw, 0.03, a.scale, a.bellIdx, Math.sin(time * 2.1 + a.phase) * 0.12);
-        sheepAnimData[off] = -0.22;
-        sheepAnimData[off + 1] = Math.sin(time * 1.2 + a.phase) * 0.34;
-        sheepAnimData[off + 2] = 0;
-        sheepAnimData[off + 3] = 0.0;
       }
+
+      if (a.state === 1) {
+        targetDip = -0.08;
+        targetTurn = Math.sin(a.phase * 0.5) * 0.06;
+        targetWalkW = 1.0;
+        targetRx = Math.sin(a.phase) * 0.04;
+        targetRz = 0.0;
+        targetBob = Math.abs(Math.sin(a.phase)) * 0.014;
+        targetBell = Math.sin(a.phase * 1.15) * 0.34;
+      } else if (a.state === 0) {
+        // Only nibble once the head has smoothly lowered down into the grass!
+        const grazeReady = Math.max(0, Math.min(1, (a.curDip - 0.14) / 0.18));
+        const chew = (Math.sin(time * 4.2 + a.phase) * 0.07 + Math.sin(time * 1.1 + a.phase) * 0.10) * grazeReady;
+        targetDip = 0.32 + chew;
+        targetTurn = Math.sin(time * 1.6 + a.phase) * 0.08;
+        targetWalkW = 0.0;
+        targetRx = 0.0;
+        targetRz = -0.04 + Math.sin(time * 1.4 + a.phase) * 0.02 * grazeReady;
+        targetBob = 0.0;
+        targetBell = 0.25 + Math.sin(time * 3.6 + a.phase) * 0.14 * grazeReady;
+      } else {
+        targetDip = -0.22;
+        targetTurn = Math.sin(time * 1.2 + a.phase) * 0.34;
+        targetWalkW = 0.0;
+        targetRx = 0.0;
+        targetRz = 0.03;
+        targetBob = 0.0;
+        targetBell = Math.sin(time * 2.1 + a.phase) * 0.12;
+      }
+
+      // Critically-damped C1 spring for head dip, head turn & bell swing -> organic ease-in/ease-out, zero snap!
+      const h = Math.min(dt, 0.05);
+      {
+        const wD = 4.2;
+        const fD = 1 + 2 * h * wD;
+        const hooD = h * wD * wD;
+        const hhooD = h * hooD;
+        const invD = 1 / (fD + hhooD);
+        const nextDip = (fD * a.curDip + h * a.dipVel + hhooD * targetDip) * invD;
+        a.dipVel = (a.dipVel + hooD * (targetDip - a.curDip)) * invD;
+        a.curDip = nextDip;
+
+        const wT = 3.8;
+        const fT = 1 + 2 * h * wT;
+        const hooT = h * wT * wT;
+        const hhooT = h * hooT;
+        const invT = 1 / (fT + hhooT);
+        const nextTurn = (fT * a.curTurn + h * a.turnVel + hhooT * targetTurn) * invT;
+        a.turnVel = (a.turnVel + hooT * (targetTurn - a.curTurn)) * invT;
+        a.curTurn = nextTurn;
+
+        const wB = 5.4;
+        const fB = 1 + 2 * h * wB;
+        const hooB = h * wB * wB;
+        const hhooB = h * hooB;
+        const invB = 1 / (fB + hhooB);
+        const nextBell = (fB * a.curBell + h * a.bellVel + hhooB * targetBell) * invB;
+        a.bellVel = (a.bellVel + hooB * (targetBell - a.curBell)) * invB;
+        a.curBell = nextBell;
+      }
+
+      // Exponential smoothing for body pitch/roll/bob & leg stride weight (keeps continuous phase -> zero leg pop!)
+      const bodyK = 1 - Math.exp(-h * 4.5);
+      const walkK = 1 - Math.exp(-h * 5.8);
+      a.curWalkW += (targetWalkW - a.curWalkW) * walkK;
+      a.curRx += (targetRx - a.curRx) * bodyK;
+      a.curRz += (targetRz - a.curRz) * bodyK;
+      a.curBob += (targetBob - a.curBob) * walkK;
+
+      const y = getTerrainHeight(a.x, a.z) + 0.004 + a.curBob;
+      writeSheepInstance(i, a.x, y, a.z, a.curRx, a.yaw, a.curRz, a.scale, a.bellIdx, a.curBell);
+      sheepAnimData[off] = a.curDip;
+      sheepAnimData[off + 1] = a.curTurn;
+      sheepAnimData[off + 2] = a.phase;
+      sheepAnimData[off + 3] = a.curWalkW;
     }
     sheepInst.instanceMatrix.needsUpdate = true;
     sheepAnimAttr.needsUpdate = true;
@@ -2286,6 +2417,7 @@ export function buildLifeAndAtmosphere(
   updateDragonflies(0);
 
   return {
+    attachWalkGrid: attachSheepWalkGrid,
     setNight: (nightE: number) => {
       lifeNightAmt = nightE;
       beamUniforms.uNight.value = nightE;
