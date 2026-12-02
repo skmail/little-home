@@ -26,7 +26,7 @@ import { buildCastleBotanicalIvy } from './botanicalIvy';
 import { buildModernBuilding } from './modernBuilding';
 import { buildRocketTower } from './rocketTower';
 import type { ProceduralTextureSet } from './textures';
-import type { SceneVariant } from './params';
+import { getControlMode, type SceneVariant } from './params';
 
 export interface SmokePlumeConfig {
   origin: THREE.Vector3;
@@ -2062,6 +2062,11 @@ export function buildArchitecture(
   // - Chunkier authentic hand-laid stone scale (1.38 -> eliminates tiny repetitive dollhouse brick grid!)
   // - Full GPU terrain heightfield ground-contact blending (0.92 / 0.28m) so abutments & piers melt
   //   seamlessly into the grassy/earthy riverbanks + wet waterline darkening where stone meets the river!
+  //
+  // Stone size reads against the viewer. The orbit camera sees a miniature, where chunky stones read well.
+  // A walker is 0.5 units tall: the same stones are then as big as the walker, and the texture is magnified
+  // to a blur. Walk mode thus lays stones of about half the size (walls) and a third of the size (deck).
+  const walkerScale = getControlMode() === 'first';
   const bridgeMasonryMat = applyTriplanarPBR(
     track(new THREE.MeshStandardMaterial({
       color: 0xd8d0c2,
@@ -2072,13 +2077,17 @@ export function buildArchitecture(
     })),
     {
       procMode: 'masonry',
-      scale: 1.38,
-      topScaleRatio: 0.88,
+      scale: walkerScale ? 2.6 : 1.38,
+      topScaleRatio: walkerScale ? 1.2 : 0.88,
+      // The joint lines wander, so the deck does not read as a ruled texture grid at walking distance.
+      jointWander: walkerScale ? 0.05 : 0.0,
       masonryMood: 0.22,
       bumpStrength: 0.94,
       pbrNormalScale: 1.0,
       pbrGain: 1.16,
-      topMoss: 0.34,
+      // The moss film tints every joint: from the orbit camera that reads as age, at walking distance
+      // as a green grid. A walker sees the moss as the 3D cushions and ivy below, on bare stone.
+      topMoss: walkerScale ? 0.0 : 0.34,
       mossSlope: 0.56,
       wetY: brBaseY + 0.14,
       microGrain: 0.32,

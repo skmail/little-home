@@ -120,6 +120,8 @@ export interface TriplanarOptions {
   topMoss?: number;
   /** Threshold of worldNormal.y where top moss starts. */
   mossSlope?: number;
+  /** Wander of the stone joint lines in world units (default 0 = the straight grid of the texture). Needs `pbrSet`. */
+  jointWander?: number;
   /** Damp waterline Y below which rock darkens and becomes glossy/wet (optional). */
   wetY?: number;
   /** World-space micro-grain roughness/albedo contrast (0..1). */
@@ -161,6 +163,7 @@ export function applyTriplanarPBR(
   const bumpStrength = opts.bumpStrength ?? 0.65;
   const topMoss = opts.topMoss ?? 0.35;
   const mossSlope = opts.mossSlope ?? 0.56;
+  const jointWander = opts.jointWander ?? 0.0;
   const wetY = opts.wetY ?? -99.0;
   const microGrain = opts.microGrain ?? 0.30;
   const mossColor = opts.mossColor ?? [0.16, 0.24, 0.05];
@@ -176,6 +179,7 @@ export function applyTriplanarPBR(
   const groundBlendHeight = opts.groundBlendHeight ?? (procMode === 'rock' ? 0.28 : 0.14);
   const hasPbr = Boolean(pbrSet);
   const hasTopPbr = Boolean(pbrSet && topPbrSet);
+  const hasWander = hasPbr && jointWander > 0;
 
   if (hasPbr || procMode === 'rock' || procMode === 'masonry' || procMode === 'wood') {
     mat.map = null;
@@ -187,6 +191,7 @@ export function applyTriplanarPBR(
     shader.uniforms.uTriBump = { value: bumpStrength };
     shader.uniforms.uTopMoss = { value: topMoss };
     shader.uniforms.uMossSlope = { value: mossSlope };
+    if (hasWander) shader.uniforms.uJointWander = { value: jointWander };
     shader.uniforms.uWetY = { value: wetY };
     shader.uniforms.uMicroGrain = { value: microGrain };
     shader.uniforms.uMossCol = { value: new THREE.Vector3(...mossColor) };
@@ -275,6 +280,12 @@ export function applyTriplanarPBR(
         // === SUBSTANCE-GRADE PROCEDURAL PBR TRIPLANAR ATLAS WITH HEIGHT-MODULATED EDGE INTERLOCKING ===
         vec3 lp = ${isWorldRock ? 'wp' : 'vTriLocalPos'};
         vec3 locN = normalize(${isWorldRock ? 'vTriWorldNormal' : 'vTriLocalNormal'});
+        ${hasWander ? `// A slow wander of the sample position bends the joint lines like hand-laid stone,
+        // so at walking distance the texture tile does not read as a ruled grid.
+        lp += uJointWander * (vec3(
+          sNoise3D(wp * 1.9 + vec3(7.1, 0.3, 2.9)),
+          sNoise3D(wp * 1.9 + vec3(-3.2, 5.5, 1.4)),
+          sNoise3D(wp * 1.9 + vec3(2.6, -4.1, 8.3))) - 0.5);` : ''}
 
         // Object-local UV for architecture (aligned courses/thatch/planks); world-space UV for natural rock/stepping stones (zero instanced repeats!)
         vec2 uvX = lp.zy * uTriScale + vec2(0.17, 0.0);
@@ -614,6 +625,7 @@ export function applyTriplanarPBR(
         uniform float uTriBump;
         uniform float uTopMoss;
         uniform float uMossSlope;
+        ${hasWander ? 'uniform float uJointWander;' : ''}
         uniform float uWetY;
         uniform float uMicroGrain;
         uniform vec3 uMossCol;
@@ -1023,7 +1035,7 @@ export function applyTriplanarPBR(
   };
 
   // All numeric options are uniforms -> share ONE compiled GPU program per (procMode, pbr flags)!
-  mat.customProgramCacheKey = () => `triplanar_v6_${procMode}_${hasPbr ? 1 : 0}_${hasTopPbr ? 1 : 0}`;
+  mat.customProgramCacheKey = () => `triplanar_v6_${procMode}_${hasPbr ? 1 : 0}_${hasTopPbr ? 1 : 0}_${hasWander ? 1 : 0}`;
   mat.needsUpdate = true;
   return mat;
 }

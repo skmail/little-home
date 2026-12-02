@@ -1,0 +1,11 @@
+Little Home debug
+scene: modern
+control: first
+camera: 0.627, 1.793, 2.129
+looking at: 1.063, 1.423, 2.182
+distance: 0.57
+object: bridge_merged
+fov: 62.0
+night: 0.00
+view: 2560x1288 @1x
+url: http://localhost:5173/?scene=modern&control=first
