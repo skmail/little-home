@@ -518,44 +518,59 @@ function createWarmOakInteriorTextures(
 }
 
 /**
- * Generates warm architectural interior plaster & indirect ceiling-cove lighting gradient texture
- * so rooms glow softly from top cove downlights instead of looking like flat orange boxes.
+ * Generates warm architectural hand-troweled limewash plaster albedo + soft tactile normal map
+ * with gentle indirect ceiling-cove glow so interior walls read like real plastered masonry up close.
  */
-function createInteriorWallTexture(
+function createInteriorWallTextures(
   track: <T extends { dispose: () => void }>(obj: T) => T
-): THREE.CanvasTexture {
-  const S = 256;
+): { map: THREE.CanvasTexture; normalMap: THREE.CanvasTexture } {
+  const S = 512;
   const c = document.createElement('canvas');
   c.width = S;
   c.height = S;
   const ctx = c.getContext('2d')!;
   const img = ctx.createImageData(S, S);
+  const heights = new Float32Array(S * S);
+
   for (let y = 0; y < S; y++) {
     // v = 1 at top ceiling cove, 0 at floor baseboard
     const v = 1.0 - y / (S - 1);
-    const coveGlow = 0.78 + 0.22 * Math.pow(v, 1.3) - (1.0 - smoothstep(0.0, 0.12, v)) * 0.10;
+    const coveGlow = 0.80 + 0.20 * Math.pow(v, 1.25) - (1.0 - smoothstep(0.0, 0.11, v)) * 0.11;
     for (let x = 0; x < S; x++) {
       const u = x / S;
-      const micro = fbm2D(x * 0.09 + 2.3, y * 0.09 + 1.1, 3, 503);
-      // Very gentle architectural wall-wash scallop from recessed ceiling downlights
-      const wash = 0.94 + 0.07 * Math.cos((u * 3.0) * Math.PI * 2) * Math.pow(v, 1.5);
-      const t = coveGlow * wash + (micro - 0.5) * 0.045;
+      // Soft hand-troweled limewash clouds + fine mineral plaster micro-grain
+      const broad = fbm2D(x * 0.016 + 1.4, y * 0.016 + 3.2, 3, 503);
+      const trowel = fbm2D(x * 0.045 + broad * 1.4, y * 0.032 - broad * 0.9, 3, 619);
+      const grain = fbm2D(x * 0.16 + 4.1, y * 0.16 + 2.7, 2, 743);
+      // Gentle architectural wall-wash scallop from recessed ceiling downlights
+      const wash = 0.95 + 0.06 * Math.cos((u * 3.0) * Math.PI * 2) * Math.pow(v, 1.5);
+      const t = coveGlow * wash + (broad - 0.5) * 0.065 + (trowel - 0.5) * 0.048 + (grain - 0.5) * 0.025;
       const idx = (y * S + x) * 4;
-      // Soft, warm creamy linen / sunlit travertine plaster (cozy & warm — never harsh yellow or orange!)
-      img.data[idx] = Math.max(0, Math.min(255, Math.round(t * 250)));
-      img.data[idx + 1] = Math.max(0, Math.min(255, Math.round(t * 237)));
-      img.data[idx + 2] = Math.max(0, Math.min(255, Math.round(t * 216)));
+      // Soft, warm creamy linen / sunlit travertine limewash (never harsh yellow/orange!)
+      img.data[idx] = Math.max(0, Math.min(255, Math.round(t * 248)));
+      img.data[idx + 1] = Math.max(0, Math.min(255, Math.round(t * 235)));
+      img.data[idx + 2] = Math.max(0, Math.min(255, Math.round(t * 214)));
       img.data[idx + 3] = 255;
+
+      heights[y * S + x] = 0.5 + (broad - 0.5) * 0.22 + (trowel - 0.5) * 0.34 + (grain - 0.5) * 0.26;
     }
   }
   ctx.putImageData(img, 0, 0);
-  const tex = track(new THREE.CanvasTexture(c));
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.ClampToEdgeWrapping;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
-  tex.needsUpdate = true;
-  return tex;
+  const map = track(new THREE.CanvasTexture(c));
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.ClampToEdgeWrapping;
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 8;
+  map.needsUpdate = true;
+
+  const normCanvas = heightToNormalCanvas(heights, S, 1.65);
+  const normalMap = track(new THREE.CanvasTexture(normCanvas));
+  normalMap.wrapS = THREE.RepeatWrapping;
+  normalMap.wrapT = THREE.ClampToEdgeWrapping;
+  normalMap.anisotropy = 8;
+  normalMap.needsUpdate = true;
+
+  return { map, normalMap };
 }
 
 function mergeStaticGroupByMaterial(
@@ -790,17 +805,29 @@ export function buildModernBuilding(
     })
   );
 
-  // Soft, warm creamy linen / sunlit alabaster plaster walls (cozy & inviting — zero harsh yellow/orange!)
-  const wallTex = createInteriorWallTexture(track);
+  // Soft, warm creamy linen / sunlit limewash plaster walls with tactile normal relief (zero harsh yellow/orange!)
+  const wallTex = createInteriorWallTextures(track);
   const interiorWallMat = track(
     new THREE.MeshStandardMaterial({
       color: 0xf7eee0,
-      map: wallTex,
+      map: wallTex.map,
+      normalMap: wallTex.normalMap,
+      normalScale: new THREE.Vector2(0.24, 0.24),
       emissive: new THREE.Color(0xf3dfc2),
-      emissiveMap: wallTex,
-      emissiveIntensity: 0.44,
-      roughness: 0.86,
+      emissiveMap: wallTex.map,
+      emissiveIntensity: 0.42,
+      roughness: 0.88,
       metalness: 0.02,
+    })
+  );
+
+  // Matte deep charcoal-taupe acoustic felt backing for luxury wood-slat feature walls
+  const acousticFeltMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0x262421,
+      roughness: 0.96,
+      metalness: 0.0,
+      envMapIntensity: 0.14,
     })
   );
 
@@ -808,9 +835,11 @@ export function buildModernBuilding(
   const lowerInteriorMat = track(
     new THREE.MeshStandardMaterial({
       color: 0x7a736a,
-      map: wallTex,
+      map: wallTex.map,
+      normalMap: wallTex.normalMap,
+      normalScale: new THREE.Vector2(0.20, 0.20),
       emissive: new THREE.Color(0xb8aa96),
-      emissiveMap: wallTex,
+      emissiveMap: wallTex.map,
       emissiveIntensity: 0.12,
       roughness: 0.86,
       metalness: 0.03,
@@ -903,12 +932,35 @@ export function buildModernBuilding(
     return mesh;
   };
 
-  // Helper: interior vertical acoustic oak wall-slat feature paneling (architectural texture, NO furniture!)
+  // Helper: luxury acoustic walnut slat feature wall backed by recessed charcoal felt & slim shadow trim (facing +Z)
   const addAcousticSlatsZ = (x0: number, x1: number, y0: number, y1: number, zFace: number, count: number) => {
+    // Deep matte charcoal acoustic felt backing panel cleanly off the plaster wall (+0.003m, zero z-fighting!)
+    addBox(x0, y0, zFace, x1, y1, zFace + 0.009, acousticFeltMat, false, true);
+    // Slim top & bottom anodized shadow-reveal trim rails framing the feature wall
+    addBox(x0, y0, zFace + 0.011, x1, y0 + 0.012, zFace + 0.024, steelMat, false, true);
+    addBox(x0, y1 - 0.012, zFace + 0.011, x1, y1, zFace + 0.024, steelMat, false, true);
+    const innerY0 = y0 + 0.014;
+    const innerY1 = y1 - 0.014;
     const step = (x1 - x0) / count;
+    const halfW = Math.min(0.015, step * 0.29);
     for (let i = 0; i < count; i++) {
       const sx = x0 + (i + 0.5) * step;
-      addBox(sx - 0.014, y0, zFace, sx + 0.014, y1, zFace + 0.022, walnutDoorMat, false, true);
+      addBox(sx - halfW, innerY0, zFace + 0.011, sx + halfW, innerY1, zFace + 0.031, walnutDoorMat, false, true);
+    }
+  };
+
+  // Helper: luxury acoustic walnut slat feature wall backed by charcoal felt (facing +X)
+  const addAcousticSlatsX = (z0: number, z1: number, y0: number, y1: number, xFace: number, count: number) => {
+    addBox(xFace, y0, z0, xFace + 0.009, y1, z1, acousticFeltMat, false, true);
+    addBox(xFace + 0.011, y0, z0, xFace + 0.024, y0 + 0.012, z1, steelMat, false, true);
+    addBox(xFace + 0.011, y1 - 0.012, z0, xFace + 0.024, y1, z1, steelMat, false, true);
+    const innerY0 = y0 + 0.014;
+    const innerY1 = y1 - 0.014;
+    const step = (z1 - z0) / count;
+    const halfW = Math.min(0.015, step * 0.29);
+    for (let i = 0; i < count; i++) {
+      const sz = z0 + (i + 0.5) * step;
+      addBox(xFace + 0.011, innerY0, sz - halfW, xFace + 0.031, innerY1, sz + halfW, walnutDoorMat, false, true);
     }
   };
 
@@ -1558,8 +1610,11 @@ export function buildModernBuilding(
     interiorWallMat,
     { bevelSize: 0, bevelThick: 0, castShadow: false, receiveShadow: false }
   );
-  // Architectural vertical acoustic oak slat accent panel along rear feature wall
-  addAcousticSlatsZ(-1.68, -0.58, 1.602, 2.410, -1.654, 15);
+  // Architectural felt-backed vertical acoustic walnut slat feature wall + shadow-gap baseboards
+  addAcousticSlatsZ(-1.66, -0.58, 1.628, 2.410, -1.655, 18);
+  // Dark anodized shadow-gap skirting baseboards cleanly grounding the plaster walls to the oak floor
+  addBox(-1.72, 1.595, -1.656, 0.312, 1.623, -1.646, steelMat, false, true);
+  addBox(0.308, 1.595, -1.642, 0.318, 1.623, -0.02, steelMat, false, true);
   // Subtle slim round interior steel structural post inside room for architectural depth
   {
     const inPost = new THREE.Mesh(track(new THREE.CylinderGeometry(0.036, 0.036, 0.820, 12)), steelMat);
@@ -1816,16 +1871,20 @@ export function buildModernBuilding(
   });
   addBox(1.186, 1.776, -0.034, 2.390, 2.576, 0.080, interiorWallMat, false, true);
   addBox(1.186, 2.580, -0.034, 2.390, 2.628, 1.970, interiorWallMat, false, false);
-  // Vertical acoustic oak slats along back wall of right wing
-  addAcousticSlatsZ(1.36, 2.34, 1.782, 2.564, 0.086, 12);
+  // Luxury charcoal-felt-backed vertical acoustic walnut slat wall + shadow-gap baseboards (pure empty room!)
+  addAcousticSlatsZ(1.36, 2.34, 1.808, 2.566, 0.085, 18);
+  // Recessed dark-anodized architectural shadow-gap skirting baseboards (split cleanly around open stairwell portal [0.17..0.67]!)
+  addBox(1.264, 1.775, 0.084, 2.386, 1.803, 0.094, steelMat, false, true);
+  addBox(1.264, 1.775, 0.70, 1.274, 1.803, 1.958, steelMat, false, true);
   for (const [lx, lz] of [[1.62, 1.05], [2.14, 1.05]]) {
     const dl = new THREE.Mesh(track(new THREE.CylinderGeometry(0.050, 0.050, 0.018, 10)), downlightMat);
     dl.position.set(lx, 2.570, lz);
     group.add(dl);
   }
-  // Operable multi-track sliding glass balcony doors on front (+Z) & river-side (+X)
+  // Operable multi-track sliding glass balcony doors on front (+Z) & river-side (+X) + flush corner mullion sealing light-leak!
   addSlidingCurtainWallZ(1.186, 2.390, 1.742, 2.636, 2.02, 2, { mullionW: 0.028, doorBay: 0, doorSlide: 0.14 });
   addSlidingCurtainWallX(-0.034, 1.970, 1.742, 2.636, 2.44, 2, { mullionW: 0.028 });
+  addBox(2.392, 1.742, 1.972, 2.464, 2.636, 2.044, steelMat);
   // Continuous curved smoked-glass balcony balustrade following the sweeping Right-Wing cantilevered prow!
   {
     const rwPts: Pt2[] = [[1.04, 2.06]];
@@ -1901,9 +1960,15 @@ export function buildModernBuilding(
   });
   addBox(0.346, 2.902, -1.436, 0.430, 3.376, -0.490, interiorWallMat, false, true);
   addBox(0.346, 3.380, -1.552, 1.530, 3.428, -0.490, interiorWallMat, false, false);
-  // Operable sliding glass terrace doors — clean corner butt joint at (1.58, -0.44)
+  // Penthouse acoustic felt-backed walnut slat wall + shadow-gap baseboards + flush front-east corner mullion!
+  addAcousticSlatsX(-1.32, -0.64, 2.926, 3.368, 0.434, 12);
+  addBox(0.434, 2.901, -1.432, 0.444, 2.924, -0.496, steelMat, false, true);
+  addBox(0.446, 2.901, -1.436, 0.74, 2.924, -1.426, steelMat, false, true);
+  addBox(1.18, 2.901, -1.436, 1.524, 2.924, -1.426, steelMat, false, true);
+  // Operable sliding glass terrace doors — flush anodized corner post at (1.58, -0.44)
   addSlidingCurtainWallZ(0.346, 1.530, 2.869, 3.436, -0.44, 3, { mullionW: 0.032, doorBay: 1, doorSlide: -0.14 });
   addSlidingCurtainWallX(-1.552, -0.490, 2.869, 3.436, 1.58, 2, { mullionW: 0.032 });
+  addBox(1.548, 2.869, -0.472, 1.604, 3.436, -0.416, steelMat);
   // Sweeping elliptical-rounded sculptural green-roof cloud canopy crowning the penthouse!
   addOrganicGreenRoof(-0.32, -2.18, 1.90, -0.14, [0.58, 0.58, 0.58, 0.58], 3.442, 3.72, 0.15, 1.25);
 
