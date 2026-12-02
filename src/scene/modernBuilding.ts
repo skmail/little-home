@@ -885,23 +885,22 @@ export function buildModernBuilding(
     addBox(1.135, 0.94, 0.865, 1.17, 0.965, 0.905, downlightMat, false, false);
   }
 
-  // 5 wide floating pale-concrete garden steps anchored cleanly on dry terrain (well clear of the curving garden brook!)
+  // Single crisp cantilevered concrete entry step right below the front door threshold landing
+  // (transitions directly into the scattered natural limestone stepping stones leading to the stone bridge!)
   group.updateMatrixWorld(true);
-  const stepCount = 5;
   const stepPositions: Array<{ sx: number; sy: number; sz: number; sw: number }> = [];
-  for (let s = 0; s < stepCount; s++) {
-    const f = s / (stepCount - 1);
-    const sx = 0.70 + f * 0.06;
-    const sz = 1.24 + s * 0.25;
-    const sw = 0.94 + f * 0.14;
+  {
+    const sx = 0.72;
+    const sz = 1.38;
+    const sw = 0.96;
     const wp = new THREE.Vector3(sx, 0, sz).applyMatrix4(group.matrixWorld);
     const groundLocalY = getTerrainHeight(wp.x, wp.z) - baseY;
-    const sy = Math.max(groundLocalY + 0.085, 0.20 - f * 0.30);
+    const sy = Math.max(groundLocalY + 0.085, 0.16);
     stepPositions.push({ sx, sy, sz, sw });
-    addBox(sx - sw * 0.5, sy - 0.075, sz - 0.11, sx + sw * 0.5, sy, sz + 0.11, concreteMat);
-    addBox(sx - sw * 0.44, sy - 0.18, sz - 0.08, sx + sw * 0.44, sy - 0.075, sz + 0.05, darkConcreteMat);
-    // Warm recessed under-step architectural accent strip
-    addBox(sx - sw * 0.38, sy - 0.088, sz + 0.055, sx + sw * 0.38, sy - 0.076, sz + 0.078, downlightMat, false, false);
+    addBox(sx - sw * 0.5, sy - 0.075, sz - 0.125, sx + sw * 0.5, sy, sz + 0.125, concreteMat);
+    addBox(sx - sw * 0.44, sy - 0.22, sz - 0.09, sx + sw * 0.44, sy - 0.075, sz + 0.06, darkConcreteMat);
+    // Warm recessed under-step architectural LED accent strip
+    addBox(sx - sw * 0.38, sy - 0.088, sz + 0.065, sx + sw * 0.38, sy - 0.076, sz + 0.090, downlightMat, false, false);
   }
 
   // =========================================================================
@@ -1149,16 +1148,19 @@ export function buildModernBuilding(
     const walkGroup = new THREE.Group();
     walkGroup.name = 'modernBridgeSteppingStones';
 
-    // 6 organically spaced scattered flat-topped limestone stepping stones with clean mossy grass joints between them,
-    // curving from the bottom concrete entry step (-1.03, +0.28) straight into the stone arch bridge mouth (-0.13, +1.87)!
+    // 9 organically scattered flat-topped limestone stepping stones with clean mossy grass joints,
+    // flowing straight from the single concrete entry step (-1.68, -0.06) to the stone arch bridge mouth (-0.10, +1.96)!
     const steppingSpecs: Array<[number, number, number, number, number]> = [
       // [worldX, worldZ, rx, rz, yaw]
-      [-0.92, 0.56, 0.22, 0.16,  0.34],
-      [-0.76, 0.86, 0.20, 0.15, -0.26],
-      [-0.58, 1.15, 0.22, 0.16,  0.18],
-      [-0.45, 1.45, 0.20, 0.15, -0.32],
-      [-0.26, 1.72, 0.22, 0.16,  0.24],
-      [-0.08, 1.98, 0.21, 0.15, -0.16],
+      [-1.50, 0.06, 0.24, 0.17,  0.48],
+      [-1.24, 0.24, 0.21, 0.16, -0.18],
+      [-1.08, 0.48, 0.23, 0.17,  0.34],
+      [-0.86, 0.72, 0.20, 0.15, -0.28],
+      [-0.68, 0.98, 0.23, 0.16,  0.22],
+      [-0.54, 1.24, 0.21, 0.15, -0.24],
+      [-0.42, 1.50, 0.22, 0.16,  0.14],
+      [-0.24, 1.74, 0.22, 0.16, -0.20],
+      [-0.08, 1.98, 0.21, 0.15,  0.16],
     ];
     steppingSpecs.forEach(([sx, sz, rx, rz, yaw], idx) => {
       const fGeo = track(makeFlagstoneGeo(rx, rz, 14.3 + idx * 5.7));
@@ -1175,16 +1177,18 @@ export function buildModernBuilding(
       walkGroup.add(fMesh);
     });
 
-    // 8 small natural mossy accent stones tucked organically along the walkway edges & brook verge
+    // 10 small natural mossy accent stones tucked organically along the stepping-stone path edges
     const pebbleSpecs: Array<[number, number, number, number, number]> = [
-      [-1.22, 0.64, 0.14, 0.08, 0.12],
-      [-0.54, 0.74, 0.13, 0.07, 0.11],
-      [-0.98, 1.32, 0.15, 0.09, 0.13],
+      [-1.72, 0.28, 0.13, 0.07, 0.11],
+      [-1.26, -0.02, 0.14, 0.08, 0.12],
+      [-1.42, 0.48, 0.14, 0.08, 0.12],
+      [-0.90, 0.36, 0.12, 0.07, 0.10],
+      [-1.14, 0.78, 0.14, 0.08, 0.12],
+      [-0.58, 0.76, 0.13, 0.07, 0.11],
+      [-0.86, 1.24, 0.15, 0.09, 0.13],
       [-0.32, 1.18, 0.12, 0.07, 0.11],
-      [-0.66, 1.56, 0.14, 0.08, 0.12],
-      [-0.14, 1.46, 0.13, 0.07, 0.11],
-      [-0.44, 1.84, 0.14, 0.08, 0.12],
-      [ 0.10, 1.72, 0.12, 0.07, 0.10],
+      [-0.64, 1.58, 0.14, 0.08, 0.12],
+      [-0.12, 1.50, 0.13, 0.07, 0.11],
     ];
     pebbleSpecs.forEach(([px, pz, sx, sy, sz], idx) => {
       const pGeo = track(createFracturedRockGeo(1.0, 4420 + idx * 29, 3, 0.56));
