@@ -35,3 +35,7 @@ scratch/**/*.png
 scratch/**/*.jpg
 scratch/**/trace.json
 scratch/audio_mix_*.json
+
+# 120 fps probe output (local only): builds and per-mesh dumps; the dated baseline stays
+scratch/perf/dist_*/
+scratch/perf/drill_*.json

@@ -29,6 +29,8 @@ declare global {
     __LENS__?: Record<string, { value: unknown }>;
     __LENS_BAND__?: () => [number, number];
     __RENDER_FRAME__?: () => void;
+    __STEP_FRAME__?: (now: number) => void;
+    __COMPOSER__?: EffectComposer;
     __SET_CAMERA__?: (px: number, py: number, pz: number, tx: number, ty: number, tz: number, fov?: number) => void;
     __SET_NIGHT__?: (e: number) => void;
     __FP__?: FirstPersonHandle;
@@ -860,6 +862,10 @@ if (isCapture || isProbe) {
     renderer.info.reset();
     composer.render();
   };
+  // One whole live frame (update, shadows, render) for a serial perf probe; the pass list lets it
+  // switch single passes off for a removal A/B.
+  window.__STEP_FRAME__ = (now: number) => frame(now);
+  window.__COMPOSER__ = composer;
 }
 window.__GEN_TIME_MS__ = +genTimeMs.toFixed(1);
 window.__CPU_FRAME_MS__ = [];
@@ -896,6 +902,10 @@ const liveSunDir = new THREE.Vector3();
 
 function animate(now: number) {
   requestAnimationFrame(animate);
+  frame(now);
+}
+
+function frame(now: number) {
   const rawMs = now - prev;
   // The rAF timestamp can precede the performance.now() that seeded `prev`, so the first frame's
   // rawMs can be negative (-3 s on production); a negative dt blows up the animal pose smoothers.

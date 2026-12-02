@@ -1,0 +1,204 @@
+{
+ "gpuLoadBefore": {
+  "total": 95.4,
+  "rows": [
+   {
+    "pid": 82502,
+    "name": "Google Chrome He",
+    "pct": 61
+   },
+   {
+    "pid": 67620,
+    "name": "Antigravity Help",
+    "pct": 17.2
+   },
+   {
+    "pid": 417,
+    "name": "WindowServer",
+    "pct": 13.8
+   },
+   {
+    "pid": 38761,
+    "name": "iTerm2",
+    "pct": 2.2
+   },
+   {
+    "pid": 80676,
+    "name": "Slack Helper",
+    "pct": 1.2
+   }
+  ]
+ },
+ "cases": {
+  "classic-orbit": {
+   "A": {
+    "genMs": 4101.3,
+    "frame": {
+     "gpu": 6.68,
+     "gpuMin": 6.51,
+     "wallP50": 13.8,
+     "wallP95": 14.7,
+     "dpr": 1.35,
+     "buf": [
+      2041,
+      1325
+     ],
+     "calls": 125,
+     "triangles": 965107,
+     "programs": 110,
+     "textures": 55,
+     "geometries": 105
+    },
+    "noDepthLight": {
+     "gpu": 7.46,
+     "gpuMin": 6.8,
+     "wallP50": 13,
+     "wallP95": 13.7,
+     "dpr": 1.35,
+     "buf": [
+      2041,
+      1325
+     ],
+     "calls": 121,
+     "triangles": 965103,
+     "programs": 110,
+     "textures": 55,
+     "geometries": 105
+    },
+    "noLens": {
+     "gpu": 6.63,
+     "gpuMin": 5.72,
+     "wallP50": 12.8,
+     "wallP95": 13.8,
+     "dpr": 1.35,
+     "buf": [
+      2041,
+      1325
+     ],
+     "calls": 118,
+     "triangles": 965100,
+     "programs": 110,
+     "textures": 55,
+     "geometries": 105
+    },
+    "noPost": {
+     "gpu": 6.75,
+     "gpuMin": 6.34,
+     "wallP50": 12.1,
+     "wallP95": 13,
+     "dpr": 1.35,
+     "buf": [
+      2041,
+      1325
+     ],
+     "calls": 114,
+     "triangles": 965096,
+     "programs": 110,
+     "textures": 55,
+     "geometries": 105
+    },
+    "halfSize": {
+     "gpu": 4.41,
+     "gpuMin": 3.72,
+     "wallP50": 8.2,
+     "wallP95": 10.7,
+     "dpr": 1.35,
+     "buf": [
+      1020,
+      662
+     ],
+     "calls": 125,
+     "triangles": 965107,
+     "programs": 110,
+     "textures": 55,
+     "geometries": 105
+    }
+   }
+  },
+  "modern-orbit": {
+   "A": {
+    "genMs": 4495,
+    "frame": {
+     "gpu": 6.55,
+     "gpuMin": 3.59,
+     "wallP50": 15.3,
+     "wallP95": 31,
+     "dpr": 1.35,
+     "buf": [
+      2041,
+      1325
+     ],
+     "calls": 121,
+     "triangles": 965784,
+     "programs": 110,
+     "textures": 72,
+     "geometries": 100
+    },
+    "noDepthLight": {
+     "gpu": 7.65,
+     "gpuMin": 7.55,
+     "wallP50": 14.2,
+     "wallP95": 14.8,
+     "dpr": 1.35,
+     "buf": [
+      2041,
+      1325
+     ],
+     "calls": 117,
+     "triangles": 965780,
+     "programs": 110,
+     "textures": 72,
+     "geometries": 100
+    },
+    "noLens": {
+     "gpu": 7.38,
+     "gpuMin": 6.03,
+     "wallP50": 14,
+     "wallP95": 15,
+     "dpr": 1.35,
+     "buf": [
+      2041,
+      1325
+     ],
+     "calls": 114,
+     "triangles": 965777,
+     "programs": 110,
+     "textures": 72,
+     "geometries": 100
+    },
+    "noPost": {
+     "gpu": 7.08,
+     "gpuMin": 6.42,
+     "wallP50": 13.4,
+     "wallP95": 14.2,
+     "dpr": 1.35,
+     "buf": [
+      2041,
+      1325
+     ],
+     "calls": 110,
+     "triangles": 965773,
+     "programs": 110,
+     "textures": 72,
+     "geometries": 100
+    },
+    "halfSize": {
+     "gpu": 4.78,
+     "gpuMin": 4.66,
+     "wallP50": 8.5,
+     "wallP95": 9.9,
+     "dpr": 1.35,
+     "buf": [
+      1020,
+      662
+     ],
+     "calls": 121,
+     "triangles": 965784,
+     "programs": 110,
+     "textures": 72,
+     "geometries": 100
+    }
+   }
+  }
+ }
+}
