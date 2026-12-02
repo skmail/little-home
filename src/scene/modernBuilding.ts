@@ -682,51 +682,334 @@ export function buildModernBuilding(
     }
   };
 
-  // Helper: green-roof parapet tray with dark anodized aluminum top drip-edge coping cap!
+  // =========================================================================
+  // 1b. SCULPTURAL ORGANIC-MODERNIST GEOMETRY HELPERS (SMOOTH CURVES & BEVELS!)
+  // =========================================================================
+  type Pt2 = [number, number];
+
+  /** Generates a smooth 2D polygon for a rectangle with independent corner radii [rTL(x0,z0), rTR(x1,z0), rBR(x1,z1), rBL(x0,z1)]. */
+  const makeRoundedRectPts = (
+    x0: number,
+    z0: number,
+    x1: number,
+    z1: number,
+    radii: [number, number, number, number],
+    segsPerCorner = 10
+  ): Pt2[] => {
+    const maxR = Math.min((x1 - x0) * 0.48, (z1 - z0) * 0.48);
+    const [rTL, rTR, rBR, rBL] = radii.map(r => Math.max(0.005, Math.min(r, maxR)));
+    const pts: Pt2[] = [];
+    const addArc = (cx: number, cz: number, r: number, a0: number, a1: number) => {
+      for (let i = 0; i <= segsPerCorner; i++) {
+        const a = a0 + (a1 - a0) * (i / segsPerCorner);
+        pts.push([cx + Math.cos(a) * r, cz + Math.sin(a) * r]);
+      }
+    };
+    // Clockwise in (x, z) -> CCW in Shape(x, z) after ExtrudeGeometry rotateX(+PI/2)
+    addArc(x0 + rTL, z0 + rTL, rTL, Math.PI, Math.PI * 1.5);
+    addArc(x1 - rTR, z0 + rTR, rTR, Math.PI * 1.5, Math.PI * 2.0);
+    addArc(x1 - rBR, z1 - rBR, rBR, 0, Math.PI * 0.5);
+    addArc(x0 + rBL, z1 - rBL, rBL, Math.PI * 0.5, Math.PI);
+    return pts;
+  };
+
+  const applyWorldMeterUVs = (geo: THREE.BufferGeometry, uvScale = 0.68) => {
+    if (!geo.attributes.normal) geo.computeVertexNormals();
+    const pos = geo.attributes.position;
+    const norm = geo.attributes.normal;
+    const uv = geo.attributes.uv;
+    if (!uv) return;
+    for (let i = 0; i < pos.count; i++) {
+      const px = pos.getX(i);
+      const py = pos.getY(i);
+      const pz = pos.getZ(i);
+      const nx = Math.abs(norm.getX(i));
+      const ny = Math.abs(norm.getY(i));
+      if (ny > 0.55) {
+        uv.setXY(i, px * uvScale, pz * uvScale);
+      } else if (nx > 0.70) {
+        uv.setXY(i, pz * uvScale, py * uvScale);
+      } else {
+        uv.setXY(i, (px + pz * 0.65) * uvScale, py * uvScale);
+      }
+    }
+    uv.needsUpdate = true;
+  };
+
+  const pointInPoly2D = (px: number, pz: number, poly: Pt2[]): boolean => {
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const [xi, zi] = poly[i];
+      const [xj, zj] = poly[j];
+      if ((zi > pz) !== (zj > pz) && px < ((xj - xi) * (pz - zi)) / (zj - zi + 1e-12) + xi) {
+        inside = !inside;
+      }
+    }
+    return inside;
+  };
+
+  /**
+   * Extrudes a smooth 2D organic contour `outerPts` (optional `holePts`) across EXACT `[yBot, yTop]`
+   * with silky multi-segment beveled bullnose architectural edges and physical world-meter UVs!
+   */
+  const addOrganicSlab = (
+    outerPts: Pt2[],
+    yBot: number,
+    yTop: number,
+    mat: THREE.Material,
+    opts: {
+      holePts?: Pt2[];
+      bevelSize?: number;
+      bevelThick?: number;
+      bevelSegments?: number;
+      castShadow?: boolean;
+      receiveShadow?: boolean;
+      uvScale?: number;
+    } = {}
+  ): THREE.Mesh => {
+    const hTotal = Math.max(0.012, yTop - yBot);
+    const bevelT = Math.min(opts.bevelThick ?? 0.018, hTotal * 0.36);
+    const bevelS = opts.bevelSize ?? bevelT * 0.9;
+    const depth = Math.max(0.004, hTotal - bevelT * 2);
+    const shape = new THREE.Shape();
+    outerPts.forEach(([x, z], idx) => (idx === 0 ? shape.moveTo(x, z) : shape.lineTo(x, z)));
+    shape.closePath();
+    if (opts.holePts && opts.holePts.length >= 3) {
+      const hole = new THREE.Path();
+      // Opposite winding for hole
+      for (let i = opts.holePts.length - 1; i >= 0; i--) {
+        const [x, z] = opts.holePts[i];
+        if (i === opts.holePts.length - 1) hole.moveTo(x, z);
+        else hole.lineTo(x, z);
+      }
+      hole.closePath();
+      shape.holes.push(hole);
+    }
+    const geo = track(
+      new THREE.ExtrudeGeometry(shape, {
+        depth,
+        bevelEnabled: bevelT > 0.001,
+        bevelSize: bevelS,
+        bevelThickness: bevelT,
+        bevelSegments: opts.bevelSegments ?? 3,
+        curveSegments: 12,
+      })
+    );
+    geo.rotateX(Math.PI * 0.5);
+    geo.translate(0, yTop - bevelT, 0);
+    applyWorldMeterUVs(geo, opts.uvScale ?? 0.68);
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.castShadow = opts.castShadow ?? true;
+    mesh.receiveShadow = opts.receiveShadow ?? true;
+    group.add(mesh);
+    return mesh;
+  };
+
+  /**
+   * Builds a sweeping curved ribbon mesh (e.g. curved architectural glass, continuous curved track, or curved balustrade pane)
+   * following an open 2D polyline `pts` across `[yBot, yTop]` with exact thickness `halfT * 2`.
+   */
+  const addCurvedRibbon = (
+    pts: Pt2[],
+    yBot: number,
+    yTop: number,
+    halfT: number,
+    mat: THREE.Material,
+    opts: { castShadow?: boolean; receiveShadow?: boolean; renderOrder?: number } = {}
+  ): THREE.Mesh => {
+    const leftPts: Pt2[] = [];
+    const rightPts: Pt2[] = [];
+    for (let i = 0; i < pts.length; i++) {
+      const pPrev = pts[Math.max(0, i - 1)];
+      const pNext = pts[Math.min(pts.length - 1, i + 1)];
+      let tx = pNext[0] - pPrev[0];
+      let tz = pNext[1] - pPrev[1];
+      const len = Math.hypot(tx, tz) || 1;
+      tx /= len;
+      tz /= len;
+      const nx = -tz;
+      const nz = tx;
+      leftPts.push([pts[i][0] + nx * halfT, pts[i][1] + nz * halfT]);
+      rightPts.push([pts[i][0] - nx * halfT, pts[i][1] - nz * halfT]);
+    }
+    const ring: Pt2[] = [...leftPts, ...rightPts.reverse()];
+    const m = addOrganicSlab(ring, yBot, yTop, mat, {
+      bevelSize: 0,
+      bevelThick: 0,
+      castShadow: opts.castShadow ?? false,
+      receiveShadow: opts.receiveShadow ?? false,
+    });
+    if (opts.renderOrder !== undefined) m.renderOrder = opts.renderOrder;
+    return m;
+  };
+
+  /**
+   * Builds a smooth curved panoramic glass curtain wall arc (`cx, cz, radius, ang0..ang1`) with bent sill/head tracks,
+   * curved glass ribbon, and slim cylindrical anodized vertical mullions!
+   */
+  const addCurvedGlassArc = (
+    cx: number,
+    cz: number,
+    radius: number,
+    ang0: number,
+    ang1: number,
+    y0: number,
+    y1: number,
+    mullions: number
+  ) => {
+    const segs = 16;
+    const padA = 0.038 / Math.max(0.25, radius); // cleanly clears straight curtain-wall end mullions/tracks!
+    const aStart = ang0 + padA;
+    const aEnd = ang1 - padA;
+    const pts: Pt2[] = [];
+    for (let i = 0; i <= segs; i++) {
+      const a = aStart + (aEnd - aStart) * (i / segs);
+      pts.push([cx + Math.cos(a) * radius, cz + Math.sin(a) * radius]);
+    }
+    addCurvedRibbon(pts, y0, y0 + 0.038, 0.036, steelMat, { castShadow: true, receiveShadow: true });
+    addCurvedRibbon(pts, y1 - 0.042, y1, 0.036, steelMat, { castShadow: true, receiveShadow: true });
+    addCurvedRibbon(pts, y0 + 0.042, y1 - 0.046, 0.006, glassMat, { renderOrder: 3 });
+    const hMul = y1 - y0 - 0.088;
+    const yMid = (y0 + 0.042 + y1 - 0.046) * 0.5;
+    // Skip endpoint mullions (i=0 & i=mullions) because adjacent straight curtain walls already provide end posts!
+    for (let i = 1; i < mullions; i++) {
+      const a = ang0 + (ang1 - ang0) * (i / mullions);
+      const mx = cx + Math.cos(a) * radius;
+      const mz = cz + Math.sin(a) * radius;
+      const post = new THREE.Mesh(track(new THREE.CylinderGeometry(0.016, 0.016, hMul, 10)), steelMat);
+      post.position.set(mx, yMid, mz);
+      post.castShadow = true;
+      group.add(post);
+    }
+  };
+
+  /**
+   * Builds a continuous curved smoked-glass balcony balustrade following ANY smooth 2D polyline `pts`,
+   * with a continuous bent tubular dark-steel handrail, continuous bent floor shoe, and slim round stanchions!
+   */
+  const addCurvedGlassBalustrade = (pts: Pt2[], baseYLocal: number, railH = 0.36, postCount = 6) => {
+    // Continuous curved laminated smoked-glass sheet
+    addCurvedRibbon(pts, baseYLocal + 0.022, baseYLocal + railH - 0.028, 0.005, balconyGlassMat, { renderOrder: 4 });
+    // Continuous bent tubular top handrail & floor shoe (ZERO miter joints or corner boxes!)
+    const topPts = pts.map(([x, z]) => new THREE.Vector3(x, baseYLocal + railH - 0.012, z));
+    const botPts = pts.map(([x, z]) => new THREE.Vector3(x, baseYLocal + 0.014, z));
+    const topCurve = new THREE.CatmullRomCurve3(topPts, false, 'centripetal', 0.25);
+    const botCurve = new THREE.CatmullRomCurve3(botPts, false, 'centripetal', 0.25);
+    const topTube = new THREE.Mesh(track(new THREE.TubeGeometry(topCurve, Math.max(24, pts.length * 2), 0.012, 8, false)), steelMat);
+    topTube.castShadow = true;
+    group.add(topTube);
+    const botTube = new THREE.Mesh(track(new THREE.TubeGeometry(botCurve, Math.max(24, pts.length * 2), 0.010, 8, false)), steelMat);
+    group.add(botTube);
+    // Slim cylindrical anodized stanchions evenly spaced along the curve
+    for (let i = 0; i <= postCount; i++) {
+      const p = topCurve.getPoint(i / postCount);
+      const post = new THREE.Mesh(track(new THREE.CylinderGeometry(0.0085, 0.0085, railH - 0.024, 8)), steelMat);
+      post.position.set(p.x, baseYLocal + railH * 0.5, p.z);
+      post.castShadow = true;
+      group.add(post);
+    }
+  };
+
+  /**
+   * Sculptural curved oiled-walnut vertical architectural brise-soleil louver fins along a 2D curve!
+   */
+  const addCurvedTimberLouvers = (pts: Pt2[], y0: number, y1: number, count: number, finW = 0.024, finD = 0.072) => {
+    const curve = new THREE.CatmullRomCurve3(pts.map(([x, z]) => new THREE.Vector3(x, 0, z)));
+    const h = y1 - y0;
+    const cy = (y0 + y1) * 0.5;
+    for (let i = 0; i <= count; i++) {
+      const u = i / count;
+      const p = curve.getPoint(u);
+      const tang = curve.getTangent(u);
+      const ang = Math.atan2(tang.x, tang.z);
+      const fin = new THREE.Mesh(track(new THREE.BoxGeometry(finD, h, finW)), walnutDoorMat);
+      fin.position.set(p.x, cy, p.z);
+      fin.rotation.y = ang;
+      fin.castShadow = true;
+      fin.receiveShadow = true;
+      group.add(fin);
+    }
+  };
+
+  // Helper: organic curved green-roof parapet tray (ONE continuous beveled concrete ring — zero boxy corner seams!)
   interface GreenRoofBed {
     x0: number;
     x1: number;
     z0: number;
     z1: number;
+    poly: Pt2[];
     y: number;
     density: number;
   }
   const greenBeds: GreenRoofBed[] = [];
 
-  const addGreenRoofTray = (
+  const addOrganicGreenRoof = (
     x0: number,
     z0: number,
     x1: number,
     z1: number,
+    radii: [number, number, number, number],
     slabBotY: number,
     copingTopY: number,
     lipT = 0.14,
     density = 1.0
   ) => {
     const soilY = copingTopY - 0.095;
-    // Monolithic outer concrete parapet ring + bottom slab with ZERO coplanar overlaps between segments
-    addBox(x0, slabBotY, z0, x1, soilY - 0.012, z1, concreteMat);
-    addBox(x0, soilY - 0.010, z0, x1, copingTopY, z0 + lipT, concreteMat);
-    addBox(x0, soilY - 0.010, z1 - lipT, x1, copingTopY, z1, concreteMat);
-    addBox(x0, soilY - 0.010, z0 + lipT + 0.002, x0 + lipT, copingTopY, z1 - lipT - 0.002, concreteMat);
-    addBox(x1 - lipT, soilY - 0.010, z0 + lipT + 0.002, x1, copingTopY, z1 - lipT - 0.002, concreteMat);
-    // Recessed dark soil bed cleanly inset on all 5 faces (zero coplanar contact with concrete slab or rims!)
-    addBox(
-      x0 + lipT + 0.005,
-      soilY - 0.006,
-      z0 + lipT + 0.005,
-      x1 - lipT - 0.005,
-      soilY + 0.025,
-      z1 - lipT - 0.005,
-      roofSoilMat,
-      false,
-      true
-    );
+    const outerPts = makeRoundedRectPts(x0, z0, x1, z1, radii, 10);
+    const innerRadii: [number, number, number, number] = [
+      Math.max(0.04, radii[0] - lipT),
+      Math.max(0.04, radii[1] - lipT),
+      Math.max(0.04, radii[2] - lipT),
+      Math.max(0.04, radii[3] - lipT),
+    ];
+    const holePts = makeRoundedRectPts(x0 + lipT, z0 + lipT, x1 - lipT, z1 - lipT, innerRadii, 10);
+    // ONE continuous seamless beveled concrete parapet ring from slabBotY all the way to copingTopY (ZERO horizontal seam!)
+    addOrganicSlab(outerPts, slabBotY, copingTopY, concreteMat, {
+      holePts,
+      bevelSize: 0.018,
+      bevelThick: 0.020,
+    });
+    // Interior waterproof roof deck slab cleanly nested INSIDE the parapet ring (zero coplanar contact!)
+    const deckInset = lipT + 0.020;
+    const deckRadii: [number, number, number, number] = [
+      Math.max(0.03, radii[0] - deckInset),
+      Math.max(0.03, radii[1] - deckInset),
+      Math.max(0.03, radii[2] - deckInset),
+      Math.max(0.03, radii[3] - deckInset),
+    ];
+    const deckPts = makeRoundedRectPts(x0 + deckInset, z0 + deckInset, x1 - deckInset, z1 - deckInset, deckRadii, 10);
+    addOrganicSlab(deckPts, slabBotY + 0.004, soilY - 0.008, concreteMat, {
+      bevelSize: 0.0,
+      bevelThick: 0.0,
+    });
+    // Recessed dark soil bed cleanly seated above the roof deck slab
+    const soilInset = lipT + 0.022;
+    const soilRadii: [number, number, number, number] = [
+      Math.max(0.03, radii[0] - soilInset),
+      Math.max(0.03, radii[1] - soilInset),
+      Math.max(0.03, radii[2] - soilInset),
+      Math.max(0.03, radii[3] - soilInset),
+    ];
+    const soilPts = makeRoundedRectPts(x0 + soilInset, z0 + soilInset, x1 - soilInset, z1 - soilInset, soilRadii, 10);
+    addOrganicSlab(soilPts, soilY - 0.004, soilY + 0.025, roofSoilMat, {
+      bevelSize: 0.0,
+      bevelThick: 0.0,
+      castShadow: false,
+      receiveShadow: true,
+    });
+    const tuftInset = lipT + 0.065;
+    const tuftRadii: [number, number, number, number] = [
+      Math.max(0.02, radii[0] - tuftInset),
+      Math.max(0.02, radii[1] - tuftInset),
+      Math.max(0.02, radii[2] - tuftInset),
+      Math.max(0.02, radii[3] - tuftInset),
+    ];
     greenBeds.push({
-      x0: x0 + lipT + 0.05,
-      x1: x1 - lipT - 0.05,
-      z0: z0 + lipT + 0.05,
-      z1: z1 - lipT - 0.05,
+      x0: x0 + tuftInset,
+      x1: x1 - tuftInset,
+      z0: z0 + tuftInset,
+      z1: z1 - tuftInset,
+      poly: makeRoundedRectPts(x0 + tuftInset, z0 + tuftInset, x1 - tuftInset, z1 - tuftInset, tuftRadii, 8),
       y: soilY + 0.026,
       density,
     });
@@ -829,84 +1112,137 @@ export function buildModernBuilding(
     gMesh.renderOrder = 3;
   };
 
-  // Helper: smoked glass balcony balustrade with slim anodized handrail and concealed floor shoe (zero corner overlap!)
-  const addBalconyRailing = (pts: Array<[number, number]>, baseYLocal: number, railH = 0.36) => {
-    const postR = 0.015;
-    for (let i = 0; i < pts.length; i++) {
-      const [px, pz] = pts[i];
-      addBox(px - postR, baseYLocal + 0.002, pz - postR, px + postR, baseYLocal + railH, pz + postR, steelMat);
-      if (i < pts.length - 1) {
-        const [nx, nz] = pts[i + 1];
-        const dx = nx - px;
-        const dz = nz - pz;
-        const len = Math.hypot(dx, dz);
-        const spanLen = Math.max(0.02, len - postR * 2 - 0.006);
-        const ang = Math.atan2(dx, dz);
-        const bar = new THREE.Mesh(track(new THREE.BoxGeometry(0.020, 0.018, spanLen)), steelMat);
-        bar.position.set((px + nx) * 0.5, baseYLocal + railH - 0.016, (pz + nz) * 0.5);
-        bar.rotation.y = ang;
-        bar.castShadow = true;
-        group.add(bar);
-        const shoe = new THREE.Mesh(track(new THREE.BoxGeometry(0.020, 0.016, spanLen)), steelMat);
-        shoe.position.set((px + nx) * 0.5, baseYLocal + 0.014, (pz + nz) * 0.5);
-        shoe.rotation.y = ang;
-        group.add(shoe);
-        const panel = new THREE.Mesh(
-          track(new THREE.BoxGeometry(0.010, railH - 0.056, Math.max(0.04, spanLen - 0.008))),
-          balconyGlassMat
-        );
-        panel.position.set((px + nx) * 0.5, baseYLocal + railH * 0.5, (pz + nz) * 0.5);
-        panel.rotation.y = ang;
-        panel.renderOrder = 4;
-        group.add(panel);
-      }
-    }
-  };
 
   // =========================================================================
-  // 2. LOWER-LEFT GROUND FLOOR VOLUME + FOUNDATION PLINTH
+  // 2. LOWER-LEFT GROUND COURTYARD PAVILION + SCULPTED CURVED PODIUM & ROUND COLUMN
   // =========================================================================
-  addBox(-1.95, -0.85, -1.45, 0.25, 0.156, 0.84, darkConcreteMat);
-  // Thick cantilevered lower-floor concrete floor slab (ends cleanly at x=0.314 before entry landing at 0.320!)
-  addBox(-2.12, 0.16, -1.64, 0.314, 0.34, 1.00, concreteMat);
-  // Signature thick vertical concrete structural corner pier at front-center corner (-X / +Z)
-  addBox(-2.12, 0.342, 0.62, -1.72, 1.376, 1.00, concreteMat);
-  addBox(-2.08, -0.75, 0.64, -1.74, 0.150, 0.96, darkConcreteMat);
-  // Rear concrete shear walls
-  addBox(-2.02, 0.342, -1.60, -1.72, 1.376, -1.32, concreteMat);
-  addBox(-1.718, 0.342, -1.58, 0.312, 1.376, -1.36, darkConcreteMat);
-  // Clean minimalist lower-floor architectural gallery space (connects via true open portal to entry foyer!)
-  addBox(-1.70, 0.345, -1.35, 0.28, 0.372, 0.72, lowerInteriorMat, false, true);
+  // Recessed curved hillside foundation plinth
+  addOrganicSlab(
+    makeRoundedRectPts(-1.98, -1.48, 0.26, 0.88, [0.34, 0.06, 0.06, 0.46], 10),
+    -0.85,
+    0.156,
+    darkConcreteMat,
+    { bevelSize: 0.012, bevelThick: 0.012 }
+  );
+  // Sweeping curved & beveled ground-floor concrete podium slab (ends cleanly at x=0.314 before entry landing at 0.320!)
+  addOrganicSlab(
+    makeRoundedRectPts(-2.14, -1.66, 0.314, 1.02, [0.40, 0.06, 0.06, 0.54], 12),
+    0.16,
+    0.34,
+    concreteMat,
+    { bevelSize: 0.020, bevelThick: 0.020 }
+  );
+  // Sculptural tapered cylindrical fair-faced concrete structural corner column (replaces clunky square pier!)
+  {
+    const colBase = new THREE.Mesh(track(new THREE.CylinderGeometry(0.18, 0.21, 0.90, 20)), darkConcreteMat);
+    colBase.position.set(-1.82, -0.30, 0.72);
+    colBase.castShadow = true;
+    colBase.receiveShadow = true;
+    group.add(colBase);
+    const colShaft = new THREE.Mesh(track(new THREE.CylinderGeometry(0.145, 0.175, 1.032, 22)), concreteMat);
+    colShaft.position.set(-1.82, 0.859, 0.72);
+    colShaft.castShadow = true;
+    colShaft.receiveShadow = true;
+    group.add(colShaft);
+  }
+  // Rear concrete shear walls (curved west cheek + solid hillside retaining wall)
+  addOrganicSlab(
+    makeRoundedRectPts(-2.02, -1.60, -1.72, -1.32, [0.14, 0.04, 0.04, 0.04], 6),
+    0.342,
+    1.376,
+    concreteMat,
+    { bevelSize: 0.010, bevelThick: 0.010 }
+  );
+  addBox(-1.716, 0.342, -1.58, 0.312, 1.376, -1.36, darkConcreteMat);
+  // Clean minimalist lower-floor architectural gallery space shaped to follow the curved panoramic prow!
+  addOrganicSlab(
+    makeRoundedRectPts(-1.78, -1.35, 0.28, 0.73, [0.06, 0.04, 0.04, 0.44], 10),
+    0.345,
+    0.372,
+    lowerInteriorMat,
+    { bevelSize: 0, bevelThick: 0, castShadow: false, receiveShadow: true }
+  );
   addBox(-1.70, 0.376, -1.35, 0.28, 1.318, -1.26, lowerInteriorMat, false, true);
-  // Architectural baseboard shadow reveal & recessed ceiling wash strip in lower studio
-  addBox(-1.68, 1.322, -1.24, 0.22, 1.366, 0.62, lowerInteriorMat, false, false);
-  // Lower-floor architectural glazing + operable courtyard sliding glass door (+Z face), cleanly butt-jointed!
-  addSlidingCurtainWallX(-1.314, 0.614, 0.342, 1.376, -1.86, 3, { mullionW: 0.034 });
-  addSlidingCurtainWallZ(-1.714, 0.28, 0.342, 1.376, 0.80, 3, { mullionW: 0.034, doorBay: 1, doorSlide: -0.14 });
+  // Recessed curved studio ceiling
+  addOrganicSlab(
+    makeRoundedRectPts(-1.76, -1.24, 0.22, 0.72, [0.06, 0.04, 0.04, 0.44], 10),
+    1.322,
+    1.366,
+    lowerInteriorMat,
+    { bevelSize: 0, bevelThick: 0, castShadow: false, receiveShadow: false }
+  );
+  // Sweeping curved panoramic ground glazing + operable courtyard sliding glass door (+Z face)!
+  addSlidingCurtainWallX(-1.314, 0.28, 0.342, 1.376, -1.86, 2, { mullionW: 0.032 });
+  addCurvedGlassArc(-1.34, 0.28, 0.52, Math.PI * 0.5, Math.PI, 0.342, 1.376, 3);
+  addSlidingCurtainWallZ(-1.34, 0.28, 0.342, 1.376, 0.80, 2, { mullionW: 0.032, doorBay: 0, doorSlide: 0.14 });
 
-  // Clean recessed dark-concrete cantilevered foundation plinth (zero fake culvert / dry-grass waterfall!)
   const waterExcl = new Set<THREE.Object3D>();
 
   // =========================================================================
-  // 3. MAIN SECOND-FLOOR CANTILEVERED LEFT VOLUME (OPEN OAK INTERIOR + SLIDING PATIO DOORS + GREEN ROOF)
+  // 3. SWEEPING ORGANIC LEVEL-2 CANTILEVERED RIBBON (CURVED PANORAMIC PROW + BRISE-SOLEIL + GREEN ROOF)
   // =========================================================================
-  addBox(-2.34, 1.38, -1.96, 0.618, 1.56, 1.18, concreteMat);
-  // Crisp steel corner structural column (strictly between concrete slab 1.56 and fascia 2.48!)
-  addBox(-2.22, 1.564, 0.90, -2.02, 2.474, 1.10, steelMat);
-  // Exterior architectural fair-faced concrete rear shear wall + right cheek wall sealing Level 2 cleanly from behind!
-  addBox(-2.14, 1.564, -1.96, 0.618, 2.474, -1.804, concreteMat);
+  // Sweeping sculpted beveled concrete floor ribbon with generous 0.68m curved front-left prow!
+  addOrganicSlab(
+    makeRoundedRectPts(-2.38, -1.96, 0.618, 1.24, [0.46, 0.06, 0.06, 0.68], 12),
+    1.38,
+    1.56,
+    concreteMat,
+    { bevelSize: 0.022, bevelThick: 0.022 }
+  );
+  // Sleek slim cylindrical dark-steel architectural column tucked gracefully behind the curved prow!
+  {
+    const l2Col = new THREE.Mesh(track(new THREE.CylinderGeometry(0.062, 0.062, 0.910, 16)), steelMat);
+    l2Col.position.set(-1.90, 2.019, 0.78);
+    l2Col.castShadow = true;
+    l2Col.receiveShadow = true;
+    group.add(l2Col);
+  }
+  // Exterior architectural fair-faced concrete rear shear wall (smoothly rounded west-rear corner) + right cheek wall
+  addOrganicSlab(
+    makeRoundedRectPts(-2.16, -1.96, 0.618, -1.804, [0.14, 0.04, 0.04, 0.04], 6),
+    1.564,
+    2.474,
+    concreteMat,
+    { bevelSize: 0.010, bevelThick: 0.010 }
+  );
   addBox(0.444, 1.564, -1.800, 0.618, 2.474, -0.264, darkConcreteMat);
-  // Clean open minimalist warm oak interior floor, soft alabaster plaster walls & REAL walk-through portal to stair hall!
-  addBox(-1.990, 1.564, -1.794, 0.436, 1.592, 0.850, interiorWoodMat, false, true);
+  // Sculptural curved oiled-walnut vertical brise-soleil louver screen wrapping the rounded west-rear corner of Level 2!
+  {
+    const l2LouverPts: Pt2[] = [];
+    for (let i = 0; i <= 10; i++) {
+      const a = Math.PI + (Math.PI * 0.5) * (i / 10);
+      l2LouverPts.push([-1.84 + Math.cos(a) * 0.42, -1.52 + Math.sin(a) * 0.42]);
+    }
+    addCurvedTimberLouvers(l2LouverPts, 1.566, 2.472, 11, 0.024, 0.068);
+  }
+  // Clean open minimalist warm oak interior floor & ceiling curved concentrically inside the panoramic glass prow!
+  addOrganicSlab(
+    makeRoundedRectPts(-1.990, -1.794, 0.436, 0.850, [0.06, 0.04, 0.04, 0.51], 10),
+    1.564,
+    1.592,
+    interiorWoodMat,
+    { bevelSize: 0, bevelThick: 0, castShadow: false, receiveShadow: true }
+  );
   addBox(-1.990, 1.596, -1.794, 0.314, 2.416, -1.66, interiorWallMat, false, true);
   addWallWithOpenDoorFrameX(0.320, 1.596, -1.656, 0.436, 2.416, 0.72, interiorWallMat, 0.28, 0.50, 0.75, {
     dirX: -1,
   });
-  addBox(-1.990, 2.420, -1.794, 0.436, 2.468, 0.850, interiorWallMat, false, false);
+  addOrganicSlab(
+    makeRoundedRectPts(-1.990, -1.794, 0.436, 0.850, [0.06, 0.04, 0.04, 0.51], 10),
+    2.420,
+    2.468,
+    interiorWallMat,
+    { bevelSize: 0, bevelThick: 0, castShadow: false, receiveShadow: false }
+  );
   // Architectural vertical acoustic oak slat accent panel along rear feature wall
   addAcousticSlatsZ(-1.82, -0.58, 1.602, 2.410, -1.654, 16);
-  // Subtle slim interior steel structural post inside room for architectural depth
-  addBox(-0.62, 1.596, -0.58, -0.54, 2.416, -0.50, steelMat);
+  // Subtle slim round interior steel structural post inside room for architectural depth
+  {
+    const inPost = new THREE.Mesh(track(new THREE.CylinderGeometry(0.036, 0.036, 0.820, 12)), steelMat);
+    inPost.position.set(-0.58, 2.006, -0.54);
+    inPost.castShadow = true;
+    group.add(inPost);
+  }
   // Warm architectural recessed ceiling downlights + linear cove wash bar
   for (const [lx, lz] of [[-1.55, -0.95], [-0.55, -0.95], [-1.55, 0.16], [-0.55, 0.16]]) {
     const dl = new THREE.Mesh(track(new THREE.CylinderGeometry(0.052, 0.052, 0.018, 10)), downlightMat);
@@ -915,38 +1251,72 @@ export function buildModernBuilding(
   }
   addBox(-1.94, 2.404, -1.63, 0.26, 2.416, -1.58, downlightMat, false, false);
 
-  // Operable multi-track sliding glass patio doors opening onto wrap-around Level-2 balcony (clean corner butt joint!)
-  addSlidingCurtainWallX(-1.74, 0.850, 1.562, 2.476, -2.04, 3, { mullionW: 0.030, doorBay: 1, doorSlide: -0.14 });
-  addSlidingCurtainWallZ(-1.990, 0.34, 1.562, 2.476, 0.90, 3, { mullionW: 0.030, doorBay: 0, doorSlide: 0.12 });
+  // Sweeping curved panoramic glazing + operable multi-track sliding patio doors opening onto wrap-around terrace!
+  addSlidingCurtainWallX(-1.66, 0.32, 1.562, 2.476, -2.04, 2, { mullionW: 0.028, doorBay: 1, doorSlide: -0.14 });
+  addCurvedGlassArc(-1.46, 0.32, 0.58, Math.PI * 0.5, Math.PI, 1.562, 2.476, 3);
+  addSlidingCurtainWallZ(-1.46, 0.34, 1.562, 2.476, 0.90, 2, { mullionW: 0.028, doorBay: 0, doorSlide: 0.14 });
 
-  // Wrap-around cantilevered smoked-glass balustrade
-  addBalconyRailing(
-    [
-      [-2.30, -1.86],
-      [-2.30, 1.14],
-      [-1.58, 1.14],
-    ],
-    1.562,
-    0.36
+  // Continuous curved smoked-glass balcony balustrade following the sweeping Level-2 terrace prow!
+  {
+    const l2RailPts: Pt2[] = [
+      [-2.30, -1.42],
+      [-2.30, -0.45],
+      [-2.30, 0.56],
+    ];
+    for (let i = 1; i <= 10; i++) {
+      const a = Math.PI - (Math.PI * 0.5) * (i / 10);
+      l2RailPts.push([-1.68 + Math.cos(a) * 0.62, 0.56 + Math.sin(a) * 0.62]);
+    }
+    l2RailPts.push([-1.44, 1.18]);
+    addCurvedGlassBalustrade(l2RailPts, 1.562, 0.36, 7);
+  }
+  // Sculpted rounded-edge concrete planter trough flowing along front-right terrace edge
+  addOrganicSlab(
+    makeRoundedRectPts(-1.38, 0.96, 0.26, 1.21, [0.10, 0.10, 0.10, 0.10], 8),
+    1.566,
+    1.76,
+    concreteMat,
+    { bevelSize: 0.014, bevelThick: 0.014 }
   );
-  // Concrete planter box ledge along front-right edge of level 2 (cleanly clear of curtain wall track at z=0.944!)
-  addBox(-1.56, 1.566, 0.952, 0.25, 1.76, 1.178, concreteMat);
-  addBox(-1.50, 1.70, 0.986, 0.18, 1.78, 1.14, roofSoilMat, false, true);
-  // Dark anodized fascia band cleanly below Level-2 green-roof tray (zero coplanar face overlap!)
-  addBox(-2.36, 2.48, -2.00, 0.62, 2.58, 1.22, steelMat);
-  // Level-2 green-roof parapet tray cleanly seated at y = 2.582..2.84 (strictly below penthouse floor at 2.865!)
-  addGreenRoofTray(-2.34, -1.98, 0.60, 1.20, 2.582, 2.84, 0.15, 1.15);
+  addOrganicSlab(
+    makeRoundedRectPts(-1.31, 1.00, 0.19, 1.17, [0.06, 0.06, 0.06, 0.06], 6),
+    1.70,
+    1.78,
+    roofSoilMat,
+    { bevelSize: 0, bevelThick: 0, castShadow: false, receiveShadow: true }
+  );
+  // Sweeping curved dark anodized shadow-fascia ribbon cleanly below Level-2 green-roof parapet
+  addOrganicSlab(
+    makeRoundedRectPts(-2.40, -1.98, 0.62, 1.26, [0.47, 0.06, 0.06, 0.70], 12),
+    2.48,
+    2.58,
+    steelMat,
+    { bevelSize: 0.012, bevelThick: 0.012 }
+  );
+  // One-piece curved beveled Level-2 green-roof parapet ribbon!
+  addOrganicGreenRoof(-2.37, -1.96, 0.60, 1.24, [0.46, 0.06, 0.06, 0.68], 2.584, 2.84, 0.15, 1.15);
 
   // =========================================================================
-  // 4. CENTRAL RECESSED ENTRY CORE + GROUNDED REAR STAIR TOWER + PIVOT FRONT DOOR
+  // 4. CENTRAL RECESSED ENTRY CORE + SCULPTED CURVED REAR CONCRETE CORE + REAL 3D STAIR HALL
   // =========================================================================
-  // Monolithic ground-to-penthouse architectural concrete stair/service core supporting the penthouse & right wing!
-  //   Lower base grounded deep into hillside (split cleanly under Level-2 slab at x=0.62 -> ZERO coplanar faces!)
+  // Monolithic ground-to-penthouse architectural concrete stair/service core with generous 0.48m curved rear-right drum!
   addBox(0.320, -0.85, -1.96, 0.618, 1.376, -0.886, darkConcreteMat);
-  addBox(0.624, -0.85, -1.96, 1.62, 1.556, -0.886, darkConcreteMat);
+  addOrganicSlab(
+    makeRoundedRectPts(0.624, -1.96, 1.62, -0.886, [0.04, 0.48, 0.04, 0.04], 10),
+    -0.85,
+    1.556,
+    darkConcreteMat,
+    { bevelSize: 0.012, bevelThick: 0.012 }
+  );
   addBox(1.284, -0.85, -0.880, 1.62, 1.556, -0.264, darkConcreteMat);
-  //   Upper concrete core shaft rising cleanly from Level-2 up to the Penthouse plinth (y = 1.560..2.838)
-  addBox(0.624, 1.560, -1.96, 1.62, 2.838, -0.264, darkConcreteMat);
+  // Upper curved concrete core shaft rising cleanly from Level-2 up to the Penthouse plinth (y = 1.560..2.838)
+  addOrganicSlab(
+    makeRoundedRectPts(0.624, -1.96, 1.62, -0.264, [0.04, 0.48, 0.04, 0.04], 10),
+    1.560,
+    2.838,
+    darkConcreteMat,
+    { bevelSize: 0.012, bevelThick: 0.012 }
+  );
   // Hollow dark anodized front core facade + roof cap + REAL 3D INTERIOR CONNECTING HALLWAY (Level-2 <-> Right Wing!)
   addBox(0.624, 1.482, 0.880, 0.936, 2.636, 0.98, steelMat);
   addBox(0.624, 2.482, -0.258, 0.936, 2.636, 0.876, steelMat);
@@ -962,15 +1332,20 @@ export function buildModernBuilding(
     const hallLamp = new THREE.Mesh(track(new THREE.CylinderGeometry(0.045, 0.045, 0.016, 10)), downlightMat);
     hallLamp.position.set(0.70, 2.412, 0.34);
     group.add(hallLamp);
-    // Floating walnut stair treads visible in the central connecting hall climbing toward the penthouse
     for (let st = 0; st < 4; st++) {
       const ty = 1.72 + st * 0.17;
       const sx = 0.50 + st * 0.10;
       addBox(sx, ty, -0.174, sx + 0.092, ty + 0.032, 0.04, walnutDoorMat);
     }
   }
-  // Entry concrete threshold landing slab (cleanly outside lower slab x=0.314 & rear core z=-0.886!) + +X cheek wall
-  addBox(0.320, 0.166, -0.882, 1.28, 0.30, 1.22, concreteMat);
+  // Entry concrete threshold landing slab (softly rounded front corners!) + +X cheek wall
+  addOrganicSlab(
+    makeRoundedRectPts(0.320, -0.882, 1.28, 1.22, [0.04, 0.04, 0.16, 0.16], 8),
+    0.166,
+    0.30,
+    concreteMat,
+    { bevelSize: 0.014, bevelThick: 0.014 }
+  );
   addBox(1.204, 0.304, -0.880, 1.28, 1.556, 0.880, darkConcreteMat);
   // Soft warm alabaster recessed entry foyer walls & ceiling (with REAL walk-through open doorway frame to studio!)
   addBox(0.326, 0.304, -0.878, 1.196, 1.394, -0.72, interiorWallMat, false, true);
@@ -989,27 +1364,21 @@ export function buildModernBuilding(
   // GRAND ARCHITECTURAL SLATTED-WALNUT PIVOT MAIN ENTRY DOOR + FULL-HEIGHT GLAZED SIDELIGHT!
   {
     const doorZ = 0.84;
-    // Heavy dark anodized architectural entry portal frame (clean non-overlapping jambs & header)
     addBox(0.38, 0.304, doorZ - 0.045, 0.43, 1.386, doorZ + 0.045, steelMat);
     addBox(1.07, 0.304, doorZ - 0.045, 1.12, 1.386, doorZ + 0.045, steelMat);
     addBox(0.38, 1.392, doorZ - 0.045, 1.12, 1.442, doorZ + 0.045, steelMat);
-    addBox(0.84, 0.326, doorZ - 0.036, 0.88, 1.386, doorZ + 0.036, steelMat); // mullion dividing door & sidelight
-    // Recessed brushed-steel threshold strip
+    addBox(0.84, 0.326, doorZ - 0.036, 0.88, 1.386, doorZ + 0.036, steelMat);
     addBox(0.434, 0.304, doorZ - 0.04, 1.066, 0.322, doorZ + 0.04, steelMat);
-    // Solid oiled-walnut architectural pivot door slab (x = 0.435..0.835) with vertical batten grooves!
     addBox(0.435, 0.326, doorZ - 0.022, 0.835, 1.384, doorZ + 0.016, walnutDoorMat);
     for (let sl = 0; sl < 5; sl++) {
       const slX = 0.47 + sl * 0.072;
       addBox(slX, 0.332, doorZ + 0.019, slX + 0.052, 1.378, doorZ + 0.031, walnutDoorMat);
     }
-    // Tall signature brushed-brass architectural vertical pull handle cleanly clear of standoffs
     addBox(0.765, 0.56, doorZ + 0.048, 0.785, 1.12, doorZ + 0.066, brassHardwareMat, false, false);
     addBox(0.769, 0.62, doorZ + 0.033, 0.781, 0.642, doorZ + 0.046, brassHardwareMat, false, false);
     addBox(0.769, 1.04, doorZ + 0.033, 0.781, 1.062, doorZ + 0.046, brassHardwareMat, false, false);
-    // Adjacent full-height glazed entry sidelight (x = 0.884..1.066) letting warm foyer light pour out!
     const sideGlass = addBox(0.884, 0.326, doorZ - 0.005, 1.066, 1.384, doorZ + 0.005, glassMat, false, false);
     sideGlass.renderOrder = 3;
-    // Recessed overhead entry soffit downlight + exterior architectural wall sconce beside door
     const entryLamp = new THREE.Mesh(track(new THREE.CylinderGeometry(0.045, 0.045, 0.02, 10)), downlightMat);
     entryLamp.position.set(0.74, 1.39, 0.98);
     group.add(entryLamp);
@@ -1017,44 +1386,93 @@ export function buildModernBuilding(
     addBox(1.135, 0.94, 0.865, 1.17, 0.962, 0.905, downlightMat, false, false);
   }
 
-  // Single crisp cantilevered concrete entry step right below the front door threshold landing
-  // (transitions directly into the scattered natural limestone stepping stones leading to the stone bridge!)
+  // Single sculpted pill-rounded floating concrete entry step leading into the scattered limestone stepping stones!
   group.updateMatrixWorld(true);
   const stepPositions: Array<{ sx: number; sy: number; sz: number; sw: number }> = [];
   {
     const sx = 0.72;
     const sz = 1.38;
-    const sw = 0.96;
+    const sw = 0.98;
     const wp = new THREE.Vector3(sx, 0, sz).applyMatrix4(group.matrixWorld);
     const groundLocalY = getTerrainHeight(wp.x, wp.z) - baseY;
     const sy = Math.max(groundLocalY + 0.085, 0.16);
     stepPositions.push({ sx, sy, sz, sw });
-    addBox(sx - sw * 0.5, sy - 0.075, sz - 0.125, sx + sw * 0.5, sy, sz + 0.125, concreteMat);
-    addBox(sx - sw * 0.44, sy - 0.22, sz - 0.09, sx + sw * 0.44, sy - 0.079, sz + 0.06, darkConcreteMat);
-    // Warm recessed under-step architectural LED accent strip
-    addBox(sx - sw * 0.38, sy - 0.092, sz + 0.065, sx + sw * 0.38, sy - 0.079, sz + 0.090, downlightMat, false, false);
+    addOrganicSlab(
+      makeRoundedRectPts(sx - sw * 0.5, sz - 0.135, sx + sw * 0.5, sz + 0.135, [0.12, 0.12, 0.12, 0.12], 8),
+      sy - 0.075,
+      sy,
+      concreteMat,
+      { bevelSize: 0.014, bevelThick: 0.014 }
+    );
+    addOrganicSlab(
+      makeRoundedRectPts(sx - sw * 0.42, sz - 0.09, sx + sw * 0.42, sz + 0.06, [0.06, 0.06, 0.06, 0.06], 6),
+      sy - 0.22,
+      sy - 0.079,
+      darkConcreteMat,
+      { bevelSize: 0.008, bevelThick: 0.008 }
+    );
+    addBox(sx - sw * 0.34, sy - 0.092, sz + 0.065, sx + sw * 0.34, sy - 0.079, sz + 0.090, downlightMat, false, false);
   }
 
   // =========================================================================
-  // 5. RIGHT CANTILEVERED WING OVERHANGING THE STREAM + DIAGONAL CONCRETE STRUTS + SLIDING PATIO DOORS
+  // 5. SWEEPING CURVED RIGHT-WING SKY TERRACE + CALATRAVA SCULPTURAL CONCRETE ARCH-PIER!
   // =========================================================================
-  const addDiagonalStrut = (topX: number, topZ: number, botX: number, botZ: number, w: number, d: number) => {
-    const topP = new THREE.Vector3(topX, 1.62, topZ);
-    const botP = new THREE.Vector3(botX, -0.78, botZ);
-    const dir = new THREE.Vector3().subVectors(topP, botP);
-    const len = dir.length();
-    const strutGeo = track(new THREE.BoxGeometry(w, len, d));
-    const strut = new THREE.Mesh(strutGeo, darkConcreteMat);
-    strut.position.copy(botP).addScaledVector(dir, 0.5);
-    strut.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
-    strut.castShadow = true;
-    strut.receiveShadow = true;
-    group.add(strut);
-  };
-  addDiagonalStrut(1.52, 1.72, 1.12, 1.34, 0.44, 0.34);
-  addDiagonalStrut(2.12, 1.68, 1.62, 1.26, 0.38, 0.30);
+  // Sculptural parabolic twin-ribbed concrete arch-pier curving organically out of the stream bank into the soffit!
+  {
+    const pierShape = new THREE.Shape();
+    // Side-elevation curve in (u = outward along cantilever, v = vertical height)
+    pierShape.moveTo(0.0, -0.78);
+    pierShape.lineTo(0.56, -0.78);
+    // Sweeping parabolic front-haunch rising organically to cradle the overhanging terrace soffit
+    pierShape.bezierCurveTo(0.72, 0.10, 0.98, 1.08, 1.38, 1.55);
+    pierShape.lineTo(1.38, 1.62);
+    pierShape.lineTo(0.24, 1.62);
+    // Concave interior architectural arch curve sweeping gracefully down to the hillside footing
+    pierShape.bezierCurveTo(0.28, 0.96, 0.12, 0.12, 0.0, -0.78);
+    pierShape.closePath();
 
-  addBox(0.96, 1.56, -0.22, 2.54, 1.74, 2.74, concreteMat);
+    // Sculpted organic elliptical architectural light-well void piercing the concrete pier web!
+    const voidHole = new THREE.Path();
+    const vCx = 0.54;
+    const vCy = 0.62;
+    for (let i = 0; i <= 20; i++) {
+      const a = -(i / 20) * Math.PI * 2;
+      const vx = vCx + Math.cos(a) * 0.14 + Math.sin(a) * 0.06;
+      const vy = vCy + Math.sin(a) * 0.44;
+      if (i === 0) voidHole.moveTo(vx, vy);
+      else voidHole.lineTo(vx, vy);
+    }
+    voidHole.closePath();
+    pierShape.holes.push(voidHole);
+
+    const pierGeo = track(
+      new THREE.ExtrudeGeometry(pierShape, {
+        depth: 0.44,
+        curveSegments: 24,
+        bevelEnabled: true,
+        bevelSize: 0.026,
+        bevelThickness: 0.026,
+        bevelSegments: 3,
+      })
+    );
+    pierGeo.translate(0, 0, -0.22);
+    applyWorldMeterUVs(pierGeo, 0.68);
+    const pierMesh = new THREE.Mesh(pierGeo, darkConcreteMat);
+    pierMesh.position.set(1.04, 0.0, 1.50);
+    pierMesh.rotation.y = -0.34;
+    pierMesh.castShadow = true;
+    pierMesh.receiveShadow = true;
+    group.add(pierMesh);
+  }
+
+  // Sweeping curved & beveled Right-Wing sky terrace floor slab cantilevering gracefully over the garden brook!
+  addOrganicSlab(
+    makeRoundedRectPts(0.96, -0.22, 2.58, 2.74, [0.06, 0.18, 0.64, 0.42], 12),
+    1.56,
+    1.74,
+    concreteMat,
+    { bevelSize: 0.022, bevelThick: 0.022 }
+  );
   // Right-Wing left structural wall & interior lining cut cleanly for a TRUE 3D walk-through passageway to the central hall!
   addWallWithOpenDoorFrameX(0.96, 1.744, -0.18, 1.18, 2.634, 2.02, concreteMat, 0.42, 0.50, 0.752, {
     dirX: 1,
@@ -1079,33 +1497,65 @@ export function buildModernBuilding(
     dl.position.set(lx, 2.570, lz);
     group.add(dl);
   }
-  // Operable multi-track sliding glass balcony doors on front (+Z) & river-side (+X) — clean butt joint at corner!
+  // Operable multi-track sliding glass balcony doors on front (+Z) & river-side (+X)
   addSlidingCurtainWallZ(1.186, 2.390, 1.742, 2.636, 2.02, 2, { mullionW: 0.028, doorBay: 0, doorSlide: 0.14 });
   addSlidingCurtainWallX(-0.034, 1.970, 1.742, 2.636, 2.44, 2, { mullionW: 0.028 });
-  addBalconyRailing(
-    [
-      [1.04, 2.06],
-      [1.04, 2.70],
-      [2.50, 2.70],
-      [2.50, 2.06],
-    ],
-    1.742,
-    0.34
+  // Continuous curved smoked-glass balcony balustrade following the sweeping Right-Wing cantilevered prow!
+  {
+    const rwPts: Pt2[] = [[1.04, 2.06]];
+    for (let i = 0; i <= 8; i++) {
+      const a = Math.PI - (Math.PI * 0.5) * (i / 8);
+      rwPts.push([1.42 + Math.cos(a) * 0.38, 2.30 + Math.sin(a) * 0.38]);
+    }
+    rwPts.push([1.74, 2.68]);
+    for (let i = 0; i <= 10; i++) {
+      const a = Math.PI * 0.5 - (Math.PI * 0.5) * (i / 10);
+      rwPts.push([1.92 + Math.cos(a) * 0.58, 2.10 + Math.sin(a) * 0.58]);
+    }
+    rwPts.push([2.50, 2.02]);
+    addCurvedGlassBalustrade(rwPts, 1.742, 0.34, 7);
+  }
+  // Sweeping curved dark-anodized shadow fascia + one-piece curved beveled Right-Wing green-roof parapet!
+  addOrganicSlab(
+    makeRoundedRectPts(0.94, -0.26, 2.66, 2.56, [0.06, 0.20, 0.66, 0.42], 12),
+    2.64,
+    2.748,
+    steelMat,
+    { bevelSize: 0.012, bevelThick: 0.012 }
   );
-  addBox(0.94, 2.64, -0.26, 2.66, 2.748, 2.52, steelMat);
-  addGreenRoofTray(0.96, -0.24, 2.58, 2.38, 2.752, 2.98, 0.14, 1.1);
+  addOrganicGreenRoof(0.96, -0.24, 2.60, 2.46, [0.06, 0.18, 0.62, 0.38], 2.752, 2.98, 0.14, 1.1);
 
   // =========================================================================
-  // 6. TOP PENTHOUSE CLERESTORY PAVILION + SLIDING TERRACE DOOR + THIRD GREEN ROOF
-  //    Bears 100% squarely on Level-2 + grounded Concrete Core Tower (ZERO floating overhangs or detached trays!)
+  // 6. SCULPTURAL ELLIPTICAL-ROUNDED PENTHOUSE PAVILION + CURVED BRISE-SOLEIL + CLOUD GREEN ROOF
   // =========================================================================
-  // Raised dark-anodized plinth base flush with rear concrete shear walls (z = -1.96, x = -0.05..1.62)
-  addBox(-0.05, 2.842, -1.96, 1.62, 2.865, -0.38, steelMat);
-  // Exterior structural rear & left dark steel walls (hollowed cleanly behind doorway for REAL 3D stair landing!)
-  addBox(-0.05, 2.869, -1.96, 1.62, 3.436, -1.880, steelMat);
+  // Smoothly curved dark anodized plinth base bearing 100% squarely on Level-2 + curved concrete core!
+  addOrganicSlab(
+    makeRoundedRectPts(-0.08, -1.96, 1.64, -0.36, [0.34, 0.44, 0.18, 0.34], 10),
+    2.842,
+    2.865,
+    steelMat,
+    { bevelSize: 0.006, bevelThick: 0.006 }
+  );
+  // Exterior structural rear & left dark steel walls (rear-right curved flush with concrete drum core below!)
+  addBox(-0.05, 2.869, -1.96, 1.236, 3.436, -1.880, steelMat);
   addBox(-0.05, 2.869, -1.876, 0.680, 3.436, -1.562, steelMat);
-  addBox(1.240, 2.869, -1.876, 1.62, 3.436, -1.562, steelMat);
+  addOrganicSlab(
+    makeRoundedRectPts(1.240, -1.96, 1.62, -1.562, [0.02, 0.36, 0.02, 0.02], 10),
+    2.869,
+    3.436,
+    steelMat,
+    { bevelSize: 0.006, bevelThick: 0.006 }
+  );
   addBox(-0.05, 2.869, -1.556, 0.340, 3.436, -0.40, steelMat);
+  // Rhythmic curved oiled-walnut vertical brise-soleil louvers wrapping the west flank of the penthouse!
+  {
+    const pentLouverPts: Pt2[] = [
+      [-0.08, -1.78],
+      [-0.10, -1.16],
+      [-0.08, -0.44],
+    ];
+    addCurvedTimberLouvers(pentLouverPts, 2.872, 3.432, 11, 0.022, 0.056);
+  }
   // Real 3D illuminated penthouse stair-core landing visible through the open rear doorway frame!
   addBox(0.684, 2.872, -1.874, 1.236, 2.898, -1.556, interiorWoodMat, false, true);
   addBox(0.684, 2.902, -1.874, 1.236, 3.376, -1.810, interiorWallMat, false, true);
@@ -1128,8 +1578,8 @@ export function buildModernBuilding(
   // Operable sliding glass terrace doors — clean corner butt joint at (1.58, -0.44)
   addSlidingCurtainWallZ(0.346, 1.530, 2.869, 3.436, -0.44, 3, { mullionW: 0.032, doorBay: 1, doorSlide: -0.14 });
   addSlidingCurtainWallX(-1.552, -0.490, 2.869, 3.436, 1.58, 2, { mullionW: 0.032 });
-  // Top penthouse green roof tray seated cleanly above walls at y = 3.442..3.72 with balanced architectural eaves
-  addGreenRoofTray(-0.26, -2.16, 1.84, -0.18, 3.442, 3.72, 0.15, 1.25);
+  // Sweeping elliptical-rounded sculptural green-roof cloud canopy crowning the penthouse!
+  addOrganicGreenRoof(-0.32, -2.18, 1.90, -0.14, [0.58, 0.58, 0.58, 0.58], 3.442, 3.72, 0.15, 1.25);
 
   // =========================================================================
   // 7. FINE VELVETY GREEN ROOF MEADOWS + 3D SCULPTED VEINED BOTANICAL IVY DRAPES!
@@ -1150,13 +1600,14 @@ export function buildModernBuilding(
   const tuftColors: THREE.Color[] = [];
   const dummy = new THREE.Object3D();
 
-  // Dense fine low-pile sedum, moss & meadow herbs filling every concrete parapet roof bed
+  // Dense fine low-pile sedum, moss & meadow herbs strictly bounded inside every curved organic green-roof parapet!
   for (const bed of greenBeds) {
     const area = (bed.x1 - bed.x0) * (bed.z1 - bed.z0);
-    const count = Math.round(area * 165 * bed.density);
+    const count = Math.round(area * 195 * bed.density);
     for (let i = 0; i < count; i++) {
       const gx = bed.x0 + rng() * (bed.x1 - bed.x0);
       const gz = bed.z0 + rng() * (bed.z1 - bed.z0);
+      if (!pointInPoly2D(gx, gz, bed.poly)) continue;
       const edgeDist = Math.min(gx - bed.x0, bed.x1 - gx, gz - bed.z0, bed.z1 - gz);
       const isAccent = rng() < 0.10;
       const sc = isAccent ? 0.95 + rng() * 0.65 : 0.52 + rng() * 0.45;
