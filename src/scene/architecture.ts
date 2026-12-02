@@ -14,6 +14,7 @@ import {
   createShingledMossRoofSlab,
 } from './masonrySculpt';
 import { buildCastleBotanicalIvy } from './botanicalIvy';
+import { buildModernBuilding } from './modernBuilding';
 import type { ProceduralTextureSet } from './textures';
 import type { SceneVariant } from './params';
 
@@ -2858,6 +2859,12 @@ export function buildArchitecture(
   const smokePlumes: SmokePlumeConfig[] = [];
   const modernUpdaters: Array<(time: number, dt: number) => void> = [];
   const modernNightHandlers: Array<(nightE: number) => void> = [];
+
+  if (isModern) {
+    const modernBldg = buildModernBuilding(scene, textures, track, water, particles);
+    modernUpdaters.push(modernBldg.update);
+    modernNightHandlers.push(modernBldg.setNight);
+  }
 
   // Helper: exact world Y of arched bridge cobblestone deck for wandering hikers crossing the bridge!
   const brCos = Math.cos(0.32);
