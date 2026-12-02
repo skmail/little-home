@@ -365,7 +365,7 @@ export function buildModernBuilding(
   textures: ProceduralTextureSet,
   track: <T extends { dispose: () => void }>(obj: T) => T,
   _water: WaterMaterial,
-  particles: ParticleField
+  _particles: ParticleField
 ): ModernBuildingHandle {
   const group = new THREE.Group();
   group.name = 'modernBuilding';
@@ -785,54 +785,8 @@ export function buildModernBuilding(
   addSlidingCurtainWallX(-1.32, 0.60, 0.342, 1.376, -1.86, 3, { mullionW: 0.034 });
   addSlidingCurtainWallZ(-1.72, 0.28, 0.342, 1.376, 0.80, 3, { mullionW: 0.034, doorBay: 1, doorSlide: -0.06 });
 
-  // Corrugated ribbed stone/concrete culvert arch + subtle aerated water filaments under lower slab
+  // Clean recessed dark-concrete cantilevered foundation plinth (zero fake culvert / dry-grass waterfall!)
   const waterExcl = new Set<THREE.Object3D>();
-  {
-    const culvGroup = new THREE.Group();
-    culvGroup.position.set(-1.18, 0.12, 0.82);
-    const throatGeo = track(new THREE.CylinderGeometry(0.24, 0.24, 0.42, 14, 1, false, 0, Math.PI));
-    throatGeo.rotateZ(Math.PI / 2);
-    throatGeo.rotateY(Math.PI / 2);
-    const throat = new THREE.Mesh(throatGeo, steelMat);
-    throat.position.set(0, -0.18, 0.02);
-    culvGroup.add(throat);
-    for (let r = 0; r < 6; r++) {
-      const archGeo = track(new THREE.TorusGeometry(0.30 - r * 0.007, 0.034, 7, 16, Math.PI));
-      const archMesh = new THREE.Mesh(archGeo, darkConcreteMat);
-      archMesh.position.set(0, -0.18, 0.20 - r * 0.062);
-      archMesh.castShadow = true;
-      archMesh.receiveShadow = true;
-      culvGroup.add(archMesh);
-    }
-    const trickleMat = track(
-      new THREE.MeshStandardMaterial({
-        color: 0xc2d0d2,
-        roughness: 0.34,
-        metalness: 0.04,
-        transparent: true,
-        opacity: 0.22,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-      })
-    );
-    for (let s = 0; s < 4; s++) {
-      const frac = (s - 1.5) / 1.5;
-      const strGeo = track(new THREE.PlaneGeometry(0.055, 0.36, 2, 8));
-      const sp = strGeo.attributes.position;
-      for (let i = 0; i < sp.count; i++) {
-        const py = sp.getY(i);
-        const t = (0.18 - py) / 0.36;
-        const archH = Math.cos(frac * 0.85) * 0.08;
-        sp.setXYZ(i, sp.getX(i) + frac * 0.14, 0.03 - t * t * 0.34 + archH * (1 - t), 0.18 + t * 0.18);
-      }
-      strGeo.computeVertexNormals();
-      const strMesh = new THREE.Mesh(strGeo, trickleMat);
-      strMesh.renderOrder = 2;
-      culvGroup.add(strMesh);
-      waterExcl.add(strMesh);
-    }
-    group.add(culvGroup);
-  }
 
   // =========================================================================
   // 3. MAIN SECOND-FLOOR CANTILEVERED LEFT VOLUME (OPEN OAK INTERIOR + SLIDING PATIO DOORS + GREEN ROOF)
@@ -1245,9 +1199,6 @@ export function buildModernBuilding(
     walkGroup.updateMatrixWorld(true);
     mergeStaticGroupByMaterial(walkGroup, track, waterExcl);
   }
-
-  const mistWorld = new THREE.Vector3(-1.12, -0.20, 1.32).applyMatrix4(group.matrixWorld);
-  particles.addMist(mistWorld.x, mistWorld.y, mistWorld.z, 0.20, 5, 0.08, 0.14);
 
   let nightAmt = 0;
 
