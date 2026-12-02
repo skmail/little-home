@@ -1638,12 +1638,13 @@ export function buildModernBuilding(
   }
   addBox(-1.70, 2.404, -1.63, 0.26, 2.416, -1.58, downlightMat, false, false);
 
-  // Sweeping uninterrupted curved panoramic glazing: seamless curved corner arcs (zero extra intermediate columns!),
-  // clean 2-panel balcony sliding door on the walkable west terrace, and wide uninterrupted panoramic glass along the front planter!
+  // Balanced panoramic glazing: seamless rear curve behind louvers, clean flush 2-panel balcony sliding door
+  // on the west terrace, single slim apex mullion on the curved prow (aligned over the ground column),
+  // and clean 2-bay fixed panoramic glazing along the front planter (zero duplicate door stiles!).
   addCurvedGlassArc(-1.74, -1.50, 0.30, Math.PI, Math.PI * 1.5, 1.562, 2.476, 1);
   addSlidingCurtainWallX(-1.50, 0.32, 1.562, 2.476, -2.04, 2, { mullionW: 0.026, doorBay: 1, doorSlide: 0 });
-  addCurvedGlassArc(-1.46, 0.32, 0.58, Math.PI * 0.5, Math.PI, 1.562, 2.476, 1);
-  addSlidingCurtainWallZ(-1.46, 0.34, 1.562, 2.476, 0.90, 1, { mullionW: 0.024 });
+  addCurvedGlassArc(-1.46, 0.32, 0.58, Math.PI * 0.5, Math.PI, 1.562, 2.476, 2);
+  addSlidingCurtainWallZ(-1.46, 0.34, 1.562, 2.476, 0.90, 2, { mullionW: 0.026 });
 
   // Continuous curved smoked-glass balcony balustrade seamlessly meeting the west louver screen at (-2.30, -1.50)!
   {
