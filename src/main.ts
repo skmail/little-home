@@ -25,6 +25,7 @@ declare global {
     __CAMERA__?: THREE.Camera;
     __RENDERER__?: THREE.WebGLRenderer;
     __LENS__?: Record<string, { value: unknown }>;
+    __LENS_BAND__?: () => [number, number];
     __RENDER_FRAME__?: () => void;
     __SET_NIGHT__?: (e: number) => void;
     __GEN_TIME_MS__?: number;
@@ -314,7 +315,7 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
       float contactMask = (1.0 - smoothstep(8.75, 9.85, rXZ)) * (1.0 - smoothstep(uCamFar * 0.85, uCamFar * 0.95, viewZ));
 
       // 0. Zero-Fetch Focus-Gated FidelityFX CAS Micro-Sharpening (reuses FXAA's 4 pre-fetched neighbors -> 0 extra taps!)
-      float focusSharpMask = (1.0 - smoothstep(uTexelSize.y * 0.35, uTexelSize.y * 2.0, pixelCoc)) * dioramaMask * uLiveOptics;
+      float focusSharpMask = (1.0 - smoothstep(uTexelSize.y * 0.35, uTexelSize.y * 2.0, abs(pixelCoc))) * dioramaMask * uLiveOptics;
       if (focusSharpMask > 0.02) {
         vec3 mn = min(col, min(min(rgbNW, rgbNE), min(rgbSW, rgbSE)));
         vec3 mx = max(col, max(max(rgbNW, rgbNE), max(rgbSW, rgbSE)));
@@ -349,7 +350,7 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
       col += gi * albedoProxy * (giGain * dioramaMask + 0.04 * uNight * (contactMask - dioramaMask));
 
       // 3. Depth-Layered ExponentialHeightFog & Directional Sun In-Scattering
-      float depthNear = max(vFocusDist - 6.8, 1.0);
+      float depthNear = max(vFocusBand.z - 6.8, 1.0);
       float depthSpan = smoothstep(depthNear, depthNear + 18.5, viewZ);
       float heightFog = exp(-max(worldPos.y - 0.35, 0.0) * 0.50);
       float sunSide = smoothstep(-5.5, 6.5, worldPos.x * 0.55 - worldPos.z * 0.85);
@@ -364,16 +365,19 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
       // 4. Silky Cinema Hexagonal DoF Composite + CoC-Coupled Radial Lateral Chromatic Aberration (outer bokeh only!)
       vec2 d = vUv - 0.5;
       float radDist = length(d);
-      float caShift = smoothstep(0.18, 0.72, radDist) * smoothstep(0.0, 0.018, pixelCoc) * 0.0042 * uLiveOptics;
+      float caShift = smoothstep(0.18, 0.72, radDist) * smoothstep(0.0, 0.018, abs(pixelCoc)) * 0.0042 * uLiveOptics;
       vec2 caOff = d * caShift;
-      vec3 dofRgb = texture2D(tDof, vUv).rgb;
+      vec4 dofC = texture2D(tDof, vUv);
+      vec3 dofRgb = dofC.rgb;
       if (caShift > 1e-5) {
         dofRgb.r = texture2D(tDof, clamp(vUv + caOff, vec2(0.001), vec2(0.999))).r;
         dofRgb.b = texture2D(tDof, clamp(vUv - caOff, vec2(0.001), vec2(0.999))).b;
       }
-      float farRamp = smoothstep(uTexelSize.y * 0.40, uTexelSize.y * 5.80, pixelCoc);
+      float farRamp = smoothstep(uTexelSize.y * 0.40, uTexelSize.y * 5.80, max(0.0, pixelCoc));
       float farMix = farRamp * farRamp * (3.0 - 2.0 * farRamp);
-      col = mix(col, dofRgb, farMix);
+      // dofC.a = how much the blurred foreground covers this pixel
+      float dofMix = clamp(farMix + dofC.a - farMix * dofC.a, 0.0, 1.0);
+      col = mix(col, dofRgb, dofMix);
 
       // 5. Soft HDR Highlight Halation
       vec3 bloom = texture2D(tUnrealBloom, vUv).rgb;
@@ -778,6 +782,7 @@ if (isCapture || isProbe) {
   window.__CAMERA__ = built.camera;
   window.__RENDERER__ = renderer;
   window.__LENS__ = lensPass.uniforms;
+  window.__LENS_BAND__ = () => lensPass.readBand(renderer);
   window.__SET_NIGHT__ = built.setNightBlend;
   window.__RENDER_FRAME__ = () => {
     renderer.info.reset();

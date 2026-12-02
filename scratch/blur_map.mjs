@@ -6,8 +6,12 @@
 // Per view it prints the loss of fine detail (gradient energy, lens on against lens off) on a
 // 16 x 9 grid of tiles, and saves <outDir>/<view>.jpg: lens on | lens off.
 //   mid    loss in the 4 centre tiles (what the user looks at: OrbitControls keeps its target there)
+//   zone   loss in the middle 6 x 3 tiles (the subject zone of the lens)
 //   mean   mean loss over all tiles that have detail
 //   soft   share of those tiles that lose more than half of their detail
+//   low    loss in the bottom 2 rows of tiles (where the foreground is)
+// The last lines check the lens in time: stability at rest, the ease of a focus pull, and the
+// ease-off of the blur during an orbit drag.
 // The `floor` line is the same measurement on two lens-off shots: the noise of the instrument
 // (water, wind and animals move between two shots).
 import { chromium } from 'playwright-core';
@@ -71,7 +75,9 @@ function summary(l) {
   const mid = [TX * 4 + 7, TX * 4 + 8, TX * 3 + 7, TX * 3 + 8].map(i => l[i]).filter(v => v !== null);
   const all = l.filter(v => v !== null);
   const mean = a => (a.length ? a.reduce((s, v) => s + v, 0) / a.length : 0);
-  return { mid: mean(mid), mean: mean(all), soft: all.filter(v => v > 0.5).length / Math.max(1, all.length) };
+  const zone = l.filter((v, i) => v !== null && i % TX >= 5 && i % TX <= 10 && Math.floor(i / TX) >= 3 && Math.floor(i / TX) <= 5);
+  const low = l.filter((v, i) => v !== null && Math.floor(i / TX) >= TY - 2);
+  return { mid: mean(mid), zone: mean(zone), mean: mean(all), soft: all.filter(v => v > 0.5).length / Math.max(1, all.length), low: mean(low) };
 }
 const pct = v => `${Math.round(v * 100)}`.padStart(4);
 
@@ -92,7 +98,7 @@ try {
   const lens = v => page.evaluate((s) => { window.__LENS__.uDofStrength.value = s; }, v);
   const shot = async () => { await page.waitForTimeout(250); return page.screenshot({ type: 'png' }); };
 
-  console.log('view            mid mean soft   camera distance to origin   (percent of detail lost; floor = two lens-off shots)');
+  console.log('view            mid zone mean soft  low   camera  sharp band   (percent of detail lost; floor = two lens-off shots)');
   for (const name of only ? only.split(',') : Object.keys(VIEWS)) {
     for (const step of VIEWS[name]) await step(page);
     await page.waitForTimeout(2600); // dolly easing and the focus spring come to rest
@@ -104,11 +110,106 @@ try {
     const eOff = await energy(off);
     const s = summary(loss(await energy(on), eOff)), f = summary(loss(await energy(off2), eOff));
     const dist = await page.evaluate(() => window.__CAMERA__.position.length());
-    console.log(`${name.padEnd(14)} ${pct(s.mid)} ${pct(s.mean)} ${pct(s.soft)}   ${dist.toFixed(1).padStart(5)}   floor ${pct(f.mid)} ${pct(f.mean)} ${pct(f.soft)}`);
+    const band = await page.evaluate(() => window.__LENS_BAND__?.() ?? null);
+    console.log(`${name.padEnd(14)} ${pct(s.mid)} ${pct(s.zone)} ${pct(s.mean)} ${pct(s.soft)} ${pct(s.low)}   ${dist.toFixed(1).padStart(5)}  ${band ? `${band[0].toFixed(1)}-${band[1].toFixed(1)}`.padStart(9) : '        -'}   floor ${pct(f.mid)} ${pct(f.zone)} ${pct(f.mean)} ${pct(f.soft)} ${pct(f.low)}`);
     const half = img => sharp(img).resize(W, H).toBuffer();
     await sharp({ create: { width: W * 2 + 8, height: H, channels: 3, background: '#fff' } })
       .composite([{ input: await half(on), left: 0, top: 0 }, { input: await half(off), left: W + 8, top: 0 }])
       .jpeg({ quality: 88 }).toFile(path.join(outDir, `${name}.jpg`));
+  }
+  if (!only) {
+    const band = () => page.evaluate(() => window.__LENS_BAND__?.() ?? null);
+    const focal = b => 2 * b[0] * b[1] / (b[0] + b[1]);
+    if (await band()) {
+      // Rest check: the band must not move while the camera rests. orbit_close has a bush at the
+      // lens and the water wheel in the zone; half_close is a calm view.
+      for (const view of ['orbit_close', 'half_close']) {
+        for (const step of VIEWS[view]) await step(page);
+        await page.waitForTimeout(3500);
+        const still = [];
+        for (let i = 0; i < 50; i++) { still.push(await band()); await page.waitForTimeout(100); }
+        const span = k => ((Math.max(...still.map(b => b[k])) / Math.min(...still.map(b => b[k])) - 1) * 100).toFixed(1);
+        console.log(`rest ${view}: over 5 s the band edges move by ${span(0)} % (near) and ${span(1)} % (far)`);
+        if (process.env.SERIES) console.log(`      each 0.2 s: ${still.filter((_, i) => i % 2 === 0).map(b => `${b[0].toFixed(2)}-${b[1].toFixed(1)}`).join(' ')}`);
+      }
+      // Pull check: fly from the overview to the bridge preset and read the focal distance each 100 ms.
+      await preset(1)(page);
+      await page.waitForTimeout(1500);
+      await page.keyboard.press('5');
+      const pull = [];
+      for (let i = 0; i < 40; i++) { pull.push(focal(await band())); await page.waitForTimeout(100); }
+      const end = pull.at(-1), start = pull[0];
+      const turns = pull.slice(2).filter((v, i) => Math.sign(v - pull[i + 1]) * Math.sign(pull[i + 1] - pull[i]) < 0 && Math.abs(v - pull[i + 1]) > 0.02).length;
+      const settled = pull.findIndex(v => Math.abs(v - end) < 0.05 * Math.abs(start - end));
+      console.log(`pull: focal distance ${start.toFixed(1)} -> ${end.toFixed(1)}; within 5 % of the end after ${(settled / 10).toFixed(1)} s; ${turns} changes of direction; overshoot ${Math.max(0, (start > end ? end - Math.min(...pull) : Math.max(...pull) - end)).toFixed(2)}`);
+      console.log(`      each 0.3 s: ${pull.filter((_, i) => i % 3 === 0).map(v => v.toFixed(1)).join(' ')}`);
+    }
+
+    if (await band()) {
+      // Subject shift check: a copy of a scene mesh comes right in front of the lens and fills
+      // the middle. It must not pull the focus when it leaves again after 0.3 s, and it must
+      // become the subject when it stays.
+      for (const step of VIEWS.half_close) await step(page);
+      await page.waitForTimeout(3500);
+      const intruder = (show) => page.evaluate((show) => {
+        const scene = window.__SCENE__, cam = window.__CAMERA__;
+        let block = scene.getObjectByName('__probe_block__');
+        if (!block) {
+          let src = null;
+          scene.traverse((o) => { if (!src && o.isMesh && !o.isInstancedMesh && !o.isSkinnedMesh && o.geometry?.attributes?.position?.count > 200) src = o; });
+          src.geometry.computeBoundingSphere();
+          const { center, radius } = src.geometry.boundingSphere;
+          block = src.clone();
+          block.name = '__probe_block__';
+          block.frustumCulled = false;
+          const k = 1.2 / radius;
+          const fwd = cam.getWorldDirection(center.clone().set(0, 0, 0));
+          block.scale.setScalar(k);
+          block.quaternion.identity();
+          block.position.copy(cam.position).addScaledVector(fwd, 2.2).addScaledVector(center, -k);
+          scene.add(block);
+        }
+        block.visible = show;
+      }, show);
+      const before = await band();
+      await intruder(true);
+      await page.waitForTimeout(300);
+      const during = await band();
+      await intruder(false);
+      await page.waitForTimeout(1500);
+      const after = await band();
+      await intruder(true);
+      const taken = [];
+      for (let i = 0; i < 25; i++) { taken.push(focal(await band())); await page.waitForTimeout(100); }
+      await intruder(false);
+      const f0 = focal(before);
+      const firstMove = taken.findIndex(v => Math.abs(v - f0) > 0.05 * f0);
+      console.log(`shift: focal ${f0.toFixed(1)}; a block in front for 0.3 s -> ${focal(during).toFixed(1)} during, ${focal(after).toFixed(1)} after; a block that stays -> focus starts to move after ${firstMove < 0 ? 'never' : (firstMove / 10).toFixed(1) + ' s'}, ends at ${taken.at(-1).toFixed(1)}`);
+      await page.waitForTimeout(1500);
+    }
+
+    // Motion check: the same frame with the lens on and off, at rest and in the middle of an
+    // orbit drag. The frame loop is stopped mid-drag, so both shots have one camera.
+    for (const step of VIEWS.half_close) await step(page);
+    await page.waitForTimeout(2600);
+    const motion = () => page.evaluate(() => window.__LENS__.uCamMotion?.value ?? null);
+    const pair = async () => {
+      const on = await page.screenshot({ type: 'png' });
+      await page.evaluate(() => { window.__LENS__.uDofStrength.value = 0; window.__RENDER_FRAME__(); });
+      const off = await page.screenshot({ type: 'png' });
+      await page.evaluate(() => { window.__LENS__.uDofStrength.value = 1; });
+      return summary(loss(await energy(on), await energy(off)));
+    };
+    const atRest = await pair();
+    await page.mouse.move(CX, CY);
+    await page.mouse.down();
+    for (let i = 1; i <= 30; i++) { await page.mouse.move(CX + i * 5, CY); await page.waitForTimeout(16); }
+    await page.evaluate(() => { window.requestAnimationFrame = () => 0; });
+    await page.waitForTimeout(100);
+    const mDrag = await motion();
+    const drag = await pair();
+    await page.mouse.up();
+    console.log(`motion: lens motion state ${mDrag === null ? 'not exposed' : mDrag.toFixed(2)} mid-drag; mean loss ${pct(atRest.mean).trim()} % at rest, ${pct(drag.mean).trim()} % mid-drag (one camera per pair)`);
   }
 } finally {
   await browser.close();
