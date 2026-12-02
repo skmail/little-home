@@ -5,6 +5,7 @@ import { fbm2D, mulberry32, smoothstep } from './noise';
 import { getTerrainHeight } from './terrain';
 import { applyTriplanarPBR, createFracturedRockGeo } from './triplanarPBR';
 import type { ProceduralTextureSet } from './textures';
+import { createCrossedLeafGeo } from './architecture';
 
 export interface RocketTowerHandle {
   group: THREE.Group;
@@ -963,6 +964,197 @@ export function buildRocketTower(
   }
   scene.add(cragGroup);
 
+  // =========================================================================
+  // 8. HULL-HUGGING BOTANICAL IVY OVERGROWTH (2 draw calls: woody stems + instanced leaf clusters!)
+  // =========================================================================
+  {
+    const ivyRng = mulberry32(61423);
+    const stemMat = track(
+      new THREE.MeshStandardMaterial({
+        color: 0x3b3526,
+        roughness: 0.92,
+        metalness: 0.0,
+      })
+    );
+    const ivyLeafGeo = track(createCrossedLeafGeo(0.155));
+    const ivyLeafMat = track(
+      new THREE.MeshLambertMaterial({
+        color: 0xffffff,
+        map: textures.leafCluster,
+        alphaTest: 0.30,
+        alphaToCoverage: true,
+        side: THREE.FrontSide,
+      })
+    );
+
+    const ivyMats: THREE.Matrix4[] = [];
+    const ivyCols: THREE.Color[] = [];
+    const stemGeos: THREE.BufferGeometry[] = [];
+    const dummy = new THREE.Object3D();
+
+    // Keep glowing window panes cleanly unobstructed by ivy!
+    const nearWindow = (y: number, th: number): boolean => {
+      const wrapD = (a: number, b: number) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
+      if (Math.abs(y - 4.36) < 0.28 && wrapD(th, -0.04) < 0.34) return true;
+      if (Math.abs(y - 3.46) < 0.30 && wrapD(th, -0.14) < 0.32) return true;
+      if (Math.abs(y - 1.42) < 0.44 && wrapD(th, -0.18) < 0.28) return true;
+      return false;
+    };
+
+    interface IvyZone {
+      yTop: number;
+      yBot: number;
+      thMin: number;
+      thMax: number;
+      stems: number;
+      hanging?: boolean;
+      outOffset?: number;
+    }
+
+    // Four natural overgrowth curtains closely matching crop_rocket.png:
+    const zones: IvyZone[] = [
+      // Zone A: Left nose-cone shoulder cloak crawling near tip
+      { yTop: 5.58, yBot: 4.55, thMin: -1.15, thMax: -0.35, stems: 5 },
+      // Zone B: Rich emerald curtain spilling from upper-right beside upper window/door down over spiral stairs
+      { yTop: 4.82, yBot: 2.75, thMin: 0.14, thMax: 0.78, stems: 10 },
+      // Zone C: Left-belly vines trailing down from beneath the viewing balcony onto the left fin
+      { yTop: 3.88, yBot: 1.15, thMin: -1.25, thMax: -0.45, stems: 8 },
+      // Zone D: Dense hanging ivy curtain cascading below the mid-right landing behind the front-right fin
+      { yTop: 2.15, yBot: 0.45, thMin: 0.22, thMax: 0.92, stems: 10, hanging: true, outOffset: 0.08 },
+      // Zone E: Rear-flank trailing tendrils for 360° visual completeness
+      { yTop: 4.45, yBot: 1.55, thMin: 2.15, thMax: 3.35, stems: 6 },
+    ];
+
+    for (const z of zones) {
+      for (let s = 0; s < z.stems; s++) {
+        const frac = z.stems === 1 ? 0.5 : s / (z.stems - 1);
+        const thBase = z.thMin + (z.thMax - z.thMin) * frac + (ivyRng() - 0.5) * 0.10;
+        const y0 = z.yTop - ivyRng() * 0.22;
+        const y1 = z.yBot + ivyRng() * 0.32;
+        const pts: THREE.Vector3[] = [];
+        const segs = 12;
+        const swayPhase = ivyRng() * Math.PI * 2;
+
+        for (let k = 0; k <= segs; k++) {
+          const t = k / segs;
+          const y = y0 + (y1 - y0) * t;
+          const th = thBase + Math.sin(t * 5.2 + swayPhase) * 0.12;
+          const rHull = rocketRadiusAtY(y);
+          const rOut = z.hanging
+            ? rHull + (z.outOffset ?? 0.04) + Math.sin(t * Math.PI) * 0.12
+            : rHull + 0.032 + (ivyRng() - 0.5) * 0.014;
+          const px = Math.sin(th) * rOut;
+          const pz = Math.cos(th) * rOut;
+          pts.push(new THREE.Vector3(px, y, pz));
+
+          if (!nearWindow(y, th)) {
+            const clusterN = z.hanging ? 3 : 2;
+            for (let c = 0; c < clusterN; c++) {
+              const jTh = th + (ivyRng() - 0.5) * 0.12;
+              const jY = y + (ivyRng() - 0.5) * 0.10;
+              const jR = rOut + 0.02 + ivyRng() * 0.045;
+              dummy.position.set(Math.sin(jTh) * jR, jY, Math.cos(jTh) * jR);
+              dummy.rotation.set((ivyRng() - 0.5) * 0.7, jTh + (ivyRng() - 0.5) * 1.4, (ivyRng() - 0.5) * 0.7);
+              const sc = (0.68 + ivyRng() * 0.58) * (1.0 - t * 0.22);
+              dummy.scale.set(sc * 1.05, sc * 1.12, sc * 1.05);
+              dummy.updateMatrix();
+              ivyMats.push(dummy.matrix.clone());
+              // Rich natural English-ivy olive/emerald palette with sunlit top-to-bottom variation
+              ivyCols.push(
+                new THREE.Color().setHSL(
+                  0.235 + ivyRng() * 0.045,
+                  0.44 + ivyRng() * 0.18,
+                  0.17 + (1 - t) * 0.10 + ivyRng() * 0.06
+                )
+              );
+            }
+          }
+        }
+        const curve = new THREE.CatmullRomCurve3(pts);
+        const tube = new THREE.TubeGeometry(curve, 14, 0.014, 4, false);
+        stemGeos.push(tube);
+      }
+    }
+
+    if (stemGeos.length > 0) {
+      const mergedStems = mergeGeometries(stemGeos, false);
+      for (const g of stemGeos) g.dispose();
+      if (mergedStems) {
+        track(mergedStems);
+        const stemMesh = new THREE.Mesh(mergedStems, stemMat);
+        stemMesh.name = 'rocketIvyStems';
+        group.add(stemMesh);
+      }
+    }
+
+    const ivyInst = new THREE.InstancedMesh(ivyLeafGeo, ivyLeafMat, ivyMats.length);
+    ivyInst.name = 'rocketIvyLeaves';
+    ivyInst.castShadow = false;
+    ivyInst.receiveShadow = true;
+    for (let i = 0; i < ivyMats.length; i++) {
+      ivyInst.setMatrixAt(i, ivyMats[i]);
+      ivyInst.setColorAt(i, ivyCols[i]);
+    }
+    ivyInst.instanceMatrix.needsUpdate = true;
+    if (ivyInst.instanceColor) ivyInst.instanceColor.needsUpdate = true;
+    group.add(ivyInst);
+  }
+
+  // =========================================================================
+  // 9. WARM MODERN GARDEN PATH BOLLARD LIGHTS (matching reference_modern.jpg!)
+  // =========================================================================
+  const bollardLampMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0xffe4aa,
+      emissive: new THREE.Color(0xffb44a),
+      emissiveIntensity: 2.4,
+      roughness: 0.22,
+    })
+  );
+  const bollardBodyMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0x453528,
+      roughness: 0.72,
+      metalness: 0.35,
+    })
+  );
+  // Placed cleanly along the right footpath (bridge -> rocket stairs -> front-right rim) + modern building steps!
+  const bollardSpots: Array<[number, number]> = [
+    [4.65, 2.38], // beside base of rocket stone stairs (u=0.71, v=0.52)
+    [5.35, 3.68], // right meadow path bend (u=0.745, v=0.59)
+    [7.25, 4.92], // outer front-right path (u=0.86, v=0.66)
+    [-0.52, 2.15], // beside modern building garden steps
+  ];
+  const bollardLights: THREE.PointLight[] = [];
+  const bollardGroup = new THREE.Group();
+  bollardGroup.name = 'modernPathBollards';
+  for (let i = 0; i < bollardSpots.length; i++) {
+    const [bx, bz] = bollardSpots[i];
+    const by = getTerrainHeight(bx, bz);
+    // Cylindrical bronze/timber bollard shaft
+    const post = new THREE.Mesh(track(new THREE.CylinderGeometry(0.042, 0.048, 0.34, 8)), bollardBodyMat);
+    post.position.set(bx, by + 0.14, bz);
+    post.castShadow = true;
+    bollardGroup.add(post);
+    // Warm glowing lantern glass collar
+    const glow = new THREE.Mesh(track(new THREE.CylinderGeometry(0.044, 0.044, 0.095, 8)), bollardLampMat);
+    glow.position.set(bx, by + 0.33, bz);
+    bollardGroup.add(glow);
+    // Flat cap lid
+    const cap = new THREE.Mesh(track(new THREE.CylinderGeometry(0.052, 0.052, 0.028, 8)), bollardBodyMat);
+    cap.position.set(bx, by + 0.39, bz);
+    bollardGroup.add(cap);
+    // Attach subtle warm ground-pool point lights to the 2 primary path bollards (saves fragment light cost!)
+    if (i === 0 || i === 1) {
+      const pt = new THREE.PointLight(0xffa642, 0.24, 2.2, 2.0);
+      pt.position.set(bx, by + 0.42, bz);
+      bollardGroup.add(pt);
+      bollardLights.push(pt);
+    }
+  }
+  scene.add(bollardGroup);
+  mergeStaticRocketMeshes(bollardGroup, track);
+
   // Compute exact world position of the stove chimney exhaust top for volumetric woodsmoke!
   const chimneyTopWorld = new THREE.Vector3(stackX, stackBaseY + stackH + 0.06, stackZ).applyMatrix4(
     group.matrixWorld
@@ -986,8 +1178,13 @@ export function buildRocketTower(
     setNight: (nightE: number) => {
       nightAmt = nightE;
       windowGlowMat.emissiveIntensity = 1.75 + nightE * 2.65;
+      bollardLampMat.emissiveIntensity = 2.4 + nightE * 3.8;
       rocketCabinLight.intensity = 0.35 + nightE * 3.4;
       rocketCabinLight.distance = 3.6 + nightE * 3.2;
+      for (const bl of bollardLights) {
+        bl.intensity = 0.24 + nightE * 2.4;
+        bl.distance = 2.2 + nightE * 2.2;
+      }
     },
     update: (time: number, _dt: number) => {
       const flicker = 1.0 + Math.sin(time * 2.4) * 0.03 + Math.cos(time * 4.1) * 0.015;

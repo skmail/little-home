@@ -2869,6 +2869,17 @@ export function buildArchitecture(
     const rocket = buildRocketTower(scene, textures, track);
     modernUpdaters.push(rocket.update);
     modernNightHandlers.push(rocket.setNight);
+    // Soft billowing white woodsmoke curling up-right from the rocket's fin-side stove chimney!
+    smokePlumes.push({
+      origin: rocket.chimneyTopWorld,
+      count: 96,
+      maxH: 2.05,
+      driftX: 1.45,
+      driftZ: -0.45,
+      baseRadius: 0.24,
+      maxOpacity: 0.21,
+      seedBase: 733,
+    });
   }
 
   // Helper: exact world Y of arched bridge cobblestone deck for wandering hikers crossing the bridge!

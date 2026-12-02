@@ -449,16 +449,25 @@ interface CameraPreset {
   pos: THREE.Vector3;
   target: THREE.Vector3;
 }
-const CAMERA_PRESETS: CameraPreset[] = [
-  { pos: new THREE.Vector3(...SCENE_PARAMS.camera.position), target: new THREE.Vector3(...SCENE_PARAMS.camera.target) }, // 1: Hero Overview
-  { pos: new THREE.Vector3(-0.2, 4.4, 2.8),                  target: new THREE.Vector3(-2.4, 1.8, -1.8) },                // 2: Village & Watermill
-  // 3: Whole plate, three-quarter view from above (~31 deg elevation, 8 deg right of front): village
-  //    left, castle right, bridge and river toward the viewer. 38 units fits the plate in the 23 deg
-  //    FOV and stays inside the 44-unit autofocus range.
-  { pos: new THREE.Vector3(4.8, 20.6, 33.5),                 target: new THREE.Vector3(0.3, 1.0, 1.2) },
-  { pos: new THREE.Vector3(2.8, 5.2, 2.2),                   target: new THREE.Vector3(6.2, 2.3, -2.0) },                 // 4: Ruined Castle
-  { pos: new THREE.Vector3(1.8, 2.8, 6.2),                   target: new THREE.Vector3(1.6, 1.1, 1.5) },                  // 5: Macro River & Bridge
-];
+const CAMERA_PRESETS: CameraPreset[] =
+  sceneVariant === 'modern'
+    ? [
+        { pos: new THREE.Vector3(...SCENE_PARAMS.camera.position), target: new THREE.Vector3(...SCENE_PARAMS.camera.target) }, // 1: Hero Overview
+        { pos: new THREE.Vector3(2.2, 6.4, 10.6),                  target: new THREE.Vector3(-2.7, 2.2, -0.1) },                // 2: Modern Green-Roof House
+        { pos: new THREE.Vector3(4.8, 20.6, 33.5),                 target: new THREE.Vector3(0.3, 1.0, 1.2) },                  // 3: Whole Plate
+        { pos: new THREE.Vector3(2.8, 6.2, 12.2),                  target: new THREE.Vector3(6.4, 3.6, 0.2) },                  // 4: Retro Rocket Tower
+        { pos: new THREE.Vector3(1.8, 2.8, 6.2),                   target: new THREE.Vector3(1.6, 1.1, 1.5) },                  // 5: Macro River & Bridge
+      ]
+    : [
+        { pos: new THREE.Vector3(...SCENE_PARAMS.camera.position), target: new THREE.Vector3(...SCENE_PARAMS.camera.target) }, // 1: Hero Overview
+        { pos: new THREE.Vector3(-0.2, 4.4, 2.8),                  target: new THREE.Vector3(-2.4, 1.8, -1.8) },                // 2: Village & Watermill
+        // 3: Whole plate, three-quarter view from above (~31 deg elevation, 8 deg right of front): village
+        //    left, castle right, bridge and river toward the viewer. 38 units fits the plate in the 23 deg
+        //    FOV and stays inside the 44-unit autofocus range.
+        { pos: new THREE.Vector3(4.8, 20.6, 33.5),                 target: new THREE.Vector3(0.3, 1.0, 1.2) },
+        { pos: new THREE.Vector3(2.8, 5.2, 2.2),                   target: new THREE.Vector3(6.2, 2.3, -2.0) },                 // 4: Ruined Castle
+        { pos: new THREE.Vector3(1.8, 2.8, 6.2),                   target: new THREE.Vector3(1.6, 1.1, 1.5) },                  // 5: Macro River & Bridge
+      ];
 
 // Zero-alloc fly-to interpolation state
 const flyStartPos = new THREE.Vector3();

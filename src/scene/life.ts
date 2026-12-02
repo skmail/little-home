@@ -1494,10 +1494,11 @@ export function buildLifeAndAtmosphere(
   smokeGeo.setAttribute('aOrigin', new THREE.InstancedBufferAttribute(aOrigin, 3));
   smokeGeo.setAttribute('aKin', new THREE.InstancedBufferAttribute(aKin, 4));
   smokeGeo.setAttribute('aDrift', new THREE.InstancedBufferAttribute(aDrift, 4));
-  // Generous bounding sphere around both chimneys (shifted downwind) so frustum culling never clips wind-swept smoke
+  // Generous bounding sphere around smoke origin(s) so frustum culling never clips wind-swept smoke
+  const smokeCenterOrigin = puffCount > 0 ? puffs[0].origin : chimney1Top;
   smokeGeo.boundingSphere = new THREE.Sphere(
-    chimney1Top.clone().add(new THREE.Vector3(1.2, 1.8, 0.7)),
-    7.5
+    smokeCenterOrigin.clone().add(new THREE.Vector3(1.2, 1.4, 0.2)),
+    8.5
   );
 
   const smokeUniforms = {
