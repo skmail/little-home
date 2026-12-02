@@ -964,25 +964,92 @@ export function buildRocketTower(
     group.add(fin);
   }
 
-  // Cylindrical rusty cast-iron stove exhaust chimney standing right at foot of the front-right fin!
+  // Cast-iron cabin stove exhaust chimney standing cleanly CLEAR of the front-right fin,
+  // plumbed horizontally into the rocket fuselage with a bolted hull flange, T-junction collar,
+  // deep soot-black hollow flue bore, and conical iron rain-cap hood!
   const frontRightAng = finAngles[1];
-  const stackR = 1.72;
-  const stackX = Math.cos(frontRightAng) * stackR;
-  const stackZ = -Math.sin(frontRightAng) * stackR;
-  const stackBaseY = -0.62;
-  const stackH = 0.88;
-  const stackMesh = new THREE.Mesh(track(new THREE.CylinderGeometry(0.102, 0.122, stackH, 14)), deckRustMat);
+  const stackAng = frontRightAng + 0.25; // +0.25 rad clockwise clear of front-right fin (zero fin overlap!)
+  const stackDirX = Math.cos(stackAng);
+  const stackDirZ = -Math.sin(stackAng);
+  const stackR = 1.56;
+  const stackX = stackDirX * stackR;
+  const stackZ = stackDirZ * stackR;
+  const stackBaseY = -0.58;
+  const stackH = 1.48;
+  const stackTopY = stackBaseY + stackH;
+
+  const sootBoreMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0x0c0b0a,
+      roughness: 0.98,
+      metalness: 0.0,
+      envMapIntensity: 0.04,
+    })
+  );
+
+  // Tapered open-ended cast-iron vertical chimney stack + bolted base flange
+  const stackMesh = new THREE.Mesh(track(new THREE.CylinderGeometry(0.088, 0.106, stackH, 16, 1, true)), deckRustMat);
   stackMesh.position.set(stackX, stackBaseY + stackH * 0.5, stackZ);
   stackMesh.castShadow = true;
   stackMesh.receiveShadow = true;
   group.add(stackMesh);
-  const stackRim = new THREE.Mesh(track(new THREE.TorusGeometry(0.112, 0.020, 6, 14)), weatheredSteelMat);
+
+  const stackBaseCollar = new THREE.Mesh(track(new THREE.CylinderGeometry(0.132, 0.148, 0.14, 16)), weatheredSteelMat);
+  stackBaseCollar.position.set(stackX, stackBaseY + 0.22, stackZ);
+  stackBaseCollar.castShadow = true;
+  stackBaseCollar.receiveShadow = true;
+  group.add(stackBaseCollar);
+
+  // Horizontal stove-pipe flue connecting cleanly from rocket cabin wall out into the vertical stack
+  const flueY = 0.52;
+  const hullRAtFlue = rocketRadiusAtY(flueY);
+  const flueStartR = hullRAtFlue - 0.06;
+  const flueLen = stackR - flueStartR;
+  const flueMidR = (flueStartR + stackR) * 0.5;
+  const fluePipe = new THREE.Mesh(track(new THREE.CylinderGeometry(0.066, 0.066, flueLen, 14)), deckRustMat);
+  fluePipe.position.set(stackDirX * flueMidR, flueY, stackDirZ * flueMidR);
+  fluePipe.rotation.set(0, stackAng, Math.PI / 2);
+  fluePipe.castShadow = true;
+  fluePipe.receiveShadow = true;
+  group.add(fluePipe);
+
+  // Bolted circular hull escutcheon collar where the flue exits the fuselage
+  const hullFlueCollar = new THREE.Mesh(track(new THREE.CylinderGeometry(0.098, 0.108, 0.055, 14)), weatheredSteelMat);
+  hullFlueCollar.position.set(stackDirX * (hullRAtFlue + 0.008), flueY, stackDirZ * (hullRAtFlue + 0.008));
+  hullFlueCollar.rotation.set(0, stackAng, Math.PI / 2);
+  hullFlueCollar.castShadow = true;
+  group.add(hullFlueCollar);
+
+  // Cast-iron T-junction coupling band around the vertical stack at the flue entry
+  const stackTeeBand = new THREE.Mesh(track(new THREE.CylinderGeometry(0.108, 0.108, 0.165, 16)), weatheredSteelMat);
+  stackTeeBand.position.set(stackX, flueY, stackZ);
+  stackTeeBand.castShadow = true;
+  group.add(stackTeeBand);
+
+  // Rolled top rim + deep soot-black hollow interior bore (no flat light cap!)
+  const stackRim = new THREE.Mesh(track(new THREE.TorusGeometry(0.092, 0.018, 8, 16)), weatheredSteelMat);
   stackRim.rotation.x = Math.PI / 2;
-  stackRim.position.set(stackX, stackBaseY + stackH, stackZ);
+  stackRim.position.set(stackX, stackTopY, stackZ);
+  stackRim.castShadow = true;
   group.add(stackRim);
-  const stackThroat = new THREE.Mesh(track(new THREE.CylinderGeometry(0.086, 0.086, 0.05, 10)), weatheredSteelMat);
-  stackThroat.position.set(stackX, stackBaseY + stackH - 0.02, stackZ);
+
+  const stackThroat = new THREE.Mesh(track(new THREE.CylinderGeometry(0.082, 0.082, 0.03, 14)), sootBoreMat);
+  stackThroat.position.set(stackX, stackTopY - 0.025, stackZ);
   group.add(stackThroat);
+
+  // Pitched conical cast-iron rain cap suspended on 3 wrought-iron struts
+  const capLift = 0.115;
+  for (let si = 0; si < 3; si++) {
+    const sa = (si / 3) * Math.PI * 2 + 0.4;
+    const strut = new THREE.Mesh(track(new THREE.CylinderGeometry(0.007, 0.008, capLift + 0.02, 6)), weatheredSteelMat);
+    strut.position.set(stackX + Math.cos(sa) * 0.082, stackTopY + capLift * 0.5, stackZ + Math.sin(sa) * 0.082);
+    group.add(strut);
+  }
+  const stackCap = new THREE.Mesh(track(new THREE.ConeGeometry(0.155, 0.068, 16)), weatheredSteelMat);
+  stackCap.position.set(stackX, stackTopY + capLift + 0.028, stackZ);
+  stackCap.castShadow = true;
+  stackCap.receiveShadow = true;
+  group.add(stackCap);
 
   // =========================================================================
   // 4. HULL-CONFORMING AEROSPACE WINDOWS & RIVETED BULKHEAD AIRLOCK DOORS
@@ -2007,9 +2074,9 @@ export function buildRocketTower(
     [5.40, -0.52, 0.72, 1.08, 0.68, 0.14],
     [4.88,  0.96, 0.48, 0.56, 0.46, 0.14],
     [5.42,  1.22, 0.34, 0.34, 0.32, 0.10],
-    // Crag outcrops on front-right & right flank (under smoke drift!)
+    // Crag outcrops on front-right & right flank (under smoke drift, framing stove chimney cleanly!)
     [7.52,  0.92, 0.72, 0.86, 0.64, 0.14],
-    [7.24,  1.66, 0.54, 0.62, 0.52, 0.12],
+    [7.52,  1.86, 0.50, 0.56, 0.48, 0.12],
     [7.78,  0.08, 0.74, 0.94, 0.64, 0.12],
     [7.88,  1.45, 0.46, 0.52, 0.44, 0.10],
     [6.94, -1.16, 0.78, 0.96, 0.70, 0.12],
@@ -2386,7 +2453,7 @@ export function buildRocketTower(
   scene.add(bollardGroup);
   mergeStaticRocketMeshes(bollardGroup, track);
 
-  const chimneyTopWorld = new THREE.Vector3(stackX, stackBaseY + stackH + 0.06, stackZ).applyMatrix4(
+  const chimneyTopWorld = new THREE.Vector3(stackX, stackTopY + 0.09, stackZ).applyMatrix4(
     group.matrixWorld
   );
 
