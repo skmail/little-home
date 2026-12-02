@@ -369,7 +369,7 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
       float giGain = mix(mix(0.055, 0.085, uModernLook) * shadowGuard, 0.36, uNight);
       col += gi * albedoProxy * (giGain * dioramaMask + 0.04 * uNight * (contactMask - dioramaMask));
 
-      // 3. Depth-Layered Aerial Perspective, Valley Mist & Directional Golden-Hour Sun In-Scattering
+      // 3. Depth-Layered ExponentialHeightFog & Directional Sun In-Scattering (classic path unchanged)
       float depthNear = max(vFocusBand.z - 6.8, 1.0);
       float depthSpan = smoothstep(depthNear, depthNear + 18.5, viewZ);
       float heightFog = exp(-max(worldPos.y - 0.35, 0.0) * 0.50);
@@ -379,34 +379,9 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
       vec3 sunlitMistCol = mix(vec3(0.92, 0.72, 0.46), vec3(0.13, 0.21, 0.38), uNight);
       vec3 fogCol = mix(shadowMistCol, sunlitMistCol, clamp(sunSide * 0.65 + sunAlign * 0.55, 0.0, 1.0));
       float fogAmt = depthSpan * (0.032 + 0.072 * heightFog) * dioramaMask;
-      col = mix(col, fogCol, fogAmt);
-      col += vec3(0.92, 0.62, 0.30) * sunAlign * depthSpan * heightFog * 0.052 * (1.0 - uNight * 0.85) * dioramaMask;
-
-      // Modern ultra-realistic 3-plane atmospheric depth (foreground crisp <-> midground canyon mist <-> cool Rayleigh far trees!)
-      if (uModernLook > 0.5) {
-        // A) Far-plane Rayleigh aerial perspective: softly lifts & cools distant back-edge pines/hills relative to foreground!
-        float farDepth = smoothstep(vFocusBand.z - 1.5, vFocusBand.z + 11.5, viewZ);
-        float rearBias = smoothstep(1.5, -7.2, worldPos.z);
-        float aerialAmt = clamp(farDepth * 0.14 + farDepth * rearBias * 0.09, 0.0, 0.24) * dioramaMask;
-        vec3 aerialCol = mix(
-          mix(vec3(0.46, 0.57, 0.72), vec3(0.86, 0.74, 0.58), clamp(sunSide * 0.55 + sunAlign * 0.45, 0.0, 1.0)),
-          vec3(0.06, 0.10, 0.20),
-          uNight
-        );
-        col = mix(col, aerialCol, aerialAmt * mix(1.0, 0.65, uNight));
-
-        // B) Sunlit low-altitude river-valley mist hugging the waterfalls & gorge (adds palpable humid air volume!)
-        float valleyMask = exp(-max(worldPos.y - 0.15, 0.0) * 1.05) * smoothstep(depthNear - 1.5, depthNear + 12.0, viewZ);
-        float riverZone = exp(-pow((worldPos.x - 1.4) * 0.28, 2.0)) * dioramaMask;
-        vec3 valleyMistCol = mix(
-          mix(vec3(0.56, 0.69, 0.78), vec3(1.05, 0.82, 0.54), clamp(sunSide * 0.72 + sunAlign * 0.4, 0.0, 1.0)),
-          vec3(0.08, 0.14, 0.26),
-          uNight
-        );
-        float valleyAmt = valleyMask * (0.045 + 0.075 * riverZone);
-        col = mix(col, valleyMistCol, valleyAmt);
-        // Subtle Mie golden sun-shaft glow through the river valley air
-        col += vec3(1.0, 0.72, 0.38) * valleyMask * (0.04 + 0.06 * riverZone) * (0.35 + 0.65 * sunSide) * (1.0 - uNight * 0.90);
+      if (uModernLook < 0.5) {
+        col = mix(col, fogCol, fogAmt);
+        col += vec3(0.92, 0.62, 0.30) * sunAlign * depthSpan * heightFog * 0.052 * (1.0 - uNight * 0.85) * dioramaMask;
       }
 
       // 4. Silky Cinema Hexagonal DoF Composite + CoC-Coupled Radial Lateral Chromatic Aberration (outer bokeh only!)
@@ -425,6 +400,38 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
       // dofC.a = how much the blurred foreground covers this pixel
       float dofMix = clamp(farMix + dofC.a - farMix * dofC.a, 0.0, 1.0) * uDofScale;
       col = mix(col, dofRgb, dofMix);
+
+      // 4a. Modern 360° Camera-Relative Aerial Perspective & River-Valley Mist (APPLIED AFTER DoF!)
+      // Applying atmospheric depth AFTER DoF (gated by 1.0 - nearCover) ensures BOTH sharp and out-of-focus
+      // far planes blend seamlessly into the mist with ZERO cutout seam, while foreground bokeh stays rich & crisp!
+      if (uModernLook > 0.5) {
+        float nearClear = 1.0 - dofC.a * uDofScale;
+        // Base subtle depth mist (matches classic scale, never erased by far-field DoF!)
+        col = mix(col, fogCol, fogAmt * nearClear);
+        col += vec3(0.92, 0.62, 0.30) * sunAlign * depthSpan * heightFog * 0.045 * (1.0 - uNight * 0.85) * dioramaMask * nearClear;
+
+        // A) True 360° camera-relative far-plane Rayleigh aerial perspective (strictly behind focal plane!)
+        float farDepth = smoothstep(vFocusBand.z + 0.5, vFocusBand.z + 13.5, viewZ);
+        float aerialAmt = clamp(farDepth * 0.20, 0.0, 0.22) * dioramaMask * nearClear;
+        vec3 aerialCol = mix(
+          mix(vec3(0.48, 0.59, 0.74), vec3(0.86, 0.75, 0.60), clamp(sunSide * 0.50 + sunAlign * 0.45, 0.0, 1.0)),
+          vec3(0.06, 0.10, 0.20),
+          uNight
+        );
+        col = mix(col, aerialCol, aerialAmt * mix(1.0, 0.65, uNight));
+
+        // B) Sunlit low-altitude river-valley mist hugging the waterfalls & gorge (smooth across sharp & bokeh!)
+        float valleyMask = exp(-max(worldPos.y - 0.15, 0.0) * 1.05) * smoothstep(vFocusBand.z - 2.5, vFocusBand.z + 10.5, viewZ);
+        float riverZone = exp(-pow((worldPos.x - 1.4) * 0.28, 2.0)) * dioramaMask;
+        vec3 valleyMistCol = mix(
+          mix(vec3(0.58, 0.70, 0.80), vec3(1.02, 0.82, 0.56), clamp(sunSide * 0.68 + sunAlign * 0.40, 0.0, 1.0)),
+          vec3(0.08, 0.14, 0.26),
+          uNight
+        );
+        float valleyAmt = valleyMask * (0.040 + 0.070 * riverZone) * nearClear;
+        col = mix(col, valleyMistCol, valleyAmt);
+        col += vec3(1.0, 0.72, 0.38) * valleyMask * (0.032 + 0.052 * riverZone) * (0.35 + 0.65 * sunSide) * (1.0 - uNight * 0.90) * nearClear;
+      }
 
       // 4b. Zero-Extra-Pass Physical Optical Highlight Bloom & Kodak 35mm Warm Halation (Modern ultra-real!)
       // Reuses the already-computed half-res dofC + quarter-res gi buffers -> silky cinema lens optics at ~0.1ms!
