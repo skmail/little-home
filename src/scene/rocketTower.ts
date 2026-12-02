@@ -487,6 +487,107 @@ function createWeatheredFinTextures(
 }
 
 /**
+ * Generates seamless tileable (RepeatWrapping) weathered painted aerospace-steel PBR maps
+ * specifically for the rocket bulkhead airlock doors & nose service hatch lid
+ * (fine brushed/rolled steel grain, soft mottled slate patina, subtle edge wear — ZERO clamp streaking!).
+ */
+function createHatchSteelTextures(
+  track: <T extends { dispose: () => void }>(obj: T) => T
+): {
+  map: THREE.CanvasTexture;
+  normalMap: THREE.CanvasTexture;
+  roughnessMap: THREE.CanvasTexture;
+} {
+  const S = 512;
+  const c = document.createElement('canvas');
+  c.width = S;
+  c.height = S;
+  const ctx = c.getContext('2d')!;
+  const img = ctx.createImageData(S, S);
+
+  const rc = document.createElement('canvas');
+  rc.width = S;
+  rc.height = S;
+  const rctx = rc.getContext('2d')!;
+  const rimg = rctx.createImageData(S, S);
+
+  const heights = new Float32Array(S * S);
+
+  for (let py = 0; py < S; py++) {
+    const v = py / S;
+    for (let px = 0; px < S; px++) {
+      const u = px / S;
+      // Seamless periodic multi-scale weathering + fine rolled-steel grain
+      const nBroad = periodicFbm2D(u, v * 4.0, 4, 1.0, 3, 2111);
+      const nMottle = periodicFbm2D(u, v * 10.0, 10, 1.0, 3, 2347);
+      const nMicro = periodicFbm2D(u, v * 36.0, 36, 1.0, 2, 2689);
+      // Subtle vertical brushed-metal micro-sheen (gentle, crisp, isotropic-balanced)
+      const brush = periodicValue2D(u * 96, v * 16, 96, 2903) - 0.5;
+      // Subtle rain-grime patina & light perimeter wear around door edges
+      const edgeWear = Math.max(
+        1.0 - smoothstep(0.0, 0.14, Math.min(u, 1.0 - u)),
+        1.0 - smoothstep(0.0, 0.12, Math.min(v, 1.0 - v))
+      );
+      const wearMottle = edgeWear * smoothstep(0.38, 0.78, nMottle);
+
+      // Aged painted naval/aerospace slate-grey steel base
+      const tone = 0.88 + (nBroad - 0.5) * 0.18 + (nMottle - 0.5) * 0.14 + (nMicro - 0.5) * 0.08 + brush * 0.04;
+      let r = 108 * tone;
+      let g = 116 * tone;
+      let b = 120 * tone;
+
+      // Subtle warm weathered iron-dust patina tucked near perimeter edges & lower wear spots
+      const patina = wearMottle * 0.36 + smoothstep(0.68, 0.90, nBroad * 0.6 + nMottle * 0.4) * 0.14;
+      r = r * (1 - patina) + 92 * patina;
+      g = g * (1 - patina) + 74 * patina;
+      b = b * (1 - patina) + 60 * patina;
+
+      const idx = (py * S + px) * 4;
+      img.data[idx] = Math.max(0, Math.min(255, Math.round(r)));
+      img.data[idx + 1] = Math.max(0, Math.min(255, Math.round(g)));
+      img.data[idx + 2] = Math.max(0, Math.min(255, Math.round(b)));
+      img.data[idx + 3] = 255;
+
+      const rgh = Math.max(0.46, Math.min(0.92, 0.64 + (nMottle - 0.5) * 0.16 + patina * 0.24 - brush * 0.05));
+      const rv = Math.round(rgh * 255);
+      rimg.data[idx] = rv;
+      rimg.data[idx + 1] = rv;
+      rimg.data[idx + 2] = rv;
+      rimg.data[idx + 3] = 255;
+
+      heights[py * S + px] =
+        (nBroad - 0.5) * 0.16 +
+        (nMottle - 0.5) * 0.22 +
+        (nMicro - 0.5) * 0.34 +
+        brush * 0.14 -
+        patina * 0.22;
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  rctx.putImageData(rimg, 0, 0);
+  const normC = cylHeightToNormalCanvas(heights, S, S, 1.85);
+
+  const map = track(new THREE.CanvasTexture(c));
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 8;
+  map.needsUpdate = true;
+
+  const normalMap = track(new THREE.CanvasTexture(normC));
+  normalMap.wrapS = normalMap.wrapT = THREE.RepeatWrapping;
+  normalMap.anisotropy = 8;
+  normalMap.needsUpdate = true;
+
+  const roughnessMap = track(new THREE.CanvasTexture(rc));
+  roughnessMap.wrapS = roughnessMap.wrapT = THREE.RepeatWrapping;
+  roughnessMap.anisotropy = 8;
+  roughnessMap.needsUpdate = true;
+
+  return { map, normalMap, roughnessMap };
+}
+
+/**
  * Procedural warm cozy cabin window glass texture with realistic amber interior depth gradient
  * (luminous golden hearth core, rich amber-brown corners so window mullions pop cleanly in daylight!).
  */
@@ -848,15 +949,18 @@ export function buildRocketTower(
     })
   );
 
-  // Softly weathered battleship-grey steel for curved airlock hatch plates & nose service lid
+  // Dedicated seamless weathered aerospace-steel PBR material for curved airlock hatch plates & nose service lid
+  const hatchTex = createHatchSteelTextures(track);
   const hatchSteelMat = track(
     new THREE.MeshStandardMaterial({
-      color: 0x7c807c,
-      normalMap: finTex.normalMap,
-      normalScale: new THREE.Vector2(0.28, 0.28),
-      roughness: 0.72,
-      metalness: 0.34,
-      envMapIntensity: 0.52,
+      color: 0xffffff,
+      map: hatchTex.map,
+      normalMap: hatchTex.normalMap,
+      normalScale: new THREE.Vector2(0.32, 0.32),
+      roughnessMap: hatchTex.roughnessMap,
+      roughness: 1.0,
+      metalness: 0.36,
+      envMapIntensity: 0.54,
     })
   );
 
@@ -1430,6 +1534,17 @@ export function buildRocketTower(
       bevelThickness: 0.006,
       bevelSegments: 2,
     });
+    // Normalize ExtrudeGeometry UVs cleanly into [0, 1] across the door face (eliminates negative-UV clamp streaking!)
+    {
+      const lPos = leafGeo.attributes.position;
+      const lUv = leafGeo.attributes.uv;
+      for (let i = 0; i < lPos.count; i++) {
+        const px = lPos.getX(i);
+        const py = lPos.getY(i);
+        lUv.setXY(i, (px + w * 0.5) / w, (py + h * 0.5) / h);
+      }
+      lUv.needsUpdate = true;
+    }
     leafGeo.translate(0, 0, 0.008);
     conformGeoToRocketHull(leafGeo, y, theta);
     const leafMesh = new THREE.Mesh(track(leafGeo), hatchSteelMat);
@@ -1437,12 +1552,12 @@ export function buildRocketTower(
     leafMesh.receiveShadow = true;
     group.add(leafMesh);
 
-    // 5) Stamped recessed lower bulkhead stiffening panel (gives rich industrial relief up close!)
-    const panW = w * 0.68;
-    const panH = h * 0.30;
-    const panY = -h * 0.23;
-    const panShape = new THREE.Shape(roundedRectPoints(panW, panH, 0.028, false, 5, 4));
-    panShape.holes.push(new THREE.Path(roundedRectPoints(panW - 0.036, panH - 0.036, 0.014, true, 5, 4)));
+    // 5) Stamped recessed lower bulkhead stiffening panel (cleanly clear of the lever handle!)
+    const panW = w * 0.60;
+    const panH = h * 0.26;
+    const panY = -h * 0.255;
+    const panShape = new THREE.Shape(roundedRectPoints(panW, panH, 0.026, false, 8, 5));
+    panShape.holes.push(new THREE.Path(roundedRectPoints(panW - 0.032, panH - 0.032, 0.012, true, 8, 5)));
     const panGeo = new THREE.ExtrudeGeometry(panShape, {
       depth: 0.010,
       bevelEnabled: true,
@@ -1489,8 +1604,8 @@ export function buildRocketTower(
       const th = h * 0.16;
       const ty = h * 0.22;
       const tCr = th * 0.34;
-      const tShape = new THREE.Shape(roundedRectPoints(tw + 0.042, th + 0.042, tCr + 0.016, false, 4, 5));
-      tShape.holes.push(new THREE.Path(roundedRectPoints(tw, th, tCr, true, 4, 5)));
+      const tShape = new THREE.Shape(roundedRectPoints(tw + 0.042, th + 0.042, tCr + 0.016, false, 8, 6));
+      tShape.holes.push(new THREE.Path(roundedRectPoints(tw, th, tCr, true, 8, 6)));
       const tGeo = new THREE.ExtrudeGeometry(tShape, {
         depth: 0.022,
         bevelEnabled: true,
@@ -1501,7 +1616,7 @@ export function buildRocketTower(
       addHullLocalMesh(tGeo, hardwareMat, y, theta, 0, ty, 0.036, true);
       const tGlass = new THREE.PlaneGeometry(tw + 0.008, th + 0.008, 6, 4);
       addHullLocalMesh(tGlass, windowGlowMat, y, theta, 0, ty, 0.044, false);
-      addHullRivetRing(y, theta, tw + 0.028, th + 0.028, tCr + 0.010, 0.056, 6, 0.005);
+      addHullRivetRing(y + ty, theta, tw + 0.026, th + 0.026, tCr + 0.009, 0.062, 6, 0.005);
     }
 
     // 9) Optional smooth machined bolted circular porthole (upper-right door & balcony door!)
@@ -1532,6 +1647,19 @@ export function buildRocketTower(
       // Rotate so profile X -> +Z (outward), profile Y -> +Y (up), extrude Z -> X (width centered at 0)
       hoodGeo.translate(0, 0, -hoodW * 0.5);
       hoodGeo.rotateY(-Math.PI * 0.5);
+      // Normalize visor hood UVs into [0, 1] so curved sheet-iron rust never clamp-streaks!
+      {
+        const hPos = hoodGeo.attributes.position;
+        const hUv = hoodGeo.attributes.uv;
+        for (let i = 0; i < hPos.count; i++) {
+          hUv.setXY(
+            i,
+            Math.max(0, Math.min(1, (hPos.getX(i) + hoodW * 0.5) / hoodW)),
+            Math.max(0, Math.min(1, hPos.getZ(i) / 0.38))
+          );
+        }
+        hUv.needsUpdate = true;
+      }
       addHullLocalMesh(hoodGeo, deckRustMat, y, theta, 0, h * 0.54, 0.005, true);
 
       // Two clean triangular welded steel gusset brackets tucked strictly UNDERNEATH the visor hood!
