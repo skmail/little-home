@@ -1631,10 +1631,10 @@ export function buildRocketTower(
       addHullLocalMesh(strap, weatheredSteelMat, y, theta, -w * 0.45, hy, 0.044, false);
     }
 
-    // 7) Real spacecraft dogging lever handle (rounded escutcheon plate + spindle + curved bronze lever!)
+    // 7) Real machined spacecraft bulkhead lever handle (bolted escutcheon + rosette boss + horizontal ergonomic lever + rounded end caps!)
     const hx = w * 0.34;
-    const hy = -h * 0.04;
-    const escShape = new THREE.Shape(roundedRectPoints(0.042, 0.095, 0.016, false, 2, 4));
+    const hy = -h * 0.01;
+    const escShape = new THREE.Shape(roundedRectPoints(0.040, 0.092, 0.016, false, 4, 6));
     const escGeo = new THREE.ExtrudeGeometry(escShape, {
       depth: 0.010,
       bevelEnabled: true,
@@ -1643,16 +1643,40 @@ export function buildRocketTower(
       bevelSegments: 2,
     });
     addHullLocalMesh(escGeo, weatheredSteelMat, y, theta, hx, hy, 0.036, false);
-    const spindle = new THREE.CylinderGeometry(0.010, 0.012, 0.030, 10);
+
+    // Top & bottom brass mounting screws on the escutcheon backplate
+    for (const sy of [-0.032, 0.032]) {
+      const screw = new THREE.SphereGeometry(0.0042, 8, 6);
+      screw.scale(1, 1, 0.55);
+      addHullLocalMesh(screw, hardwareMat, y, theta, hx, hy + sy, 0.049, false);
+    }
+
+    // Machined bronze collar rosette + solid spindle shaft
+    const rosette = new THREE.CylinderGeometry(0.0145, 0.0165, 0.009, 14);
+    rosette.rotateX(Math.PI * 0.5);
+    addHullLocalMesh(rosette, hardwareMat, y, theta, hx, hy, 0.049, false);
+
+    const spindle = new THREE.CylinderGeometry(0.0095, 0.0105, 0.026, 12);
     spindle.rotateX(Math.PI * 0.5);
-    addHullLocalMesh(spindle, hardwareMat, y, theta, hx, hy, 0.055, false);
+    addHullLocalMesh(spindle, hardwareMat, y, theta, hx, hy, 0.060, false);
+
+    // Smooth knuckle joint sphere seamlessly uniting spindle & lever (zero sharp open-tube cut!)
+    const knuckle = new THREE.SphereGeometry(0.0112, 12, 10);
+    addHullLocalMesh(knuckle, hardwareMat, y, theta, hx, hy, 0.072, true);
+
+    // Ergonomic horizontal brushed-bronze door lever sweeping cleanly inward toward door center
     const leverCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(0, 0, 0),
-      new THREE.Vector3(-0.010, -0.036, 0.008),
-      new THREE.Vector3(-0.028, -0.078, 0.002),
+      new THREE.Vector3(0.0, 0.0, 0.0),
+      new THREE.Vector3(-0.028, 0.002, 0.005),
+      new THREE.Vector3(-0.062, 0.001, 0.004),
+      new THREE.Vector3(-0.082, -0.003, -0.004),
     ]);
-    const leverGeo = new THREE.TubeGeometry(leverCurve, 10, 0.0095, 8, false);
-    addHullLocalMesh(leverGeo, hardwareMat, y, theta, hx, hy, 0.068, true);
+    const leverGeo = new THREE.TubeGeometry(leverCurve, 14, 0.0085, 12, false);
+    addHullLocalMesh(leverGeo, hardwareMat, y, theta, hx, hy, 0.072, true);
+
+    // Machined rounded end cap closing the lever tip cleanly (no open hollow tube!)
+    const tipCap = new THREE.SphereGeometry(0.0086, 10, 8);
+    addHullLocalMesh(tipCap, hardwareMat, y, theta, hx - 0.082, hy - 0.003, 0.068, true);
 
     // 8) Optional rounded-corner bolted transom viewport (lower front entry door)
     if (opts.transomGlow) {
