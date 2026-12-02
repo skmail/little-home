@@ -16,12 +16,20 @@ export function getControlMode(): ControlMode {
 }
 
 export const SCENE_PARAMS = {
-  // Intimate storybook village, bridge & cove default hero framing
-  camera: {
-    fov: 23.0,
-    position: [5.6, 5.4, 15.8] as [number, number, number],
-    target: [0.45, 0.90, 0.20] as [number, number, number],
-  },
+  // Default hero framing. Classic: intimate storybook village, bridge & cove.
+  // Modern: from the front right and higher, the house on the left, the rocket on the right, the river between.
+  camera:
+    getSceneVariant() === 'modern'
+      ? {
+          fov: 23.0,
+          position: [10.462, 11.237, 18.053] as [number, number, number],
+          target: [-0.929, 1.594, -0.597] as [number, number, number],
+        }
+      : {
+          fov: 23.0,
+          position: [5.6, 5.4, 15.8] as [number, number, number],
+          target: [0.45, 0.90, 0.20] as [number, number, number],
+        },
 
   // Studio background & table (exact reference #bfb4a3)
   table: {
