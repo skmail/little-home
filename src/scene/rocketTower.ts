@@ -809,9 +809,28 @@ export function buildRocketTower(
     })
   );
   finGeo.translate(0, 0, -0.08);
+  // Sculpt true aerodynamic rocket-fin taper: wide structural base/root (~0.34m) tapering smoothly
+  // to a sleek thin dorsal blade (~0.07m) at the top tip and thinner along the curved outer leading edge!
+  const finHalfZAt = (px: number, py: number): number => {
+    const ty = Math.max(0, Math.min(1, (py + 0.46) / 2.84));
+    const tx = Math.max(0, Math.min(1, (px - 0.72) / 0.96));
+    const heightScale = 1.38 - 1.10 * Math.pow(ty, 0.82); // 1.38x wide at base -> 0.28x thin at top!
+    const chordScale = 1.10 - 0.34 * Math.pow(tx, 1.35) * (0.35 + 0.65 * ty); // thicker at hull root, sleeker at edge
+    return 0.124 * heightScale * chordScale;
+  };
+  {
+    const fPos = finGeo.attributes.position;
+    for (let i = 0; i < fPos.count; i++) {
+      const px = fPos.getX(i);
+      const py = fPos.getY(i);
+      const pz = fPos.getZ(i);
+      const scaleZ = finHalfZAt(px, py) / 0.124;
+      fPos.setZ(i, pz * scaleZ);
+    }
+    fPos.needsUpdate = true;
+  }
   finGeo.computeVertexNormals();
-  // Exact 1:1 physical-meter UV projection on BOTH side faces AND curved leading-edge bevels (ZERO stretching!)
-  // Side faces use continuous (x + bevelArc) -> u; front/edge triangles (|nz| < 0.38) project z cleanly across u!
+  // Exact 1:1 physical-meter UV projection on BOTH tapered side faces AND curved leading-edge bevels (ZERO stretching!)
   {
     const fPos = finGeo.attributes.position;
     const fUv = finGeo.attributes.uv;
@@ -821,7 +840,6 @@ export function buildRocketTower(
     const ab = new THREE.Vector3();
     const ac = new THREE.Vector3();
     const fn = new THREE.Vector3();
-    const halfZ = 0.124;
     for (let i = 0; i < fPos.count; i += 3) {
       a.fromBufferAttribute(fPos, i);
       b.fromBufferAttribute(fPos, i + 1);
@@ -835,13 +853,15 @@ export function buildRocketTower(
         const px = fPos.getX(vi);
         const py = fPos.getY(vi);
         const pz = fPos.getZ(vi);
+        const halfZ = Math.max(0.025, finHalfZAt(px, py));
         const v = Math.max(0, Math.min(1, (py + 0.496) / 2.88));
         let u: number;
         if (isEdgeFace) {
-          // Leading/trailing/bottom edge: span u across physical Z width (1:1 aspect ratio, zero texel smear!)
-          u = Math.max(0, Math.min(1, 0.78 + (pz + halfZ) / (halfZ * 2) * 0.21));
+          // Leading/trailing/bottom edge: span u proportionally across local tapered physical Z width!
+          const uSpan = Math.min(0.24, (halfZ * 2) / 1.24);
+          u = Math.max(0, Math.min(1, 0.99 - uSpan * 0.5 + (pz / halfZ) * (uSpan * 0.5)));
         } else {
-          // Side face & smooth bevel shoulder: advance u continuously around bevel thickness!
+          // Side face & smooth bevel shoulder: advance u continuously around local bevel thickness!
           const bevelArc = Math.max(0, halfZ - Math.abs(pz));
           u = Math.max(0, Math.min(1, (px - 0.72 + bevelArc * 1.15) / 1.24));
         }
@@ -859,12 +879,6 @@ export function buildRocketTower(
     fin.castShadow = true;
     fin.receiveShadow = true;
     group.add(fin);
-
-    // Subtle weathered steel stabilizing rib collar on each fin
-    const ribBar = new THREE.Mesh(track(new THREE.BoxGeometry(0.46, 0.046, 0.24)), weatheredSteelMat);
-    ribBar.position.set(Math.cos(ang) * 1.15, 0.62, -Math.sin(ang) * 1.15);
-    ribBar.rotation.y = ang;
-    group.add(ribBar);
   }
 
   // Cylindrical rusty cast-iron stove exhaust chimney standing right at foot of the front-right fin!
