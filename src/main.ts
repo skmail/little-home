@@ -653,7 +653,7 @@ if (!isCapture) {
   // Procedural 3D spatialized nature soundscape + warm felt-piano & violin chamber music
   // Pre-open the suspended AudioContext + HRTF/Convolver graphs during loading so the user's
   // very first click/touch to grab the camera only calls ctx.resume() (0.05 ms -> ZERO freeze!).
-  spatialAudio = createSpatialAudio(sceneVariant);
+  spatialAudio = createSpatialAudio(sceneVariant, controlMode);
   cozyMusic = createCozyMusic();
   await spatialAudio.prepare();
   await cozyMusic.prepare(spatialAudio.getContext() ?? undefined);

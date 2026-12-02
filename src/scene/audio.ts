@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { LAYOUT } from './layout';
-import type { SceneVariant } from './params';
+import type { ControlMode, SceneVariant } from './params';
 import { WIND_UNIFORMS } from './wind';
 import {
   float32ToMonoAudioBuffer,
@@ -85,8 +85,17 @@ function hydrateAcousticBuffers(ctx: AudioContext, raw: PrebakedAudioRaw): Acous
   };
 }
 
-export function createSpatialAudio(variant: SceneVariant = 'classic'): SpatialAudioSystem {
+export function createSpatialAudio(
+  variant: SceneVariant = 'classic',
+  controlMode: ControlMode = 'orbit'
+): SpatialAudioSystem {
   const isModern = variant === 'modern';
+  // The distances below were tuned for an orbit camera 3-40 units out. A walker stands inside
+  // the scene (1 unit is about 3 m), so on foot a source reaches full level at about 1 unit,
+  // not at 2-5, and the sheep wake at 10 m, not from across the plate.
+  const isWalker = controlMode === 'first';
+  const REF_DISTANCE_SCALE = isWalker ? 0.3 : 1;
+  const SHEEP_NEAR_DIST = isWalker ? 3.5 : 10.5;
   // Calm-diorama mix (measured with scratch/audio_mix_probe.mjs): effects sit under the music.
   const SFX_MASTER_MAX_GAIN = 0.45;
   // Beds swell in first on the first touch; events are held back until the swell is under way.
@@ -169,7 +178,7 @@ export function createSpatialAudio(variant: SceneVariant = 'classic'): SpatialAu
     const panner = audioCtx.createPanner();
     panner.panningModel = 'HRTF';
     panner.distanceModel = 'inverse';
-    panner.refDistance = opts.refDistance;
+    panner.refDistance = opts.refDistance * REF_DISTANCE_SCALE;
     panner.maxDistance = 65;
     panner.rolloffFactor = opts.rolloff;
     panner.coneInnerAngle = 360;
@@ -871,8 +880,12 @@ export function createSpatialAudio(variant: SceneVariant = 'classic'): SpatialAu
     startLoop(audioCtx, buffers.pineWhisper, 4.1, castleDraft, 0.85);
 
     // --- 8. ALL 3 SHEEP PASTURES (exact flock positions from life.ts!) & SOARING BIRDS ---
+    // The modern scene grazes the right-hand pair lower down, at [4.55, 4.15] & [6.65, 3.85].
+    // A walker stands beside the animals, so on foot the source sits on that pair; the orbit
+    // mix keeps the position it was measured at.
+    const rightPasture: [number, number, number] = isModern && isWalker ? [5.60, 1.45, 4.00] : [6.25, 1.45, 2.40];
     const sheepLocations: Array<[number, number, number]> = [
-      [6.25, 1.45, 2.40], // Castle sunlit pasture pair ([5.8, 2.55] & [6.7, 2.25])
+      rightPasture, // Castle sunlit pasture pair ([5.8, 2.55] & [6.7, 2.25])
       [3.70, 1.25, 5.30], // Front-right wildflower meadow sheep ([3.7, 5.3])
       [0.55, 1.25, -4.50], // Upper mill meadow pair ([0.65, -5.6] & [0.45, -3.4])
     ];
@@ -1049,7 +1062,9 @@ export function createSpatialAudio(variant: SceneVariant = 'classic'): SpatialAu
     // 3. Dynamic air-absorption clarity + extreme-close-up proximity comfort taming:
     //    Zooming very close smoothly ducks each source (counteracting Web Audio's steep inverse-distance jump)
     //    and adds a gentle global close-zoom cushion so macro inspection stays relaxing & ambient, never blaring!
-    const camCenterDist = Math.hypot(camPos.x, camPos.y - 1.2, camPos.z);
+    //    On foot the distance to the plate centre is not a zoom: the walker is always at the close
+    //    end, so the cushion and the dry mix hold there and do not drift as he crosses the plate.
+    const camCenterDist = isWalker ? 0 : Math.hypot(camPos.x, camPos.y - 1.2, camPos.z);
     const zoomCushionT = Math.max(0, Math.min(1, (8.2 - camCenterDist) / 5.7));
     const zoomCushionSmooth = zoomCushionT * zoomCushionT * (3 - 2 * zoomCushionT);
     const zoomMasterTrim = 1.0 - zoomCushionSmooth * 0.24; // smooth 1.0 -> 0.76 (-2.4 dB) at extreme diorama macro zoom
@@ -1078,7 +1093,9 @@ export function createSpatialAudio(variant: SceneVariant = 'classic'): SpatialAu
       s.clarityLP.frequency.setTargetAtTime(Math.max(s.minCutoff, cutoff), now, 0.08);
 
       // Counteract Web Audio inverse-distance +16 dB surge at extreme zoom: smoothly taper down to 0.34x baseGain
-      const proximityAtten = 1.0 - closeEase * 0.66;
+      // Orbit only: at macro zoom every source is inside its reference distance at once. On foot
+      // the taper would turn a source down as the walker comes up to it.
+      const proximityAtten = isWalker ? 1.0 : 1.0 - closeEase * 0.66;
       // Power-interpolate between the day and night level, so a fade-out is -3 dB at mid-dusk.
       const dayNight = Math.sqrt((1 - night) + night * s.nightGain * s.nightGain);
       s.gain.gain.setTargetAtTime(s.baseGain * proximityAtten * dayNight, now, 0.10);
@@ -1145,7 +1162,7 @@ export function createSpatialAudio(variant: SceneVariant = 'classic'): SpatialAu
         const d = camPos.distanceTo(sheepPastures[i].pos);
         if (d < bestSheepD) { bestSheepD = d; nearestSheep = sheepPastures[i]; }
       }
-      const nearSheep = bestSheepD < 10.5;
+      const nearSheep = bestSheepD < SHEEP_NEAR_DIST;
       // Moving close to ANY sheep wakes up a gentle grazing bronze bell & "Baaa" within ~0.35–1.1 s!
       if (nearSheep && !wasNearSheep) {
         nextSheepBell = Math.min(nextSheepBell, time + 0.35);
