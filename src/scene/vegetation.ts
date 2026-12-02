@@ -56,6 +56,177 @@ function createPineWhorlGeo(): THREE.BufferGeometry {
   return geo;
 }
 
+/**
+ * Volumetric double-faced alpine spruce whorl for `?scene=modern`:
+ * - Explicitly builds BOTH top and underside faces with sculpted bounce-lit normals (never disappears looking up in FPS!)
+ * - Adds organic radial bough-arm droop modulation so silhouettes read as distinct branches, not flat discs
+ * - Includes an inner steep-pitched needle collar hugging the trunk, eliminating any need for a primitive filler cone!
+ */
+function createModernPineWhorlGeo(): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  const addLayeredDisc = (
+    segs: number,
+    R: number,
+    profile: ReadonlyArray<[number, number]>,
+    normalOut: number,
+    thickness: number,
+    lobeAmp: number,
+    lobePhase: number,
+    uvRotate: number
+  ) => {
+    const cosRot = Math.cos(uvRotate);
+    const sinRot = Math.sin(uvRotate);
+
+    const buildSurface = (isBottom: boolean) => {
+      const centerIdx = positions.length / 3;
+      const yOff = isBottom ? -thickness : 0;
+      positions.push(0, profile[0][1] + yOff, 0);
+      normals.push(0, isBottom ? 0.35 : 1.0, 0);
+      uvs.push(0.5, 0.5);
+
+      for (let ring = 1; ring < profile.length; ring++) {
+        const [pr, py] = profile[ring];
+        const edgeFade = Math.sin(pr * Math.PI); // thick in middle, feather-thin at needle tips
+        for (let i = 0; i <= segs; i++) {
+          const a = (i / segs) * Math.PI * 2;
+          const c = Math.cos(a);
+          const s = Math.sin(a);
+          // Organic multi-branch droop undulation (breaks uniform circular umbrella look!)
+          const droop =
+            (Math.sin(a * 7 + lobePhase) * 0.62 + Math.cos(a * 11 - lobePhase * 1.3) * 0.38) *
+            lobeAmp *
+            pr;
+          const radJitter = 1.0 + Math.sin(a * 5 + lobePhase * 0.7) * 0.07 * pr;
+          const px = c * R * pr * radJitter;
+          const pz = s * R * pr * radJitter;
+          const yVal = py + droop + (isBottom ? -thickness * (0.35 + 0.65 * edgeFade) : 0);
+          positions.push(px, yVal, pz);
+
+          // Underside normals lean softly outward & slightly upward so shaded branches catch warm ambient bounce
+          const ny = isBottom ? 0.28 : 0.84;
+          const nOut = isBottom ? normalOut * 1.18 : normalOut;
+          const n = new THREE.Vector3(c * nOut, ny, s * nOut).normalize();
+          normals.push(n.x, n.y, n.z);
+
+          const uDir = c * cosRot - s * sinRot;
+          const vDir = s * cosRot + c * sinRot;
+          uvs.push(0.5 + uDir * 0.5 * pr, 0.5 + vDir * 0.5 * pr);
+        }
+      }
+
+      const ringStart = (ring: number) => centerIdx + 1 + (ring - 1) * (segs + 1);
+      for (let i = 0; i < segs; i++) {
+        if (isBottom) {
+          indices.push(centerIdx, ringStart(1) + i, ringStart(1) + i + 1);
+        } else {
+          indices.push(centerIdx, ringStart(1) + i + 1, ringStart(1) + i);
+        }
+      }
+      for (let ring = 1; ring < profile.length - 1; ring++) {
+        const r0 = ringStart(ring);
+        const r1 = ringStart(ring + 1);
+        for (let i = 0; i < segs; i++) {
+          if (isBottom) {
+            indices.push(r0 + i, r1 + i, r0 + i + 1, r0 + i + 1, r1 + i, r1 + i + 1);
+          } else {
+            indices.push(r0 + i, r0 + i + 1, r1 + i, r0 + i + 1, r1 + i + 1, r1 + i);
+          }
+        }
+      }
+    };
+
+    buildSurface(false);
+    buildSurface(true);
+  };
+
+  // Main wide sweeping spruce bough tier (16 segs, natural arch -> droop -> upturned needle tips)
+  addLayeredDisc(
+    16,
+    0.74,
+    [
+      [0.0, 0.28],
+      [0.26, 0.10],
+      [0.56, -0.14],
+      [0.84, -0.23],
+      [1.0, -0.14],
+    ],
+    0.58,
+    0.028,
+    0.055,
+    0.0,
+    0.0
+  );
+
+  // Steep inner shaded evergreen collar (hugs the wooden trunk & fills the interior naturally with real needles!)
+  addLayeredDisc(
+    12,
+    0.46,
+    [
+      [0.0, 0.34],
+      [0.45, 0.04],
+      [1.0, -0.34],
+    ],
+    0.78,
+    0.022,
+    0.035,
+    1.9,
+    1.15
+  );
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  return geo;
+}
+
+/**
+ * Natural tapered conifer trunk with gentle buttress root flare & bark UVs for `?scene=modern`.
+ */
+function createModernTrunkGeo(): THREE.BufferGeometry {
+  const segs = 10;
+  const rings = 7;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  for (let r = 0; r <= rings; r++) {
+    const t = r / rings; // 0 = ground base, 1 = apex tip
+    const rootFlare = Math.pow(Math.max(0, 1 - t * 4.5), 2.2) * 0.065;
+    const rad = (0.105 * (1 - t * 0.86) + 0.012) + rootFlare;
+    const bendX = Math.sin(t * Math.PI * 1.1) * 0.022;
+    const bendZ = Math.cos(t * Math.PI * 0.85) * 0.016 - 0.016;
+
+    for (let i = 0; i <= segs; i++) {
+      const a = (i / segs) * Math.PI * 2;
+      const flute = rootFlare > 0.002 ? 1.0 + Math.sin(a * 5 + 0.6) * rootFlare * 2.2 : 1.0;
+      const rx = rad * flute;
+      positions.push(bendX + Math.cos(a) * rx, t, bendZ + Math.sin(a) * rx);
+      uvs.push((i / segs) * 2.0, t * 4.5);
+    }
+  }
+
+  for (let r = 0; r < rings; r++) {
+    const r0 = r * (segs + 1);
+    const r1 = (r + 1) * (segs + 1);
+    for (let i = 0; i < segs; i++) {
+      indices.push(r0 + i, r0 + i + 1, r1 + i, r0 + i + 1, r1 + i + 1, r1 + i);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
 // True botanical 12-frond arching V-trough fern rosette mapped 1:1 to textures.fernFrond!
 // Explicit front+back faces share upward sunlit normals (side: FrontSide -> zero backface black-hole flipping!).
 function createFernRosetteGeo(): THREE.BufferGeometry {
@@ -626,77 +797,161 @@ export function buildVegetation(
     [-4.95, 3.25, 1.48, 0.72, -0.02, 0.27],
   ];
 
-  const pineGeo = track(createPineWhorlGeo());
+  const pineGeo = track(isModern ? createModernPineWhorlGeo() : createPineWhorlGeo());
   const pineMat = applyWindSway(
     track(new THREE.MeshLambertMaterial({
       color: 0xffffff,
       map: textures.spruceWhorl,
-      alphaTest: 0.3,
+      alphaTest: isModern ? 0.28 : 0.3,
       alphaToCoverage: true,
       side: THREE.FrontSide,
     })),
-    { amplitude: 0.085, flutter: 0.9, canopyMode: true, translucency: 0.12 }
+    { amplitude: 0.085, flutter: 0.9, canopyMode: true, translucency: isModern ? 0.24 : 0.12 }
   );
 
-  // Inner plush evergreen core cone inside each spruce so silhouettes look full and never skeletal!
-  const coreGeo = track(new THREE.ConeGeometry(0.42, 0.86, 7));
-  coreGeo.translate(0, 0.50, 0);
-  const coreMat = applyWindSway(
-    track(new THREE.MeshLambertMaterial({
-      color: 0x203014,
-    })),
-    { amplitude: 0.075, flutter: 0.65, anchorY: 0.0, heightSpan: 0.90 }
-  );
+  // Inner plush evergreen core cone inside each spruce (classic diorama only; modern uses real volumetric double-faced boughs!)
+  const coreGeo = !isModern ? track(new THREE.ConeGeometry(0.42, 0.86, 7)) : null;
+  if (coreGeo) coreGeo.translate(0, 0.50, 0);
+  const coreMat = !isModern
+    ? applyWindSway(
+        track(new THREE.MeshLambertMaterial({
+          color: 0x203014,
+        })),
+        { amplitude: 0.075, flutter: 0.65, anchorY: 0.0, heightSpan: 0.90 }
+      )
+    : null;
   const coreList: Array<THREE.Matrix4> = [];
 
-  const trunkGeo = track(new THREE.CylinderGeometry(0.05, 0.12, 1.0, 6));
-  trunkGeo.translate(0, 0.5, 0);
+  const trunkGeo = track(isModern ? createModernTrunkGeo() : new THREE.CylinderGeometry(0.05, 0.12, 1.0, 6));
+  if (!isModern) trunkGeo.translate(0, 0.5, 0);
   const trunkMat = applyWindSway(
-    track(new THREE.MeshLambertMaterial({
-      color: 0x423121,
-    })),
+    track(
+      isModern
+        ? new THREE.MeshLambertMaterial({
+            color: 0x6f553f,
+            map: textures.woodColor,
+          })
+        : new THREE.MeshLambertMaterial({
+            color: 0x423121,
+          })
+    ),
     { amplitude: 0.048, flutter: 0.55, anchorY: 0.0, heightSpan: 1.0 }
   );
 
   const pineList: Array<{ mat: THREE.Matrix4; col: THREE.Color }> = [];
   const trunkList: Array<THREE.Matrix4> = [];
 
-  for (const [tx, tz, h, r, hueShift, light] of coniferSpecs) {
-    const ty = getTerrainHeight(tx, tz) - 0.08;
-    dummy.position.set(tx, ty, tz);
-    dummy.rotation.set((rng() - 0.5) * 0.05, rng() * Math.PI * 2, (rng() - 0.5) * 0.05);
-    dummy.scale.set(r * 0.72, h * 0.78, r * 0.72);
-    dummy.updateMatrix();
-    trunkList.push(dummy.matrix.clone());
+  if (isModern) {
+    const mRng = mulberry32(48271);
+    for (const [tx, tz, h, r, hueShift, light] of coniferSpecs) {
+      const ty = getTerrainHeight(tx, tz) - 0.08;
+      const leanX = (mRng() - 0.5) * 0.045;
+      const leanZ = (mRng() - 0.5) * 0.045;
 
-    dummy.scale.set(r * 1.15, h * 0.96, r * 1.15);
-    dummy.updateMatrix();
-    coreList.push(dummy.matrix.clone());
-
-    // Dense feathered needle whorls (12-18 overlapping layers per tree!)
-    const tiers = Math.max(14, Math.round(h * WHORL_PARAMS.tiersPerUnitHeight));
-    for (let t = 0; t < tiers; t++) {
-      const f = t / (tiers - 1);
-      const tierY = ty + h * (0.14 + f * 0.84);
-      // Uneven tier width and a random lean break the regular stacked look.
-      const tierR = r * (1.0 - f * 0.85) * (0.8 + rng() * 0.4);
-      const tierH = (h / tiers) * 3.0 * (0.85 + rng() * 0.3);
-
-      dummy.position.set(tx + (rng() - 0.5) * 0.05, tierY, tz + (rng() - 0.5) * 0.05);
-      dummy.rotation.set((rng() - 0.5) * 0.3, t * 1.4 + rng() * 0.7, (rng() - 0.5) * 0.3);
-      dummy.scale.set(tierR * 1.65, tierH, tierR * 1.65);
+      // Real tapered furrowed conifer trunk reaching 93% of tree height (visible naturally between lower boughs)
+      dummy.position.set(tx, ty, tz);
+      dummy.rotation.set(leanX, mRng() * Math.PI * 2, leanZ);
+      dummy.scale.set(r * 0.82, h * 0.93, r * 0.82);
       dummy.updateMatrix();
+      trunkList.push(dummy.matrix.clone());
 
-      // Distinct species palette: cool blue-spruce vs deep dark pine with strong shadow depth (P10 ~ 20!)
+      // Dense, organic volumetric spruce boughs — zero primitive filler cone!
       const isBlueSpruce = hueShift >= 0.045;
-      const baseHue = isBlueSpruce ? 0.34 : 0.25 + hueShift * 0.5;
-      const baseSat = isBlueSpruce ? 0.26 : 0.32;
-      const col = new THREE.Color().setHSL(
-        baseHue - f * 0.025 + (rng() - 0.5) * 0.02,
-        baseSat + rng() * 0.10,
-        light * (0.28 + f * f * 0.68) + (rng() - 0.5) * 0.03
-      );
-      pineList.push({ mat: dummy.matrix.clone(), col });
+      const baseHue = isBlueSpruce ? 0.34 : 0.255 + hueShift * 0.45;
+      const baseSat = isBlueSpruce ? 0.27 : 0.34;
+      const tiers = Math.max(22, Math.round(h * 10.6));
+
+      for (let t = 0; t < tiers; t++) {
+        const u = t / (tiers - 1);
+        // Slightly denser spacing near the upper spire so crown tips blend seamlessly
+        const f = Math.pow(u, 0.94);
+        const tierY = ty + h * (0.12 + f * 0.84);
+        // Natural conifer silhouette: lush wide skirt at base, smooth organic taper to feathery tip
+        const env = Math.pow(1.0 - f * 0.87, 0.92);
+        const tierR = r * env * (0.86 + mRng() * 0.28);
+        // Generous vertical drape so adjacent bough tiers overlap tightly from eye level too
+        const tierH = (h / tiers) * (4.1 + f * 1.6) * (0.88 + mRng() * 0.24);
+
+        const swayX = Math.sin(f * Math.PI * 1.1) * 0.022 * r + (mRng() - 0.5) * 0.04;
+        const swayZ = (Math.cos(f * Math.PI * 0.85) - 1) * 0.016 * r + (mRng() - 0.5) * 0.04;
+        dummy.position.set(tx + swayX, tierY, tz + swayZ);
+        // Golden-angle spiral rotation (~2.399 rad) breaks any aligned vertical seam between whorls
+        dummy.rotation.set(
+          leanX + (mRng() - 0.5) * 0.22,
+          t * 2.39996 + mRng() * 0.45,
+          leanZ + (mRng() - 0.5) * 0.22
+        );
+        dummy.scale.set(tierR * 1.56, tierH, tierR * 1.56);
+        dummy.updateMatrix();
+
+        const col = new THREE.Color().setHSL(
+          baseHue - f * 0.022 + (mRng() - 0.5) * 0.018,
+          baseSat + mRng() * 0.09,
+          light * (0.42 + f * f * 0.62) + (mRng() - 0.5) * 0.028
+        );
+        pineList.push({ mat: dummy.matrix.clone(), col });
+      }
+
+      // Feathery apical leader spire: 4 tightly nested steep bough tufts capping the very tip cleanly
+      for (let s = 0; s < 4; s++) {
+        const sf = s / 3;
+        const tipY = ty + h * (0.89 + sf * 0.095);
+        const tipR = r * (0.24 - sf * 0.145);
+        const tipH = h * (0.17 - sf * 0.055);
+        dummy.position.set(tx, tipY, tz);
+        dummy.rotation.set(
+          leanX + (mRng() - 0.5) * 0.12,
+          s * 1.57 + mRng() * 0.4,
+          leanZ + (mRng() - 0.5) * 0.12
+        );
+        dummy.scale.set(tipR * 1.48, tipH, tipR * 1.48);
+        dummy.updateMatrix();
+        const col = new THREE.Color().setHSL(
+          baseHue - 0.02 + (mRng() - 0.5) * 0.015,
+          baseSat + 0.05,
+          light * (0.86 + sf * 0.18)
+        );
+        pineList.push({ mat: dummy.matrix.clone(), col });
+      }
+    }
+  } else {
+    for (const [tx, tz, h, r, hueShift, light] of coniferSpecs) {
+      const ty = getTerrainHeight(tx, tz) - 0.08;
+      dummy.position.set(tx, ty, tz);
+      dummy.rotation.set((rng() - 0.5) * 0.05, rng() * Math.PI * 2, (rng() - 0.5) * 0.05);
+      dummy.scale.set(r * 0.72, h * 0.78, r * 0.72);
+      dummy.updateMatrix();
+      trunkList.push(dummy.matrix.clone());
+
+      dummy.scale.set(r * 1.15, h * 0.96, r * 1.15);
+      dummy.updateMatrix();
+      coreList.push(dummy.matrix.clone());
+
+      // Dense feathered needle whorls (12-18 overlapping layers per tree!)
+      const tiers = Math.max(14, Math.round(h * WHORL_PARAMS.tiersPerUnitHeight));
+      for (let t = 0; t < tiers; t++) {
+        const f = t / (tiers - 1);
+        const tierY = ty + h * (0.14 + f * 0.84);
+        // Uneven tier width and a random lean break the regular stacked look.
+        const tierR = r * (1.0 - f * 0.85) * (0.8 + rng() * 0.4);
+        const tierH = (h / tiers) * 3.0 * (0.85 + rng() * 0.3);
+
+        dummy.position.set(tx + (rng() - 0.5) * 0.05, tierY, tz + (rng() - 0.5) * 0.05);
+        dummy.rotation.set((rng() - 0.5) * 0.3, t * 1.4 + rng() * 0.7, (rng() - 0.5) * 0.3);
+        dummy.scale.set(tierR * 1.65, tierH, tierR * 1.65);
+        dummy.updateMatrix();
+
+        // Distinct species palette: cool blue-spruce vs deep dark pine with strong shadow depth (P10 ~ 20!)
+        const isBlueSpruce = hueShift >= 0.045;
+        const baseHue = isBlueSpruce ? 0.34 : 0.25 + hueShift * 0.5;
+        const baseSat = isBlueSpruce ? 0.26 : 0.32;
+        const col = new THREE.Color().setHSL(
+          baseHue - f * 0.025 + (rng() - 0.5) * 0.02,
+          baseSat + rng() * 0.10,
+          light * (0.28 + f * f * 0.68) + (rng() - 0.5) * 0.03
+        );
+        pineList.push({ mat: dummy.matrix.clone(), col });
+      }
     }
   }
 
@@ -1004,11 +1259,13 @@ export function buildVegetation(
   trunkInst.instanceMatrix.needsUpdate = true;
   scene.add(trunkInst);
 
-  const coreInst = new THREE.InstancedMesh(coreGeo, coreMat, coreList.length);
-  coreInst.castShadow = true;
-  coreList.forEach((m, i) => coreInst.setMatrixAt(i, m));
-  coreInst.instanceMatrix.needsUpdate = true;
-  scene.add(coreInst);
+  if (coreGeo && coreMat && coreList.length > 0) {
+    const coreInst = new THREE.InstancedMesh(coreGeo, coreMat, coreList.length);
+    coreInst.castShadow = true;
+    coreList.forEach((m, i) => coreInst.setMatrixAt(i, m));
+    coreInst.instanceMatrix.needsUpdate = true;
+    scene.add(coreInst);
+  }
 
   const pineInst = new THREE.InstancedMesh(pineGeo, pineMat, pineList.length);
   pineInst.castShadow = true;
