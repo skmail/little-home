@@ -310,3 +310,29 @@ canvas {
   opacity: 0;
   transform: translate(-50%, -8px);
 }
+
+/* Debug report toast (the ` key copies scene, control and camera) */
+.debug-toast {
+  position: fixed;
+  right: max(16px, env(safe-area-inset-right));
+  bottom: max(16px, env(safe-area-inset-bottom));
+  display: flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.44);
+  background: rgba(255, 255, 255, 0.86);
+  color: #1c1916;
+  font: 500 13px/1 system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  pointer-events: none;
+  z-index: 20;
+  opacity: 0;
+  transform: translateY(4px);
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.debug-toast.is-shown {
+  opacity: 1;
+  transform: translateY(0);
+}

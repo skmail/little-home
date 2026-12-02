@@ -1,0 +1,89 @@
+import * as THREE from 'three';
+
+// Debug report for bug reports: the ` key copies where the camera is and what it looks at,
+// so a reported problem can be seen again from the same place.
+
+export interface DebugInfoSource {
+  scene: string;
+  control: string;
+  camera: THREE.PerspectiveCamera;
+  root: THREE.Object3D;
+  getNight: () => number;
+}
+
+// Look-at point when no surface is under the screen centre (open sky).
+const LOOK_FALLBACK_DIST = 10;
+const TOAST_MS = 1400;
+
+const fmt = (v: THREE.Vector3): string => `${v.x.toFixed(3)}, ${v.y.toFixed(3)}, ${v.z.toFixed(3)}`;
+
+function isShown(o: THREE.Object3D): boolean {
+  for (let p: THREE.Object3D | null = o; p; p = p.parent) if (!p.visible) return false;
+  return true;
+}
+
+function nearestName(o: THREE.Object3D): string {
+  for (let p: THREE.Object3D | null = o; p; p = p.parent) if (p.name) return p.name;
+  return '';
+}
+
+function buildDebugInfo(src: DebugInfoSource): string {
+  const cam = src.camera;
+  cam.updateMatrixWorld();
+  const pos = cam.getWorldPosition(new THREE.Vector3());
+  const dir = cam.getWorldDirection(new THREE.Vector3());
+
+  const ray = new THREE.Raycaster(pos, dir, cam.near, cam.far);
+  ray.camera = cam; // sprites need it
+  // Only a solid surface is a look-at point: particles and lines are not what a report points at.
+  const hit = ray.intersectObject(src.root, true).find((h) => (h.object as THREE.Mesh).isMesh && isShown(h.object));
+  const lookAt = hit ? hit.point : pos.clone().addScaledVector(dir, LOOK_FALLBACK_DIST);
+  const name = hit ? nearestName(hit.object) : '';
+
+  const lines = [
+    'Little Home debug',
+    `scene: ${src.scene}`,
+    `control: ${src.control}`,
+    `camera: ${fmt(pos)}`,
+    `looking at: ${fmt(lookAt)}`,
+    hit ? `distance: ${hit.distance.toFixed(2)}` : 'distance: none (sky)',
+  ];
+  if (name) lines.push(`object: ${name}`);
+  lines.push(
+    `fov: ${cam.fov.toFixed(1)}`,
+    `night: ${src.getNight().toFixed(2)}`,
+    `view: ${window.innerWidth}x${window.innerHeight} @${window.devicePixelRatio}x`,
+    `url: ${window.location.href}`
+  );
+  return lines.join('\n');
+}
+
+export function installDebugCopy(src: DebugInfoSource): void {
+  const toast = document.createElement('div');
+  toast.className = 'debug-toast';
+  toast.setAttribute('role', 'status');
+  document.body.appendChild(toast);
+  let hideTimer = 0;
+
+  const showToast = (text: string) => {
+    toast.textContent = text;
+    toast.classList.add('is-shown');
+    window.clearTimeout(hideTimer);
+    hideTimer = window.setTimeout(() => toast.classList.remove('is-shown'), TOAST_MS);
+  };
+
+  window.addEventListener('keydown', (e: KeyboardEvent) => {
+    // Cmd+` changes windows on macOS: leave key chords to the system.
+    if (e.code !== 'Backquote' || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+    const text = buildDebugInfo(src);
+    // The clipboard is absent on an insecure origin; the report then goes to the console.
+    const write = navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject(new Error('no clipboard'));
+    write.then(
+      () => showToast('Debug info copied'),
+      () => {
+        console.info(text);
+        showToast('Copy failed, see console');
+      }
+    );
+  });
+}

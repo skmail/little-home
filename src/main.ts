@@ -13,6 +13,7 @@ import { WaterBackdropRenderPass } from './waterPass';
 import { HybridShadowSystem, installHybridPCSSShadowChunk } from './scene/hybridShadows';
 import { getControlMode, getSceneVariant, SCENE_PARAMS } from './scene/params';
 import { createFirstPersonController, type FirstPersonHandle } from './firstPerson';
+import { installDebugCopy } from './debugInfo';
 import { updateProceduralFavicon } from './favicon';
 
 // Install our custom 1-tap early-out Contact-Hardening PCSS shadow shader chunk BEFORE materials compile!
@@ -816,6 +817,14 @@ if (!isCapture) {
         if (controls) controls.autoRotate = autoOrbit;
       }
     }
+  });
+
+  installDebugCopy({
+    scene: sceneVariant,
+    control: controlMode,
+    camera: built.camera,
+    root: built.scene,
+    getNight: () => built.getNightBlend(),
   });
 }
 
