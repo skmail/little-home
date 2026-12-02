@@ -80,46 +80,47 @@ function buildSmoothLoft(
 }
 
 /**
- * Clean, unified, organic teardrop raven body + graceful neck curve (no separate collar cone!).
+ * Clean, unified, serious Corvus corax teardrop torso + thick powerful neck (sleek diagonal profile).
  */
 function createSimpleBodyGeo(): THREE.BufferGeometry {
   const stations: Array<[number, number, number, number, number]> = [
-    [-0.095, -0.006, 0.004, 0.004, 0.004],
-    [-0.076, -0.002, 0.017, 0.014, 0.012],
-    [-0.044, 0.004, 0.030, 0.023, 0.023],
-    [-0.006, 0.009, 0.037, 0.027, 0.031],
-    [0.030, 0.013, 0.036, 0.027, 0.033],
-    [0.060, 0.021, 0.029, 0.023, 0.026],
-    [0.082, 0.032, 0.021, 0.019, 0.019],
-    [0.094, 0.040, 0.014, 0.014, 0.014],
+    [-0.105, -0.008, 0.004, 0.004, 0.004],
+    [-0.084, -0.003, 0.017, 0.014, 0.012],
+    [-0.050, 0.003, 0.030, 0.023, 0.022],
+    [-0.008, 0.008, 0.036, 0.026, 0.029],
+    [0.032, 0.012, 0.035, 0.026, 0.030],
+    [0.064, 0.018, 0.028, 0.022, 0.024],
+    [0.088, 0.025, 0.020, 0.017, 0.018],
+    [0.102, 0.029, 0.013, 0.012, 0.012],
   ];
   return buildSmoothLoft(stations, 16);
 }
 
 /**
- * Clean sleek raven head flowing smoothly out of the upper neck.
+ * Sleek, serious flatter-crowned raven skull flowing seamlessly from the neck (not a round cartoon ball!).
  */
 function createSimpleHeadGeo(): THREE.BufferGeometry {
   const stations: Array<[number, number, number, number, number]> = [
-    [-0.022, 0.004, 0.011, 0.011, 0.011],
-    [-0.010, 0.012, 0.020, 0.019, 0.020],
-    [0.006, 0.019, 0.022, 0.021, 0.020],
-    [0.024, 0.022, 0.019, 0.018, 0.016],
-    [0.039, 0.020, 0.013, 0.012, 0.011],
-    [0.047, 0.018, 0.006, 0.006, 0.005],
+    [-0.024, 0.002, 0.012, 0.011, 0.012],
+    [-0.010, 0.009, 0.019, 0.017, 0.018],
+    [0.008, 0.015, 0.020, 0.017, 0.017],
+    [0.026, 0.016, 0.017, 0.015, 0.014],
+    [0.042, 0.014, 0.012, 0.011, 0.010],
+    [0.050, 0.012, 0.006, 0.006, 0.005],
   ];
   return buildSmoothLoft(stations, 14);
 }
 
 /**
- * Clean curved raven beak (single smooth tapered culmen).
+ * Heavy, commanding, gently arched Corvus corax bill (deep base, subtle hooked tip).
  */
 function createSimpleBeakGeo(): THREE.BufferGeometry {
   const stations: Array<[number, number, number, number, number]> = [
-    [0.036, 0.018, 0.0095, 0.0095, 0.0075],
-    [0.056, 0.0175, 0.0075, 0.0078, 0.0055],
-    [0.076, 0.0155, 0.0048, 0.0052, 0.0032],
-    [0.094, 0.0115, 0.0014, 0.0018, 0.0010],
+    [0.036, 0.012, 0.0105, 0.0108, 0.0080],
+    [0.058, 0.0115, 0.0082, 0.0088, 0.0060],
+    [0.080, 0.0095, 0.0054, 0.0058, 0.0035],
+    [0.098, 0.0052, 0.0022, 0.0026, 0.0014],
+    [0.106, 0.0020, 0.0008, 0.0010, 0.0006],
   ];
   return buildSmoothLoft(stations, 10);
 }
@@ -224,20 +225,20 @@ function createSimpleWingGeo(side: 1 | -1): THREE.BufferGeometry {
 }
 
 /**
- * Simple folded-wing fairing shell hugging each flank when perched or walking
- * (cross-fades cleanly with flight wings? Even cleaner: the single wing mesh folds smoothly back along the flank!).
+ * Compact, realistic angled raven leg (no tall cartoon stilts!).
+ * Hip sits at y = 0.046; ankle bends slightly back and tarsus reaches cleanly down to y = 0.
  */
 function createSimpleLegGeo(): THREE.BufferGeometry {
-  // Single clean slender leg + simple 3-toe foot resting flat at y = -0.068 (hip sits at y = 0.068!)
-  const leg = new THREE.CylinderGeometry(0.0036, 0.0028, 0.066, 6);
-  leg.translate(0, -0.034, 0);
+  const leg = new THREE.CylinderGeometry(0.0034, 0.0026, 0.046, 6);
+  leg.rotateX(0.16); // slight natural avian forward tarsus angle!
+  leg.translate(0, -0.023, 0.003);
   return leg;
 }
 
 /**
- * Builds a clean, minimalist sculpted 3D Raven that perches on the house,
+ * Builds a clean, serious sculpted 3D Raven that perches on the house,
  * struts & walks naturally along concrete ledges/railings with head-bob & alternating legs,
- * then launches into a graceful curving flight around the courtyard and lands on a different perch!
+ * then launches into a wide, tangent-aligned island flight behind the rocket & camera before landing!
  */
 export function buildHouseRaven(
   parent: THREE.Object3D,
@@ -247,13 +248,13 @@ export function buildHouseRaven(
 ): RavenHandle {
   const rng = mulberry32(seed);
 
-  // Sleek obsidian-indigo raven plumage (simple, clean, subtle iridescent sheen — zero visual noise!)
+  // Velvety matte-satin obsidian-charcoal raven plumage (serious natural feathers — ZERO shiny plastic glare!)
   const plumageMat = track(
     new THREE.MeshStandardMaterial({
-      color: 0x161922,
-      roughness: 0.44,
-      metalness: 0.14,
-      envMapIntensity: 0.80,
+      color: 0x15181e,
+      roughness: 0.68,
+      metalness: 0.06,
+      envMapIntensity: 0.42,
     })
   );
 
@@ -272,19 +273,19 @@ export function buildHouseRaven(
 
   const beakLegMat = track(
     new THREE.MeshStandardMaterial({
-      color: 0x1d1f24,
-      roughness: 0.38,
-      metalness: 0.08,
-      envMapIntensity: 0.50,
+      color: 0x191b1f,
+      roughness: 0.58,
+      metalness: 0.04,
+      envMapIntensity: 0.35,
     })
   );
 
   const eyeMat = track(
     new THREE.MeshStandardMaterial({
       color: 0x050608,
-      roughness: 0.06,
-      metalness: 0.12,
-      envMapIntensity: 1.8,
+      roughness: 0.14,
+      metalness: 0.08,
+      envMapIntensity: 1.2,
     })
   );
 
@@ -292,10 +293,11 @@ export function buildHouseRaven(
   const root = new THREE.Group();
   root.name = 'houseRaven';
 
-  const BODY_REST_Y = 0.074;
-  const HEAD_REST_Z = 0.072;
-  const HEAD_REST_Y = 0.029;
-  const HIP_Y = 0.068;
+  // Low-slung, serious perched stance (compact legs, NOT tall cartoon stilts!)
+  const BODY_REST_Y = 0.056;
+  const HEAD_REST_Z = 0.082;
+  const HEAD_REST_Y = 0.022;
+  const HIP_Y = 0.046;
 
   const bodyPivot = new THREE.Group();
   bodyPivot.position.set(0, BODY_REST_Y, 0);
@@ -306,7 +308,7 @@ export function buildHouseRaven(
   bodyMesh.receiveShadow = true;
   bodyPivot.add(bodyMesh);
 
-  // Smooth sleek head + curved beak + subtle dark glossy eyes
+  // Smooth sleek head + heavy arched raven bill + dark eyes
   const headPivot = new THREE.Group();
   headPivot.position.set(0, HEAD_REST_Y, HEAD_REST_Z);
   bodyPivot.add(headPivot);
@@ -320,16 +322,16 @@ export function buildHouseRaven(
   beakMesh.castShadow = true;
   headPivot.add(beakMesh);
 
-  const eyeGeo = track(new THREE.SphereGeometry(0.0044, 8, 8));
+  const eyeGeo = track(new THREE.SphereGeometry(0.0038, 8, 8));
   for (const sx of [-1, 1]) {
     const eye = new THREE.Mesh(eyeGeo, eyeMat);
-    eye.position.set(sx * 0.017, 0.022, 0.023);
+    eye.position.set(sx * 0.0155, 0.0165, 0.024);
     headPivot.add(eye);
   }
 
   // Single sleek wedge tail
   const tailPivot = new THREE.Group();
-  tailPivot.position.set(0, -0.003, -0.086);
+  tailPivot.position.set(0, -0.005, -0.096);
   bodyPivot.add(tailPivot);
 
   const tailMesh = new THREE.Mesh(track(createSimpleTailGeo()), plumageMat);
@@ -339,7 +341,7 @@ export function buildHouseRaven(
   // Single seamless wing per side (folds neatly along body when perched/walking, opens wide in flight!)
   const makeWing = (side: 1 | -1) => {
     const pivot = new THREE.Group();
-    pivot.position.set(side * 0.028, 0.015, 0.020);
+    pivot.position.set(side * 0.028, 0.014, 0.020);
     pivot.rotation.order = 'YXZ';
     bodyPivot.add(pivot);
 
@@ -352,26 +354,32 @@ export function buildHouseRaven(
   const wingR = makeWing(1);
   const wingL = makeWing(-1);
 
-  // Simple slender legs with flat 3-toe footpad at y = 0
+  // Compact dark legs with feathered upper drumstick & flat 3-toe footpad at y = 0
   const legGeo = track(createSimpleLegGeo());
-  const footGeo = track(new THREE.CylinderGeometry(0.0020, 0.0016, 0.024, 5));
+  const thighGeo = track(new THREE.SphereGeometry(0.011, 8, 8));
+  thighGeo.scale(0.85, 1.15, 1.0);
+  const footGeo = track(new THREE.CylinderGeometry(0.0019, 0.0015, 0.022, 5));
   footGeo.rotateX(Math.PI * 0.5);
 
   const makeLeg = (side: 1 | -1) => {
     const hip = new THREE.Group();
-    hip.position.set(side * 0.018, HIP_Y, -0.004);
+    hip.position.set(side * 0.017, HIP_Y, -0.006);
     root.add(hip);
+
+    const thigh = new THREE.Mesh(thighGeo, plumageMat);
+    thigh.position.set(0, -0.002, -0.002);
+    hip.add(thigh);
 
     const shin = new THREE.Mesh(legGeo, beakLegMat);
     shin.castShadow = true;
     hip.add(shin);
 
-    // Simple subtle toes resting cleanly on the ledge surface
+    // Compact talons gripping the concrete/rail cleanly at y = 0
     for (const [ang, zOff, scZ] of [
-      [-0.40, 0.009, 0.9],
-      [0.0, 0.011, 1.0],
-      [0.40, 0.009, 0.9],
-      [0.0, -0.008, 0.65],
+      [-0.42, 0.014, 0.9],
+      [0.0, 0.016, 1.0],
+      [0.42, 0.014, 0.9],
+      [0.0, -0.003, 0.62],
     ]) {
       const toe = new THREE.Mesh(footGeo, beakLegMat);
       toe.position.set(Math.sin(ang) * 0.006, -HIP_Y + 0.002, zOff);
@@ -436,10 +444,10 @@ export function buildHouseRaven(
     rootRoll: 0,
     bodyY: BODY_REST_Y,
     bodyZ: 0,
-    bodyPitch: -0.42,
+    bodyPitch: -0.32,
     bodyRoll: 0,
     headZ: HEAD_REST_Z,
-    headPitch: 0.36,
+    headPitch: 0.28,
     headYaw: 0,
     headRoll: 0,
     wingFold: 1.0,
@@ -501,90 +509,109 @@ export function buildHouseRaven(
     const end = getPerchPoint(toIdx, toT, new THREE.Vector3());
     const outA = new THREE.Vector3(pA.outward[0], 0, pA.outward[1]).normalize();
     const outB = new THREE.Vector3(pB.outward[0], 0, pB.outward[1]).normalize();
-    // Sideways tangent along target ledge so the J-swoop landing approaches cleanly at ~40° (never straight into a wall!)
     const ledgeDirB = new THREE.Vector3(pB.end[0] - pB.start[0], 0, pB.end[2] - pB.start[2]);
     if (ledgeDirB.lengthSq() > 1e-4) ledgeDirB.normalize();
     else ledgeDirB.set(-outB.z, 0, outB.x);
-    // Natural shallow leap off the ledge -> gradual climb into open sky (no sudden vertical rocket jump!)
-    const kickA = start.clone().addScaledVector(outA, 1.45).add(new THREE.Vector3(0, 0.42, 0));
-    const climbA = start.clone().addScaledVector(outA, 3.60).add(new THREE.Vector3(0, 1.55, 0));
 
     parent.updateMatrixWorld(true);
     const toWorld = (v: THREE.Vector3) => parent.localToWorld(v.clone());
     const toLocal = (wx: number, wy: number, wz: number) =>
       parent.worldToLocal(new THREE.Vector3(wx, wy, wz));
 
-    const climbW = toWorld(climbA);
+    const startW = toWorld(start);
     const endW = toWorld(end);
+    const outAW = toWorld(start.clone().add(outA)).sub(startW).setY(0).normalize();
+    const outBW = toWorld(end.clone().add(outB)).sub(endW).setY(0).normalize();
+    const ledgeDirBW = toWorld(end.clone().add(ledgeDirB)).sub(endW).setY(0).normalize();
+
     const cx = 0.5;
     const cz = 0.4;
-    const angA = Math.atan2(climbW.z - cz, climbW.x - cx);
+    const ringPoint = (ang: number, y: number) => {
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      const rx = ca > 0 ? 10.6 : 9.4;
+      const rz = sa > 0 ? 11.4 : 8.8;
+      return new THREE.Vector3(cx + ca * rx, y, cz + sa * rz);
+    };
+    const ringTangent = (ang: number, dir: number) =>
+      new THREE.Vector3(-dir * Math.sin(ang), 0, dir * Math.cos(ang)).normalize();
 
-    // Choose CW or CCW orbit direction that aligns with the outward takeoff direction -> ZERO takeoff hairpin!
-    const outAW = toWorld(start.clone().add(outA)).sub(toWorld(start));
-    const ccwTanX = -(climbW.z - cz);
-    const ccwTanZ = climbW.x - cx;
-    const alignCCW = outAW.x * ccwTanX + outAW.z * ccwTanZ;
-    const orbitDir = alignCCW >= 0 ? 1 : -1;
+    // 1) Shallow straight kickoff off the ledge (zero instant vertical jump!)
+    const kickW = new THREE.Vector3(startW.x + outAW.x * 1.6, startW.y + 0.38, startW.z + outAW.z * 1.6);
+    const angKick = Math.atan2(kickW.z - cz, kickW.x - cx);
 
-    // Align the landing J-swoop approach side WITH the incoming orbit direction so there is ZERO S-bend!
-    const arriveFromW = new THREE.Vector3(
-      orbitDir * (endW.z - cz),
-      0,
-      -orbitDir * (endW.x - cx)
-    );
-    const ledgeDirBW = toWorld(end.clone().add(ledgeDirB)).sub(endW);
+    // Choose orbit direction (dir = +1 or -1) that aligns smoothly with `outAW` -> ZERO takeoff reversal!
+    const tanPos = ringTangent(angKick, 1);
+    const orbitDir = outAW.x * tanPos.x + outAW.z * tanPos.z >= 0 ? 1 : -1;
+
+    // 2) Smooth Hermite highway on-ramp from `kickW` (dir `outAW`) onto the outer island ring `angMerge`!
+    // Placing `angMerge` ~60° ahead along `orbitDir` guarantees a huge sweeping turn radius (>6m) with ZERO sharp corner!
+    const angMerge = angKick + orbitDir * 1.05;
+    const yBase = 5.9 + (rng() - 0.5) * 0.45;
+    const mergeW = ringPoint(angMerge, yBase);
+    const tanMerge = ringTangent(angMerge, orbitDir);
+    const onRampDist = Math.min(9.5, kickW.distanceTo(mergeW) * 0.55);
+    // Cubic Hermite midpoint at t = 0.5: leaves kickW along `outAW` and merges onto ring along `tanMerge`!
+    const onRampW = kickW
+      .clone()
+      .add(mergeW)
+      .multiplyScalar(0.5)
+      .addScaledVector(outAW, onRampDist * 0.16)
+      .addScaledVector(tanMerge, -onRampDist * 0.16);
+    onRampW.y = Math.max(startW.y + 1.15, (kickW.y + mergeW.y) * 0.5 + 0.25);
+
+    // 3) Smooth landing J-swoop aligned with `orbitDir` + Hermite off-ramp from `angLeave` -> `preAppW`!
+    const arriveFromW = ringTangent(Math.atan2(endW.z - cz, endW.x - cx), -orbitDir);
     const appSide = arriveFromW.x * ledgeDirBW.x + arriveFromW.z * ledgeDirBW.z >= 0 ? 1 : -1;
-    const appDir = outB.clone().multiplyScalar(0.76).addScaledVector(ledgeDirB, appSide * 0.65).normalize();
+    const appDirW = outBW.clone().multiplyScalar(0.70).addScaledVector(ledgeDirBW, appSide * 0.71).normalize();
+    const preAppW = new THREE.Vector3(endW.x + appDirW.x * 3.8, endW.y + 1.05, endW.z + appDirW.z * 3.8);
+    const swoopW = new THREE.Vector3(endW.x + appDirW.x * 1.15, endW.y - 0.05, endW.z + appDirW.z * 1.15);
 
-    // Authentic avian J-swoop landing: glide down outside the building, dip slightly low just outside the rim,
-    // then curve gently UPWARD onto the perch so gravity naturally brakes speed to zero!
-    const preApproachB = end.clone().addScaledVector(appDir, 3.30).add(new THREE.Vector3(0, 1.15, 0));
-    const swoopB = end.clone().addScaledVector(appDir, 1.12).add(new THREE.Vector3(0, -0.05, 0));
-    const preAppW = toWorld(preApproachB);
-    const angB = Math.atan2(preAppW.z - cz, preAppW.x - cx);
+    const angPreApp = Math.atan2(preAppW.z - cz, preAppW.x - cx);
+    const angLeave = angPreApp - orbitDir * 1.05;
+    const leaveW = ringPoint(angLeave, Math.max(endW.y + 1.6, 5.6));
+    const tanLeave = ringTangent(angLeave, orbitDir);
+    const inVelW = appDirW.clone().negate(); // velocity direction approaching the perch
+    const offRampDist = Math.min(9.5, leaveW.distanceTo(preAppW) * 0.55);
+    const offRampW = leaveW
+      .clone()
+      .add(preAppW)
+      .multiplyScalar(0.5)
+      .addScaledVector(tanLeave, offRampDist * 0.16)
+      .addScaledVector(inVelW, -offRampDist * 0.16);
+    offRampW.y = (leaveW.y + preAppW.y) * 0.5 + 0.20;
 
-    // Total angular sweep ~280°..380° around the whole island so it ALWAYS passes behind the rocket & camera side!
-    let deltaAng = wrapAngle(angB - angA);
-    if (orbitDir > 0 && deltaAng <= 0.3) deltaAng += Math.PI * 2;
-    if (orbitDir < 0 && deltaAng >= -0.3) deltaAng -= Math.PI * 2;
-    // Guarantee at least ~260° wide scenic loop around the island
-    if (Math.abs(deltaAng) < Math.PI * 1.45) {
+    // 4) Wide elliptical outer-island cruise from `angMerge` -> `angLeave` (sweeping behind rocket & camera side!)
+    let deltaAng = wrapAngle(angLeave - angMerge);
+    if (orbitDir > 0 && deltaAng <= 0.4) deltaAng += Math.PI * 2;
+    if (orbitDir < 0 && deltaAng >= -0.4) deltaAng -= Math.PI * 2;
+    if (Math.abs(deltaAng) < Math.PI * 1.15) {
       deltaAng += orbitDir * Math.PI * 2;
     }
 
-    const ringCount = 6;
-    const pts: THREE.Vector3[] = [start, kickA, climbA];
-    const yBase = 5.6 + (rng() - 0.5) * 0.6;
-    for (let i = 1; i <= ringCount; i++) {
-      const frac = i / (ringCount + 1);
-      const ang = angA + deltaAng * frac;
-      // Elliptical island-framing radius: wider behind the rocket (+X ~ 10.6) & foreground camera side (+Z ~ 11.4)
-      const ca = Math.cos(ang);
+    const worldPts: THREE.Vector3[] = [startW, kickW, onRampW, mergeW];
+    const ringSteps = Math.max(5, Math.round(Math.abs(deltaAng) / 0.75));
+    for (let i = 1; i < ringSteps; i++) {
+      const frac = i / ringSteps;
+      const ang = angMerge + deltaAng * frac;
       const sa = Math.sin(ang);
-      const rx = ca > 0 ? 10.2 : 9.0;
-      const rz = sa > 0 ? 11.2 : 8.4;
-      const rVar = 0.94 + rng() * 0.14;
-      const wx = cx + ca * rx * rVar;
-      const wz = cz + sa * rz * rVar;
-      // Gentle thermal altitude wave: rises smoothly at cruise crest, slightly lower over open foreground/river
-      const thermalY = yBase + Math.sin(frac * Math.PI) * 1.15 - sa * 0.35 + (rng() - 0.5) * 0.35;
-      pts.push(toLocal(wx, Math.max(4.6, thermalY), wz));
+      const wy = Math.max(4.9, yBase + Math.sin(frac * Math.PI) * 0.95 - sa * 0.30);
+      worldPts.push(ringPoint(ang, wy));
     }
-    pts.push(preApproachB, swoopB, end);
+    worldPts.push(leaveW, offRampW, preAppW, swoopW, endW);
 
+    const pts = worldPts.map((wp) => toLocal(wp.x, wp.y, wp.z));
     flightCurve = new THREE.CatmullRomCurve3(pts, false, 'centripetal', 0.5);
     const arcLen = flightCurve.getLength();
-    // Stately island-wide cruising speed (~2.7 m/s over ~42–55m -> ~15–20s soaring around the entire island!)
-    flightDuration = Math.max(14.5, Math.min(20.5, arcLen / 2.75));
+    flightDuration = Math.max(15.5, Math.min(22.0, arcLen / 2.85));
 
-    // Build exact C2 smooth-acceleration takeoff (v(0)=0) -> steady cruise -> smooth J-swoop brake (v(1)=0) LUT!
+    // Exact C2 smooth-start (v(0)=0) -> steady cruise -> smooth J-swoop brake (v(1)=0) LUT!
     let acc = 0;
     uLut[0] = 0;
     for (let i = 1; i <= LUT_N; i++) {
       const tMid = (i - 0.5) / LUT_N;
       const vStart = smoothstep(0.0, 0.09, tMid);
-      const vEnd = 1.0 - smoothstep(0.85, 1.0, tMid);
+      const vEnd = 1.0 - smoothstep(0.86, 1.0, tMid);
       const speed = 0.04 + 0.96 * vStart * vEnd;
       acc += speed;
       uLut[i] = acc;
@@ -645,10 +672,10 @@ export function buildHouseRaven(
     let tRootRoll = 0;
     let tBodyY = BODY_REST_Y;
     let tBodyZ = 0;
-    let tBodyPitch = -0.42;
+    let tBodyPitch = -0.32;
     let tBodyRoll = 0;
     let tHeadZ = HEAD_REST_Z;
-    let tHeadPitch = 0.36;
+    let tHeadPitch = 0.28;
     let tHeadYaw = 0;
     let tHeadRoll = 0;
     let tWingFold = 1.0;
@@ -695,23 +722,23 @@ export function buildHouseRaven(
       tRootYaw = prep > 0.01 ? takeoffYaw : restYaw;
       yawRate = prep > 0.01 ? 4.2 : 3.0;
 
-      tBodyY = BODY_REST_Y + breathe - settle * 0.014 - prep * 0.020;
+      tBodyY = BODY_REST_Y + breathe - settle * 0.012 - prep * 0.016;
       tBodyZ = prep * 0.016;
-      tBodyPitch = -0.42 + settle * 0.14 + prep * 0.36; // lean forward like a real bird coiling to leap!
+      tBodyPitch = -0.32 + settle * 0.12 + prep * 0.28; // serious sleek diagonal posture; lean forward to leap!
 
-      tLegLPitch = settle * 0.14 + prep * 0.28;
-      tLegRPitch = settle * 0.14 + prep * 0.28;
+      tLegLPitch = settle * 0.12 + prep * 0.24;
+      tLegRPitch = settle * 0.12 + prep * 0.24;
 
       // Calm, unhurried raven sentinel gazes (holds 2.4–5.6 seconds between gentle turns!)
       nextHeadTimer -= dt;
       if (nextHeadTimer <= 0) {
         nextHeadTimer = 2.4 + rng() * 3.2;
         gazeYawTarget = (rng() - 0.5) * 1.05;
-        gazePitchTarget = -0.10 + rng() * 0.28;
-        gazeRollTarget = rng() < 0.35 ? (rng() - 0.5) * 0.34 : 0;
+        gazePitchTarget = -0.08 + rng() * 0.22;
+        gazeRollTarget = rng() < 0.30 ? (rng() - 0.5) * 0.28 : 0;
       }
       tHeadYaw = prep > 0.05 ? 0 : gazeYawTarget;
-      tHeadPitch = 0.36 + (prep > 0.05 ? -0.14 : gazePitchTarget) - prep * 0.30;
+      tHeadPitch = 0.28 + (prep > 0.05 ? -0.10 : gazePitchTarget) - prep * 0.24;
       tHeadRoll = prep > 0.05 ? 0 : gazeRollTarget;
 
       // After landing, fold wings calmly; during takeoff coil, only begin lifting wings in the last 0.45s!
