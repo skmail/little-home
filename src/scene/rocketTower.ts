@@ -612,6 +612,87 @@ export function buildRocketTower(
   // =========================================================================
   // 1. PROCEDURAL WEATHERED METAL, RUST & INTERIOR GLOW PBR MATERIALS
   // =========================================================================
+  /**
+   * Injects infinite-resolution 3D object-space procedural micro-rust, flaky paint grain,
+   * and screen-space micro-pitted normal relief directly into the fragment shader!
+   * Strictly fwidth-filtered so distance views stay shimmer-free while close-up macro zoom
+   * reveals razor-sharp iron-oxide pitting and chipped paint texture down to single pixels.
+   */
+  const applyMicroRustDetail = (mat: THREE.MeshStandardMaterial, cacheKey: string) => {
+    mat.onBeforeCompile = (shader) => {
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          varying vec3 vRocketObjPos;`
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+          vRocketObjPos = position;`
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          varying vec3 vRocketObjPos;
+          float rHash3(vec3 p) {
+            p = fract(p * 0.3183099 + vec3(0.11, 0.17, 0.23));
+            p *= 17.0;
+            return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+          }
+          float rNoise3(vec3 x) {
+            vec3 i = floor(x);
+            vec3 f = fract(x);
+            vec3 u = f * f * (3.0 - 2.0 * f);
+            return mix(
+              mix(mix(rHash3(i + vec3(0,0,0)), rHash3(i + vec3(1,0,0)), u.x),
+                  mix(rHash3(i + vec3(0,1,0)), rHash3(i + vec3(1,1,0)), u.x), u.y),
+              mix(mix(rHash3(i + vec3(0,0,1)), rHash3(i + vec3(1,0,1)), u.x),
+                  mix(rHash3(i + vec3(0,1,1)), rHash3(i + vec3(1,1,1)), u.x), u.y),
+              u.z
+            );
+          }`
+        )
+        .replace(
+          '#include <map_fragment>',
+          `#include <map_fragment>
+          float rPxScale = max(length(fwidth(vRocketObjPos)), 1e-5);
+          float rw1 = 1.0 - smoothstep(0.010, 0.032, rPxScale);
+          float rw2 = 1.0 - smoothstep(0.003, 0.011, rPxScale);
+          float rw3 = 1.0 - smoothstep(0.001, 0.004, rPxScale);
+          float rn1 = rNoise3(vRocketObjPos * 38.0);
+          float rn2 = rNoise3(vRocketObjPos * 118.0);
+          float rn3 = rNoise3(vRocketObjPos * 310.0);
+          float rMicroH = (rn1 - 0.5) * 0.50 * rw1 + (rn2 - 0.5) * 0.34 * rw2 + (rn3 - 0.5) * 0.22 * rw3;
+          // Identify rusted iron-oxide regions (R > B) vs weathered dove-grey enamel paint
+          float rWarm = clamp((diffuseColor.r - diffuseColor.b) * 4.2, 0.0, 1.0);
+          float rCrisp = rMicroH * mix(0.20, 0.62, rWarm);
+          // Crisp pitted rust mottling & subtle flaky enamel grain at infinite zoom resolution!
+          diffuseColor.rgb *= clamp(1.0 + rCrisp, 0.55, 1.42);
+          // Deepen dark oxide micro-pits and warm ochre-sienna speckles inside rust zones
+          float rPitDark = smoothstep(-0.08, -0.32, rMicroH) * rWarm;
+          float rOchreFleck = smoothstep(0.10, 0.34, rMicroH) * rWarm;
+          diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.48, 0.34, 0.26), rPitDark * 0.55);
+          diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.22, 0.94, 0.72), rOchreFleck * 0.32);`
+        )
+        .replace(
+          '#include <roughnessmap_fragment>',
+          `#include <roughnessmap_fragment>
+          roughnessFactor = clamp(roughnessFactor - rMicroH * mix(0.08, 0.18, rWarm), 0.28, 0.98);`
+        )
+        .replace(
+          '#include <normal_fragment_maps>',
+          `#include <normal_fragment_maps>
+          // Screen-space procedural micro-pitted normal relief (crisp tactile rust pores up close, zero distance noise!)
+          float rBumpAmp = mix(0.06, 0.24, rWarm) * (rw1 * 0.45 + rw2 * 0.55);
+          vec3 rGrad = vec3(dFdx(rMicroH), dFdy(rMicroH), 0.0);
+          normal = normalize(normal - rGrad * (rBumpAmp * 26.0));`
+        );
+    };
+    mat.customProgramCacheKey = () => cacheKey;
+  };
+
   const hullTex = createRocketHullTextures(track);
   const hullMat = track(
     new THREE.MeshStandardMaterial({
@@ -626,6 +707,7 @@ export function buildRocketTower(
       envMapIntensity: 0.56,
     })
   );
+  applyMicroRustDetail(hullMat, 'rocket_hull_micro_rust_v1');
 
   const finTex = createWeatheredFinTextures(track);
   const rustFinMat = track(
@@ -640,6 +722,7 @@ export function buildRocketTower(
       envMapIntensity: 0.50,
     })
   );
+  applyMicroRustDetail(rustFinMat, 'rocket_fin_micro_rust_v1');
 
   // Warm aged charcoal-bronze iron for spiral stairs, delicate handrails, window mullions & balcony struts
   const weatheredSteelMat = track(
@@ -809,13 +892,13 @@ export function buildRocketTower(
     })
   );
   finGeo.translate(0, 0, -0.08);
-  // Sculpt true aerodynamic rocket-fin taper: wide structural base/root (~0.34m) tapering smoothly
-  // to a sleek thin dorsal blade (~0.07m) at the top tip and thinner along the curved outer leading edge!
+  // Sculpt true aerodynamic rocket-fin taper matching reference_modern.jpg:
+  // sturdy base (~0.21m) tapering smoothly to a knife-sleek dorsal blade (~0.036m) at top & along outer edge!
   const finHalfZAt = (px: number, py: number): number => {
     const ty = Math.max(0, Math.min(1, (py + 0.46) / 2.84));
     const tx = Math.max(0, Math.min(1, (px - 0.72) / 0.96));
-    const heightScale = 1.38 - 1.10 * Math.pow(ty, 0.82); // 1.38x wide at base -> 0.28x thin at top!
-    const chordScale = 1.10 - 0.34 * Math.pow(tx, 1.35) * (0.35 + 0.65 * ty); // thicker at hull root, sleeker at edge
+    const heightScale = 0.92 - 0.76 * Math.pow(ty, 0.78); // 0.92x at base -> 0.16x razor-sleek at top!
+    const chordScale = 1.06 - 0.36 * Math.pow(tx, 1.25) * (0.35 + 0.65 * ty);
     return 0.124 * heightScale * chordScale;
   };
   {
@@ -1465,7 +1548,7 @@ export function buildRocketTower(
       new THREE.Vector3(hw - 0.03, railH, deckOuter - 0.03),
       new THREE.Vector3(hw - 0.03, railH, zSideIn),
     ];
-    for (const [rh, rad] of [[railH, 0.010], [railH * 0.5, 0.0068]] as Array<[number, number]>) {
+    for (const [rh, rad] of [[railH, 0.0072], [railH * 0.5, 0.0046]] as Array<[number, number]>) {
       for (let i = 0; i < railPath.length - 1; i++) {
         const p0 = railPath[i].clone().setY(rh);
         const p1 = railPath[i + 1].clone().setY(rh);
@@ -1484,7 +1567,7 @@ export function buildRocketTower(
       [hw - 0.03, zSideIn + 0.10],
     ];
     for (const [px, pz] of stanchionPts) {
-      const post = new THREE.Mesh(track(new THREE.CylinderGeometry(0.009, 0.009, railH, 8)), weatheredSteelMat);
+      const post = new THREE.Mesh(track(new THREE.CylinderGeometry(0.0062, 0.0062, railH, 8)), weatheredSteelMat);
       post.position.set(px, railH * 0.5 + 0.02, pz);
       bg.add(post);
       const basePlate = new THREE.Mesh(track(new THREE.CylinderGeometry(0.022, 0.024, 0.012, 8)), hardwareMat);
@@ -1802,20 +1885,20 @@ export function buildRocketTower(
 
     const pushPost = (th: number, rOut: number, yBase: number) => {
       const post = new THREE.Mesh(
-        track(new THREE.CylinderGeometry(0.0072, 0.0072, railH + 0.02, 6)),
+        track(new THREE.CylinderGeometry(0.0052, 0.0052, railH + 0.016, 6)),
         weatheredSteelMat
       );
       post.position.set(Math.sin(th) * rOut, yBase + railH * 0.5, Math.cos(th) * rOut);
       group.add(post);
     };
 
-    // Helper: horizontal return bars anchoring the two outer rail ends cleanly into the hull wall
+    // Helper: delicate horizontal return bars anchoring the two outer rail ends cleanly into the hull wall
     const addRailWallReturn = (th: number, yBase: number) => {
       const rIn = rocketRadiusAtY(yBase) - 0.02;
       const rOut = rocketRadiusAtY(yBase) + 0.012 + treadWidthAt(th);
       const len = rOut - rIn;
       const rMid = (rIn + rOut) * 0.5;
-      for (const [rh, rad] of [[railH, 0.010], [railH * 0.5, 0.0068]] as Array<[number, number]>) {
+      for (const [rh, rad] of [[railH, 0.0072], [railH * 0.5, 0.0046]] as Array<[number, number]>) {
         const bar = new THREE.Mesh(track(new THREE.CylinderGeometry(rad, rad, len, 6)), weatheredSteelMat);
         bar.position.set(Math.sin(th) * rMid, yBase + rh, Math.cos(th) * rMid);
         bar.rotation.order = 'YXZ';
@@ -1885,22 +1968,22 @@ export function buildRocketTower(
     }
     addRailWallReturn(upTh1, upY);
 
-    // Emit ONE unbroken continuous top rail, mid rail, and outer steel stringer!
+    // Emit ONE unbroken delicate continuous top rail, mid rail, and slim outer steel stringer!
     const railTube = new THREE.Mesh(
-      track(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(outerRailPts), 120, 0.010, 7, false)),
+      track(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(outerRailPts), 120, 0.0072, 7, false)),
       weatheredSteelMat
     );
     railTube.castShadow = true;
     group.add(railTube);
 
     const midRailTube = new THREE.Mesh(
-      track(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(midRailPts), 108, 0.0068, 6, false)),
+      track(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(midRailPts), 108, 0.0046, 6, false)),
       weatheredSteelMat
     );
     group.add(midRailTube);
 
     const strTube = new THREE.Mesh(
-      track(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(stringerPts), 120, 0.018, 7, false)),
+      track(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(stringerPts), 120, 0.0105, 7, false)),
       weatheredSteelMat
     );
     strTube.castShadow = true;
