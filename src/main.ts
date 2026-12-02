@@ -369,7 +369,7 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
       float giGain = mix(mix(0.055, 0.085, uModernLook) * shadowGuard, 0.36, uNight);
       col += gi * albedoProxy * (giGain * dioramaMask + 0.04 * uNight * (contactMask - dioramaMask));
 
-      // 3. Depth-Layered Aerial Perspective, Valley Mist & Directional Golden-Hour Sun In-Scattering
+      // 3. Depth-Layered Aerial Perspective, Valley Mist & Directional Sun In-Scattering
       float depthNear = max(vFocusBand.z - 6.8, 1.0);
       float depthSpan = smoothstep(depthNear, depthNear + 18.5, viewZ);
       float heightFog = exp(-max(worldPos.y - 0.35, 0.0) * 0.50);
@@ -379,34 +379,29 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
       vec3 sunlitMistCol = mix(vec3(0.92, 0.72, 0.46), vec3(0.13, 0.21, 0.38), uNight);
       vec3 fogCol = mix(shadowMistCol, sunlitMistCol, clamp(sunSide * 0.65 + sunAlign * 0.55, 0.0, 1.0));
       float fogAmt = depthSpan * (0.032 + 0.072 * heightFog) * dioramaMask;
-      col = mix(col, fogCol, fogAmt);
-      col += vec3(0.92, 0.62, 0.30) * sunAlign * depthSpan * heightFog * 0.052 * (1.0 - uNight * 0.85) * dioramaMask;
 
-      // Modern ultra-realistic 3-plane atmospheric depth (foreground crisp <-> midground canyon mist <-> cool Rayleigh far trees!)
       if (uModernLook > 0.5) {
-        // A) Far-plane Rayleigh aerial perspective: softly lifts & cools distant back-edge pines/hills relative to foreground!
-        float farDepth = smoothstep(vFocusBand.z - 1.5, vFocusBand.z + 11.5, viewZ);
-        float rearBias = smoothstep(1.5, -7.2, worldPos.z);
-        float aerialAmt = clamp(farDepth * 0.14 + farDepth * rearBias * 0.09, 0.0, 0.24) * dioramaMask;
-        vec3 aerialCol = mix(
-          mix(vec3(0.46, 0.57, 0.72), vec3(0.86, 0.74, 0.58), clamp(sunSide * 0.55 + sunAlign * 0.45, 0.0, 1.0)),
-          vec3(0.06, 0.10, 0.20),
+        // Brooding velvety blackish-charcoal atmospheric depth & dark valley shadow fog (zero milky white washout!)
+        vec3 darkAtmo = mix(
+          mix(vec3(0.022, 0.026, 0.034), vec3(0.055, 0.058, 0.066), clamp(sunSide * 0.55 + sunAlign * 0.35, 0.0, 1.0)),
+          vec3(0.012, 0.016, 0.028),
           uNight
         );
-        col = mix(col, aerialCol, aerialAmt * mix(1.0, 0.65, uNight));
+        // Far-plane dark charcoal depth receding the back pine ridge & outer hillside into dramatic shadow
+        float farDepth = smoothstep(vFocusBand.z - 1.2, vFocusBand.z + 11.5, viewZ);
+        float rearBias = smoothstep(1.8, -7.2, worldPos.z);
+        float darkAerialAmt = clamp(farDepth * 0.22 + farDepth * rearBias * 0.16, 0.0, 0.36) * dioramaMask;
 
-        // B) Sunlit low-altitude river-valley mist hugging the waterfalls & gorge (adds palpable humid air volume!)
-        float valleyMask = exp(-max(worldPos.y - 0.15, 0.0) * 1.05) * smoothstep(depthNear - 1.5, depthNear + 12.0, viewZ);
+        // Low-altitude moody charcoal valley depth pooling in the river gorge & shaded tree bases
+        float valleyMask = exp(-max(worldPos.y - 0.15, 0.0) * 0.95) * smoothstep(depthNear - 1.0, depthNear + 12.5, viewZ);
         float riverZone = exp(-pow((worldPos.x - 1.4) * 0.28, 2.0)) * dioramaMask;
-        vec3 valleyMistCol = mix(
-          mix(vec3(0.56, 0.69, 0.78), vec3(1.05, 0.82, 0.54), clamp(sunSide * 0.72 + sunAlign * 0.4, 0.0, 1.0)),
-          vec3(0.08, 0.14, 0.26),
-          uNight
-        );
-        float valleyAmt = valleyMask * (0.045 + 0.075 * riverZone);
-        col = mix(col, valleyMistCol, valleyAmt);
-        // Subtle Mie golden sun-shaft glow through the river valley air
-        col += vec3(1.0, 0.72, 0.38) * valleyMask * (0.04 + 0.06 * riverZone) * (0.35 + 0.65 * sunSide) * (1.0 - uNight * 0.90);
+        float darkValleyAmt = valleyMask * (0.08 + 0.10 * riverZone) * dioramaMask;
+
+        float totalDarkFog = clamp(fogAmt * 0.85 + darkAerialAmt + darkValleyAmt, 0.0, 0.46);
+        col = mix(col, darkAtmo, totalDarkFog);
+      } else {
+        col = mix(col, fogCol, fogAmt);
+        col += vec3(0.92, 0.62, 0.30) * sunAlign * depthSpan * heightFog * 0.052 * (1.0 - uNight * 0.85) * dioramaMask;
       }
 
       // 4. Silky Cinema Hexagonal DoF Composite + CoC-Coupled Radial Lateral Chromatic Aberration (outer bokeh only!)
