@@ -461,32 +461,44 @@ function createWarmOakInteriorTextures(
   const pW = size / planks;
   for (let y = 0; y < size; y++) {
     const v = y / size;
+    // Periodic coordinates along Y so wood grain tiles 100% seamlessly with zero horizontal repeat seam
+    const vyA = Math.sin(v * Math.PI * 2) * 0.95;
+    const vyB = Math.cos(v * Math.PI * 2) * 0.95;
     for (let x = 0; x < size; x++) {
       const pIdx = Math.floor(x / pW);
       const localX = (x % pW) / pW;
       const pSeed = (((Math.sin(pIdx * 19.3 + 2.7) * 43758.5453) % 1) + 1) % 1;
-      const buttV = ((v * 2.0 + pSeed * 1.7) % 1.0 + 1.0) % 1.0;
-      const seamX = 1.0 - smoothstep(0.0, 0.042, Math.min(localX, 1 - localX));
-      const seamY = 1.0 - smoothstep(0.0, 0.012, Math.min(buttV, 1 - buttV));
+      const rawBoard = v * 2.0 + pSeed * 1.7;
+      const buttV = ((rawBoard % 1.0) + 1.0) % 1.0;
+      // Crisp hairline micro-bevel plank joints (flat sanded hardwood, NOT deep embossed bricks!)
+      const seamX = 1.0 - smoothstep(0.0, 0.018, Math.min(localX, 1 - localX));
+      const seamY = 1.0 - smoothstep(0.0, 0.0055, Math.min(buttV, 1 - buttV));
       const seam = Math.max(seamX, seamY * 0.85);
 
-      const boardId = pIdx * 7 + Math.floor(v * 2.0 + pSeed * 1.7);
+      // Modulo 2 board slot so plank tone wraps seamlessly across the v=0/1 tile boundary
+      const boardSlot = ((Math.floor(rawBoard) % 2) + 2) % 2;
+      const boardId = pIdx * 7 + boardSlot;
       const bTone = (((Math.sin(boardId * 41.7 + 1.3) * 43758.5453) % 1) + 1) % 1;
-      // Realistic cathedral wood grain rings stretched along Y
-      const gBase = fbm2D(localX * 5.2 + boardId * 3.1, v * 3.2 + boardId * 1.7, 3, 211);
-      const rings = Math.sin((localX * 9.0 + gBase * 6.5) * Math.PI) * 0.5 + 0.5;
-      const fiber = fbm2D(x * 0.35 + boardId, y * 0.04, 2, 317);
+      // Realistic cathedral wood grain rings stretched smoothly along Y (seamless periodic sampling)
+      const gBase = fbm2D(localX * 4.8 + boardId * 3.1 + vyA * 0.55, vyB * 1.35 + boardId * 1.7, 3, 211);
+      const rings = Math.sin((localX * 8.5 + gBase * 5.8) * Math.PI) * 0.5 + 0.5;
+      const fiber = fbm2D(x * 0.28 + boardId, vyA * 3.6 + vyB * 3.6 + boardId * 2.1, 2, 317);
 
-      const tone = 0.72 + (bTone - 0.5) * 0.16 + (rings - 0.5) * 0.14 + (fiber - 0.5) * 0.09 - seam * 0.30;
+      const tone = 0.74 + (bTone - 0.5) * 0.14 + (rings - 0.5) * 0.12 + (fiber - 0.5) * 0.06 - seam * 0.26;
       const idx = (y * size + x) * 4;
       cImg.data[idx] = Math.max(0, Math.min(255, Math.round(tone * 246)));
       cImg.data[idx + 1] = Math.max(0, Math.min(255, Math.round(tone * 188)));
       cImg.data[idx + 2] = Math.max(0, Math.min(255, Math.round(tone * 106)));
       cImg.data[idx + 3] = 255;
 
-      heights[y * size + x] = Math.max(0, Math.min(1, 0.58 + (rings - 0.5) * 0.10 + (fiber - 0.5) * 0.08 - seam * 0.42));
+      // Flat sanded oak planks with only subtle fine wood pore micro-relief and crisp hairline seam recess
+      heights[y * size + x] = Math.max(
+        0,
+        Math.min(1, 0.62 + (rings - 0.5) * 0.022 + (fiber - 0.5) * 0.018 - seam * 0.16)
+      );
 
-      const rgh = Math.max(0, Math.min(255, Math.round((0.46 + (rings - 0.5) * 0.10 + seam * 0.36) * 255)));
+      // Natural satin-matte oiled European oak roughness directly in [0.74..0.94] (material uses roughness: 1.0)
+      const rgh = Math.max(0, Math.min(255, Math.round((0.78 + (rings - 0.5) * 0.07 + seam * 0.14) * 255)));
       rImg.data[idx] = rgh;
       rImg.data[idx + 1] = rgh;
       rImg.data[idx + 2] = rgh;
@@ -495,7 +507,7 @@ function createWarmOakInteriorTextures(
   }
   cCtx.putImageData(cImg, 0, 0);
   rCtx.putImageData(rImg, 0, 0);
-  const normCanvas = heightToNormalCanvas(heights, size, 2.2);
+  const normCanvas = heightToNormalCanvas(heights, size, 0.95);
 
   const prep = (c: HTMLCanvasElement, srgb: boolean) => {
     const tex = track(new THREE.CanvasTexture(c));
@@ -771,11 +783,11 @@ export function buildModernBuilding(
       color: 0x8f5b34,
       map: oakTex.map,
       normalMap: oakTex.normalMap,
-      normalScale: new THREE.Vector2(0.65, 0.65),
+      normalScale: new THREE.Vector2(0.32, 0.32),
       roughnessMap: oakTex.roughnessMap,
-      roughness: 0.62,
-      metalness: 0.04,
-      envMapIntensity: 0.45,
+      roughness: 0.88,
+      metalness: 0.0,
+      envMapIntensity: 0.32,
     })
   );
 
@@ -788,20 +800,20 @@ export function buildModernBuilding(
     })
   );
 
-  // Natural warm European oak plank flooring (soft organic warmth — zero orange neon cast!)
+  // Natural flat matte-satin oiled European oak plank flooring (zero wet-plastic sheen or bumpy brick depth!)
   const interiorWoodMat = track(
     new THREE.MeshStandardMaterial({
       color: 0xebd3b0,
       map: oakTex.map,
       normalMap: oakTex.normalMap,
-      normalScale: new THREE.Vector2(0.46, 0.46),
+      normalScale: new THREE.Vector2(0.18, 0.18),
       roughnessMap: oakTex.roughnessMap,
-      roughness: 0.64,
+      roughness: 1.0,
       emissive: new THREE.Color(0xd8b88c),
       emissiveMap: oakTex.map,
-      emissiveIntensity: 0.36,
-      metalness: 0.04,
-      envMapIntensity: 0.36,
+      emissiveIntensity: 0.34,
+      metalness: 0.0,
+      envMapIntensity: 0.22,
     })
   );
 
