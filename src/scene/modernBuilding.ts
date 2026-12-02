@@ -9,6 +9,7 @@ import type { ProceduralTextureSet } from './textures';
 import { createCrossedLeafGeo } from './architecture';
 import { buildCastleBotanicalIvy } from './botanicalIvy';
 import { applyTriplanarPBR, createFracturedRockGeo } from './triplanarPBR';
+import { buildHouseRaven, type RavenPerch } from './raven';
 
 export interface ModernBuildingHandle {
   group: THREE.Group;
@@ -2114,6 +2115,23 @@ export function buildModernBuilding(
   mergeStaticGroupByMaterial(group, track, waterExcl);
 
   // =========================================================================
+  // 8a. ARTICULATED 3D RAVEN WALKING LEDGES & SOARING ACROSS THE ISLAND
+  // =========================================================================
+  const ravenPerches: RavenPerch[] = [
+    // 0: Level-2 front-left green-roof concrete coping (sunlit walkable strip clear of ivy!)
+    { start: [-1.62, 2.84, 1.165], end: [-0.94, 2.84, 1.165], initT: 0.44, yaw: 0.22, outward: [-0.20, 0.98], name: 'L2_front_coping' },
+    // 1: Right-Wing cantilevered green-roof front coping overlooking the river & stone bridge
+    { start: [1.38, 2.98, 2.39], end: [1.94, 2.98, 2.39], initT: 0.50, yaw: -0.25, outward: [0.28, 0.96], name: 'RW_roof_coping' },
+    // 2: Penthouse highest crown green-roof front coping surveying the entire island
+    { start: [0.34, 3.72, -0.215], end: [1.24, 3.72, -0.215], initT: 0.45, yaw: 0.16, outward: [0.15, 0.99], name: 'Penthouse_coping' },
+    // 3: Level-2 west green-roof concrete coping (long walkable west parapet overlooking the pines!)
+    { start: [-2.305, 2.84, -1.25], end: [-2.305, 2.84, 0.42], initT: 0.55, yaw: -Math.PI * 0.48, outward: [-0.98, 0.18], name: 'L2_west_coping' },
+    // 4: Level-2 west curved balcony steel handrail (playful little hops along the rail!)
+    { start: [-2.30, 1.922, -0.92], end: [-2.30, 1.922, 0.25], initT: 0.56, yaw: -Math.PI * 0.46, outward: [-0.98, 0.20], isRail: true, name: 'L2_west_rail' },
+  ];
+  const houseRaven = buildHouseRaven(group, ravenPerches, track, 7331);
+
+  // =========================================================================
   // 8b. SCULPTED NATURAL STEPPING STONES & MOSS PEBBLES LEADING TO STONE BRIDGE
   // =========================================================================
   {
@@ -2242,10 +2260,11 @@ export function buildModernBuilding(
       foyerLight.intensity = 0.24 + nightE * 1.65;
       foyerLight.distance = 4.2 + nightE * 2.2;
     },
-    update: (time: number, _dt: number) => {
+    update: (time: number, dt: number) => {
       const breathe = 1.0 + Math.sin(time * 1.6) * 0.012;
       livingLight.intensity = (0.32 + nightAmt * 2.05) * breathe;
       rightWingLight.intensity = (0.30 + nightAmt * 1.75) * breathe;
+      houseRaven.update(time, dt);
     },
   };
 }
