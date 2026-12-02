@@ -496,6 +496,16 @@ export function buildModernBuilding(
     })
   );
 
+  // Deep matte interior hallway shadow backing inside recessed open doorway frames
+  const hallwayRecessMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0x1d1c1a,
+      roughness: 0.95,
+      metalness: 0.02,
+      envMapIntensity: 0.10,
+    })
+  );
+
   // Recessed warm-white 2900K architectural ceiling downlight discs & linear cove LED strips
   const downlightMat = track(
     new THREE.MeshStandardMaterial({
@@ -592,97 +602,99 @@ export function buildModernBuilding(
   };
 
   /**
-   * Architectural flush oiled-walnut interior passage door mounted on a Z = const wall face (facing `dirZ` = +1 or -1).
-   * Features dark anodized shadow-gap jambs/header, recessed walnut leaf with crisp relief panel stiles,
-   * slim brushed-brass escutcheon & lever handle, and ZERO coplanar face overlaps!
+   * Builds an interior wall along Z (`z0..z1`) with a REAL cut-out open doorway framed by crisp dark anodized steel
+   * jambs and header (NO closed door leaf — clean open architectural pass-through frame, ZERO coplanar overlaps!).
    */
-  const addInteriorDoorZ = (
-    xCenter: number,
-    floorY: number,
-    zFace: number,
+  const addWallWithOpenDoorFrameZ = (
+    x0: number,
+    y0: number,
+    z0: number,
+    x1: number,
+    y1: number,
+    z1: number,
+    wallMat: THREE.Material,
+    doorXCenter: number,
     doorW: number,
     doorH: number,
-    dirZ: 1 | -1 = 1
+    opts: { dirZ?: 1 | -1; recessedPocket?: boolean } = {}
   ) => {
-    const jW = 0.028; // dark steel jamb width
-    const jD = 0.026; // projection proud of wall
+    const dirZ = opts.dirZ ?? 1;
+    const jW = 0.026;
     const hw = doorW * 0.5;
-    const zNear = zFace + dirZ * 0.002;
-    const zJambFar = zFace + dirZ * (0.002 + jD);
-    const z0J = Math.min(zNear, zJambFar);
-    const z1J = Math.max(zNear, zJambFar);
-    // Left & right vertical dark anodized door jambs + top header (clean 2mm separation at corners!)
-    addBox(xCenter - hw - jW, floorY, z0J, xCenter - hw, floorY + doorH, z1J, steelMat, false, true);
-    addBox(xCenter + hw, floorY, z0J, xCenter + hw + jW, floorY + doorH, z1J, steelMat, false, true);
-    addBox(xCenter - hw - jW, floorY + doorH + 0.002, z0J, xCenter + hw + jW, floorY + doorH + jW, z1J, steelMat, false, true);
-    // Recessed solid oiled-walnut door leaf (clean 4mm shadow gap inside jambs!)
-    const l0 = Math.min(zFace + dirZ * 0.003, zFace + dirZ * 0.021);
-    const l1 = Math.max(zFace + dirZ * 0.003, zFace + dirZ * 0.021);
-    const lx0 = xCenter - hw + 0.004;
-    const lx1 = xCenter + hw - 0.004;
-    addBox(lx0, floorY + 0.003, l0, lx1, floorY + doorH - 0.004, l1, walnutDoorMat, false, true);
-    // Subtle vertical architectural batten stiles on walnut door leaf (depth +6mm proud of leaf -> zero coplanar!)
-    const b0 = Math.min(zFace + dirZ * 0.023, zFace + dirZ * 0.029);
-    const b1 = Math.max(zFace + dirZ * 0.023, zFace + dirZ * 0.029);
-    const insetX = Math.min(0.055, doorW * 0.16);
-    addBox(lx0 + insetX, floorY + 0.036, b0, lx1 - insetX, floorY + 0.052, b1, walnutDoorMat, false, true);
-    addBox(lx0 + insetX, floorY + doorH - 0.056, b0, lx1 - insetX, floorY + doorH - 0.040, b1, walnutDoorMat, false, true);
-    // Brushed-brass architectural escutcheon backplate + lever handle on latch side (+X side of leaf)
-    const hY = floorY + doorH * 0.44;
-    const hX = lx1 - Math.min(0.065, doorW * 0.18);
-    const e0 = Math.min(zFace + dirZ * 0.023, zFace + dirZ * 0.029);
-    const e1 = Math.max(zFace + dirZ * 0.023, zFace + dirZ * 0.029);
-    addBox(hX - 0.011, hY - 0.042, e0, hX + 0.011, hY + 0.042, e1, brassHardwareMat, false, false);
-    const n0 = Math.min(zFace + dirZ * 0.031, zFace + dirZ * 0.045);
-    const n1 = Math.max(zFace + dirZ * 0.031, zFace + dirZ * 0.045);
-    addBox(hX - 0.006, hY - 0.006, n0, hX + 0.006, hY + 0.006, n1, brassHardwareMat, false, false);
-    const lv0 = Math.min(zFace + dirZ * 0.047, zFace + dirZ * 0.057);
-    const lv1 = Math.max(zFace + dirZ * 0.047, zFace + dirZ * 0.057);
-    addBox(hX - 0.068, hY - 0.007, lv0, hX + 0.010, hY + 0.007, lv1, brassHardwareMat, false, false);
+    const dx0 = doorXCenter - hw;
+    const dx1 = doorXCenter + hw;
+    const dTop = y0 + doorH;
+    // Wall split cleanly into Left, Right, and Top lintel segments around the open doorway
+    if (dx0 - jW - 0.002 > x0 + 0.005) {
+      addBox(x0, y0, z0, dx0 - jW - 0.002, y1, z1, wallMat, false, true);
+    }
+    if (x1 > dx1 + jW + 0.007) {
+      addBox(dx1 + jW + 0.002, y0, z0, x1, y1, z1, wallMat, false, true);
+    }
+    if (y1 > dTop + jW + 0.005) {
+      addBox(dx0 - jW, dTop + jW + 0.002, z0, dx1 + jW, y1, z1, wallMat, false, true);
+    }
+    // Full-depth dark anodized steel open doorway frame (slightly proud by 4mm on room side for crisp shadow line!)
+    const fz0 = dirZ === -1 ? z0 - 0.004 : z0 + 0.002;
+    const fz1 = dirZ === 1 ? z1 + 0.004 : z1 - 0.002;
+    addBox(dx0 - jW, y0, fz0, dx0, dTop, fz1, steelMat, false, true);
+    addBox(dx1, y0, fz0, dx1 + jW, dTop, fz1, steelMat, false, true);
+    addBox(dx0 - jW, dTop + 0.002, fz0, dx1 + jW, dTop + jW, fz1, steelMat, false, true);
+    // Optional deep shadowed hallway pocket at back of opening when wall backs onto an exterior concrete shear wall
+    if (opts.recessedPocket) {
+      const bz0 = dirZ === 1 ? z0 + 0.003 : z1 - 0.011;
+      const bz1 = dirZ === 1 ? z0 + 0.011 : z1 - 0.003;
+      addBox(dx0 + 0.002, y0 + 0.002, bz0, dx1 - 0.002, dTop - 0.002, bz1, hallwayRecessMat, false, false);
+    }
   };
 
   /**
-   * Architectural flush oiled-walnut interior passage door mounted on an X = const wall face (facing `dirX` = +1 or -1).
+   * Builds an interior wall along X (`x0..x1`) with a REAL cut-out open doorway framed by crisp dark anodized steel
+   * jambs and header (NO closed door leaf — clean open architectural pass-through frame, ZERO coplanar overlaps!).
    */
-  const addInteriorDoorX = (
-    zCenter: number,
-    floorY: number,
-    xFace: number,
+  const addWallWithOpenDoorFrameX = (
+    x0: number,
+    y0: number,
+    z0: number,
+    x1: number,
+    y1: number,
+    z1: number,
+    wallMat: THREE.Material,
+    doorZCenter: number,
     doorW: number,
     doorH: number,
-    dirX: 1 | -1 = 1
+    opts: { dirX?: 1 | -1; recessedPocket?: boolean; floorY?: number } = {}
   ) => {
-    const jW = 0.028;
-    const jD = 0.026;
+    const dirX = opts.dirX ?? 1;
+    const jW = 0.026;
     const hw = doorW * 0.5;
-    const xNear = xFace + dirX * 0.002;
-    const xJambFar = xFace + dirX * (0.002 + jD);
-    const x0J = Math.min(xNear, xJambFar);
-    const x1J = Math.max(xNear, xJambFar);
-    addBox(x0J, floorY, zCenter - hw - jW, x1J, floorY + doorH, zCenter - hw, steelMat, false, true);
-    addBox(x0J, floorY, zCenter + hw, x1J, floorY + doorH, zCenter + hw + jW, steelMat, false, true);
-    addBox(x0J, floorY + doorH + 0.002, zCenter - hw - jW, x1J, floorY + doorH + jW, zCenter + hw + jW, steelMat, false, true);
-    const l0 = Math.min(xFace + dirX * 0.003, xFace + dirX * 0.021);
-    const l1 = Math.max(xFace + dirX * 0.003, xFace + dirX * 0.021);
-    const lz0 = zCenter - hw + 0.004;
-    const lz1 = zCenter + hw - 0.004;
-    addBox(l0, floorY + 0.003, lz0, l1, floorY + doorH - 0.004, lz1, walnutDoorMat, false, true);
-    const b0 = Math.min(xFace + dirX * 0.023, xFace + dirX * 0.029);
-    const b1 = Math.max(xFace + dirX * 0.023, xFace + dirX * 0.029);
-    const insetZ = Math.min(0.055, doorW * 0.16);
-    addBox(b0, floorY + 0.036, lz0 + insetZ, b1, floorY + 0.052, lz1 - insetZ, walnutDoorMat, false, true);
-    addBox(b0, floorY + doorH - 0.056, lz0 + insetZ, b1, floorY + doorH - 0.040, lz1 - insetZ, walnutDoorMat, false, true);
-    const hY = floorY + doorH * 0.44;
-    const hZ = lz1 - Math.min(0.065, doorW * 0.18);
-    const e0 = Math.min(xFace + dirX * 0.023, xFace + dirX * 0.029);
-    const e1 = Math.max(xFace + dirX * 0.023, xFace + dirX * 0.029);
-    addBox(e0, hY - 0.042, hZ - 0.011, e1, hY + 0.042, hZ + 0.011, brassHardwareMat, false, false);
-    const n0 = Math.min(xFace + dirX * 0.031, xFace + dirX * 0.045);
-    const n1 = Math.max(xFace + dirX * 0.031, xFace + dirX * 0.045);
-    addBox(n0, hY - 0.006, hZ - 0.006, n1, hY + 0.006, hZ + 0.006, brassHardwareMat, false, false);
-    const lv0 = Math.min(xFace + dirX * 0.047, xFace + dirX * 0.057);
-    const lv1 = Math.max(xFace + dirX * 0.047, xFace + dirX * 0.057);
-    addBox(lv0, hY - 0.007, hZ - 0.068, lv1, hY + 0.007, hZ + 0.010, brassHardwareMat, false, false);
+    const dz0 = doorZCenter - hw;
+    const dz1 = doorZCenter + hw;
+    const dBot = opts.floorY ?? y0;
+    const dTop = dBot + doorH;
+    // Wall split cleanly into Rear, Front, Bottom sill (if dBot > y0), and Top lintel around the open doorway
+    if (dz0 - jW - 0.002 > z0 + 0.005) {
+      addBox(x0, y0, z0, x1, y1, dz0 - jW - 0.002, wallMat, false, true);
+    }
+    if (z1 > dz1 + jW + 0.007) {
+      addBox(x0, y0, dz1 + jW + 0.002, x1, y1, z1, wallMat, false, true);
+    }
+    if (dBot > y0 + 0.005) {
+      addBox(x0, y0, dz0 - jW, x1, dBot - 0.002, dz1 + jW, wallMat, false, true);
+    }
+    if (y1 > dTop + jW + 0.005) {
+      addBox(x0, dTop + jW + 0.002, dz0 - jW, x1, y1, dz1 + jW, wallMat, false, true);
+    }
+    const fx0 = dirX === -1 ? x0 - 0.004 : x0 + 0.002;
+    const fx1 = dirX === 1 ? x1 + 0.004 : x1 - 0.002;
+    addBox(fx0, dBot, dz0 - jW, fx1, dTop, dz0, steelMat, false, true);
+    addBox(fx0, dBot, dz1, fx1, dTop, dz1 + jW, steelMat, false, true);
+    addBox(fx0, dTop + 0.002, dz0 - jW, fx1, dTop + jW, dz1 + jW, steelMat, false, true);
+    if (opts.recessedPocket) {
+      const bx0 = dirX === 1 ? x0 + 0.003 : x1 - 0.011;
+      const bx1 = dirX === 1 ? x0 + 0.011 : x1 - 0.003;
+      addBox(bx0, dBot + 0.002, dz0 + 0.002, bx1, dTop - 0.002, dz1 - 0.002, hallwayRecessMat, false, false);
+    }
   };
 
   // Helper: green-roof parapet tray with dark anodized aluminum top drip-edge coping cap!
@@ -878,14 +890,14 @@ export function buildModernBuilding(
   // Rear concrete shear walls
   addBox(-2.02, 0.342, -1.60, -1.72, 1.376, -1.32, concreteMat);
   addBox(-1.718, 0.342, -1.58, 0.312, 1.376, -1.36, darkConcreteMat);
-  // Clean minimalist lower-floor architectural gallery space (strictly inside curtain walls, ZERO coplanar overlaps!)
+  // Clean minimalist lower-floor architectural gallery space with real open framed doorway (NO door slab!)
   addBox(-1.70, 0.345, -1.35, 0.28, 0.372, 0.72, lowerInteriorMat, false, true);
-  addBox(-1.70, 0.376, -1.35, 0.28, 1.318, -1.26, lowerInteriorMat, false, true);
+  addWallWithOpenDoorFrameZ(-1.70, 0.376, -1.35, 0.28, 1.318, -1.26, lowerInteriorMat, -0.56, 0.44, 0.84, {
+    dirZ: 1,
+    recessedPocket: true,
+  });
   // Architectural baseboard shadow reveal & recessed ceiling wash strip in lower studio
   addBox(-1.68, 1.322, -1.24, 0.22, 1.366, 0.62, lowerInteriorMat, false, false);
-  // Architectural oiled-walnut interior passage doors connecting Ground Studio to rear hall & entry foyer!
-  addInteriorDoorZ(-0.56, 0.375, -1.260, 0.44, 0.84, 1);
-  addInteriorDoorX(-0.18, 0.375, 0.326, 0.42, 0.84, -1);
   // Lower-floor architectural glazing + operable courtyard sliding glass door (+Z face), cleanly butt-jointed!
   addSlidingCurtainWallX(-1.314, 0.614, 0.342, 1.376, -1.86, 3, { mullionW: 0.034 });
   addSlidingCurtainWallZ(-1.714, 0.28, 0.342, 1.376, 0.80, 3, { mullionW: 0.034, doorBay: 1, doorSlide: -0.14 });
@@ -902,16 +914,19 @@ export function buildModernBuilding(
   // Exterior architectural fair-faced concrete rear shear wall + right cheek wall sealing Level 2 cleanly from behind!
   addBox(-2.14, 1.564, -1.96, 0.618, 2.474, -1.804, concreteMat);
   addBox(0.444, 1.564, -1.800, 0.618, 2.474, -1.254, darkConcreteMat);
-  // Clean open minimalist warm oak interior floor, soft alabaster plaster walls & cove ceiling (ZERO coplanar faces!)
+  // Clean open minimalist warm oak interior floor, soft alabaster plaster walls with open framed portals (NO door slabs!)
   addBox(-1.990, 1.564, -1.794, 0.436, 1.592, 0.850, interiorWoodMat, false, true);
-  addBox(-1.990, 1.596, -1.794, 0.314, 2.416, -1.66, interiorWallMat, false, true);
-  addBox(0.320, 1.596, -1.656, 0.436, 2.416, 0.72, interiorWallMat, false, true);
+  addWallWithOpenDoorFrameZ(-1.990, 1.596, -1.794, 0.314, 2.416, -1.66, interiorWallMat, -0.14, 0.44, 0.74, {
+    dirZ: 1,
+    recessedPocket: true,
+  });
+  addWallWithOpenDoorFrameX(0.320, 1.596, -1.656, 0.436, 2.416, 0.72, interiorWallMat, -0.24, 0.46, 0.74, {
+    dirX: -1,
+    recessedPocket: true,
+  });
   addBox(-1.990, 2.420, -1.794, 0.436, 2.468, 0.850, interiorWallMat, false, false);
-  // Architectural vertical acoustic oak slat accent panel along rear feature wall + interior passage doors!
+  // Architectural vertical acoustic oak slat accent panel along rear feature wall
   addAcousticSlatsZ(-1.82, -0.58, 1.602, 2.410, -1.654, 16);
-  // Flush walnut rear gallery door (+Z) & stairwell hallway door (-X) connecting Level-2 to the central core!
-  addInteriorDoorZ(-0.14, 1.595, -1.660, 0.44, 0.75, 1);
-  addInteriorDoorX(-0.24, 1.595, 0.320, 0.46, 0.75, -1);
   // Subtle slim interior steel structural post inside room for architectural depth
   addBox(-0.62, 1.596, -0.58, -0.54, 2.416, -0.50, steelMat);
   // Warm architectural recessed ceiling downlights + linear cove wash bar
@@ -959,9 +974,13 @@ export function buildModernBuilding(
   // Entry concrete threshold landing slab (cleanly outside lower slab x=0.314 & rear core z=-0.886!) + +X cheek wall
   addBox(0.320, 0.166, -0.882, 1.28, 0.30, 1.22, concreteMat);
   addBox(1.204, 0.304, -0.880, 1.28, 1.556, 0.880, darkConcreteMat);
-  // Soft warm alabaster recessed entry foyer walls & ceiling (cleanly inset from entry portal frame & exterior walls)
+  // Soft warm alabaster recessed entry foyer walls & ceiling (with REAL walk-through open doorway frame to studio!)
   addBox(0.326, 0.304, -0.878, 1.196, 1.394, -0.72, interiorWallMat, false, true);
-  addBox(0.326, 0.304, -0.716, 0.376, 1.394, 0.88, interiorWallMat, false, true);
+  addWallWithOpenDoorFrameX(0.326, 0.304, -0.716, 0.376, 1.394, 0.88, interiorWallMat, -0.18, 0.42, 0.84, {
+    dirX: -1,
+    recessedPocket: false,
+    floorY: 0.375,
+  });
   addBox(1.124, 0.304, -0.716, 1.196, 1.394, 0.88, interiorWallMat, false, true);
   addBox(0.340, 1.400, -0.82, 1.196, 1.472, 0.790, interiorWallMat, false, false);
   // Sleek cantilevered interior timber staircase treads visible inside central foyer core!
@@ -1041,14 +1060,16 @@ export function buildModernBuilding(
   addBox(0.96, 1.56, -0.22, 2.54, 1.74, 2.74, concreteMat);
   addBox(0.96, 1.744, -0.18, 1.18, 2.634, 2.02, concreteMat);
   addBox(1.184, 1.744, -0.22, 2.50, 2.634, -0.04, darkConcreteMat);
-  // Clean open minimalist warm-oak Right-Wing lounge interior (strictly inside curtain walls, ZERO coplanar faces!)
+  // Clean open minimalist warm-oak Right-Wing lounge interior with open framed stairwell portal (NO door slab!)
   addBox(1.186, 1.744, -0.034, 2.390, 1.772, 1.970, interiorWoodMat, false, true);
-  addBox(1.186, 1.776, 0.084, 1.26, 2.576, 1.964, interiorWallMat, false, true);
+  addWallWithOpenDoorFrameX(1.186, 1.776, 0.084, 1.26, 2.576, 1.964, interiorWallMat, 1.04, 0.46, 0.72, {
+    dirX: 1,
+    recessedPocket: true,
+  });
   addBox(1.186, 1.776, -0.034, 2.390, 2.576, 0.080, interiorWallMat, false, true);
   addBox(1.186, 2.580, -0.034, 2.390, 2.628, 1.970, interiorWallMat, false, false);
-  // Vertical acoustic oak slats along back wall of right wing + stairwell passage door on left wall (+X)!
+  // Vertical acoustic oak slats along back wall of right wing
   addAcousticSlatsZ(1.36, 2.34, 1.782, 2.564, 0.086, 12);
-  addInteriorDoorX(1.04, 1.775, 1.260, 0.46, 0.74, 1);
   for (const [lx, lz] of [[1.62, 1.05], [2.14, 1.05]]) {
     const dl = new THREE.Mesh(track(new THREE.CylinderGeometry(0.050, 0.050, 0.018, 10)), downlightMat);
     dl.position.set(lx, 2.570, lz);
@@ -1081,12 +1102,13 @@ export function buildModernBuilding(
   addBox(-0.05, 2.869, -1.556, 0.340, 3.436, -0.40, steelMat);
   // Warm oak penthouse floor strictly inside curtain walls & above plinth (ZERO coplanar overlap!)
   addBox(0.346, 2.872, -1.552, 1.530, 2.898, -0.490, interiorWoodMat, false, true);
-  // Interior soft alabaster plaster walls & ceiling cleanly separated from exterior steel & curtain wall tracks
-  addBox(0.346, 2.902, -1.552, 1.530, 3.376, -1.44, interiorWallMat, false, true);
+  // Interior soft alabaster plaster walls & ceiling with open framed stair-core doorway (NO door slab!)
+  addWallWithOpenDoorFrameZ(0.346, 2.902, -1.552, 1.530, 3.376, -1.44, interiorWallMat, 0.96, 0.36, 0.42, {
+    dirZ: 1,
+    recessedPocket: true,
+  });
   addBox(0.346, 2.902, -1.436, 0.430, 3.376, -0.490, interiorWallMat, false, true);
   addBox(0.346, 3.380, -1.552, 1.530, 3.428, -0.490, interiorWallMat, false, false);
-  // Flush walnut penthouse access door connecting directly to the stair core!
-  addInteriorDoorZ(0.96, 2.901, -1.440, 0.36, 0.43, 1);
   // Operable sliding glass terrace doors — clean corner butt joint at (1.58, -0.44)
   addSlidingCurtainWallZ(0.346, 1.530, 2.869, 3.436, -0.44, 3, { mullionW: 0.032, doorBay: 1, doorSlide: -0.14 });
   addSlidingCurtainWallX(-1.552, -0.490, 2.869, 3.436, 1.58, 2, { mullionW: 0.032 });
