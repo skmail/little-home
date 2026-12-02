@@ -793,12 +793,12 @@ export function buildModernBuilding(
   // =========================================================================
   // 3. MAIN SECOND-FLOOR CANTILEVERED LEFT VOLUME (OPEN OAK INTERIOR + SLIDING PATIO DOORS + GREEN ROOF)
   // =========================================================================
-  addBox(-2.34, 1.38, -1.96, 0.58, 1.56, 1.18, concreteMat);
+  addBox(-2.34, 1.38, -1.96, 0.618, 1.56, 1.18, concreteMat);
   // Crisp steel corner structural column (strictly between concrete slab 1.56 and fascia 2.48!)
   addBox(-2.22, 1.564, 0.90, -2.02, 2.474, 1.10, steelMat);
   // Exterior architectural fair-faced concrete rear shear wall + right cheek wall sealing Level 2 cleanly from behind!
-  addBox(-2.14, 1.564, -1.96, 0.58, 2.474, -1.804, concreteMat);
-  addBox(0.444, 1.564, -1.800, 0.58, 2.474, -1.254, darkConcreteMat);
+  addBox(-2.14, 1.564, -1.96, 0.618, 2.474, -1.804, concreteMat);
+  addBox(0.444, 1.564, -1.800, 0.618, 2.474, -1.254, darkConcreteMat);
   // Clean open minimalist warm oak interior floor, soft alabaster plaster walls & cove ceiling (ZERO coplanar faces!)
   addBox(-1.990, 1.564, -1.794, 0.436, 1.592, 0.850, interiorWoodMat, false, true);
   addBox(-1.990, 1.596, -1.794, 0.314, 2.416, -1.66, interiorWallMat, false, true);
@@ -839,13 +839,19 @@ export function buildModernBuilding(
   addGreenRoofTray(-2.34, -1.98, 0.60, 1.20, 2.582, 2.84, 0.15, 1.15);
 
   // =========================================================================
-  // 4. CENTRAL RECESSED ENTRY CORE + ARCHITECTURAL PIVOT FRONT DOOR + SINGLE ENTRY STEP
+  // 4. CENTRAL RECESSED ENTRY CORE + GROUNDED REAR STAIR TOWER + PIVOT FRONT DOOR
   // =========================================================================
-  // Central dark anodized core strictly between Level-2 (x <= 0.60) and Right-Wing (x >= 0.96) — zero overlap!
-  addBox(0.602, 1.482, -1.25, 0.958, 2.68, 0.98, steelMat);
-  // Entry concrete threshold landing slab (cleanly outside lower concrete slab x=0.314!) + exterior rear & +X shear walls!
-  addBox(0.320, 0.166, -0.95, 1.28, 0.30, 1.22, concreteMat);
-  addBox(0.320, 0.304, -1.25, 1.28, 1.476, -0.884, darkConcreteMat);
+  // Monolithic ground-to-penthouse architectural concrete stair/service core supporting the penthouse & right wing!
+  //   Lower base grounded deep into hillside (split cleanly under Level-2 slab at x=0.62 -> ZERO coplanar faces!)
+  addBox(0.320, -0.85, -1.96, 0.618, 1.376, -0.886, darkConcreteMat);
+  addBox(0.624, -0.85, -1.96, 1.62, 1.556, -0.886, darkConcreteMat);
+  addBox(1.284, -0.85, -0.880, 1.62, 1.556, -0.264, darkConcreteMat);
+  //   Upper concrete core shaft rising cleanly from Level-2 up to the Penthouse plinth (y = 1.560..2.838)
+  addBox(0.624, 1.560, -1.96, 1.62, 2.838, -0.264, darkConcreteMat);
+  // Front dark anodized stairwell core tucked cleanly between Level-2 (x<=0.62) & Right-Wing (x>=0.94, y<=2.64)
+  addBox(0.624, 1.482, -0.258, 0.936, 2.636, 0.98, steelMat);
+  // Entry concrete threshold landing slab (cleanly outside lower slab x=0.314 & rear core z=-0.886!) + +X cheek wall
+  addBox(0.320, 0.166, -0.882, 1.28, 0.30, 1.22, concreteMat);
   addBox(1.204, 0.304, -0.880, 1.28, 1.556, 0.880, darkConcreteMat);
   // Soft warm alabaster recessed entry foyer walls & ceiling (cleanly inset from entry portal frame & exterior walls)
   addBox(0.326, 0.304, -0.878, 1.196, 1.394, -0.72, interiorWallMat, false, true);
@@ -959,26 +965,24 @@ export function buildModernBuilding(
 
   // =========================================================================
   // 6. TOP PENTHOUSE CLERESTORY PAVILION + SLIDING TERRACE DOOR + THIRD GREEN ROOF
-  //    Elevated cleanly ABOVE Level-2's coping (y = 2.84) with ZERO coplanar overlap!
+  //    Bears 100% squarely on Level-2 + grounded Concrete Core Tower (ZERO floating overhangs or detached trays!)
   // =========================================================================
-  // Raised dark-anodized plinth base lifting the penthouse floor cleanly above Level-2's parapet coping (2.84 -> 2.865)
-  addBox(-0.05, 2.842, -2.28, 1.90, 2.865, -0.38, steelMat);
+  // Raised dark-anodized plinth base flush with rear concrete shear walls (z = -1.96, x = -0.05..1.62)
+  addBox(-0.05, 2.842, -1.96, 1.62, 2.865, -0.38, steelMat);
   // Exterior structural rear & left dark steel walls starting cleanly above plinth (2.869..3.436)
-  addBox(-0.05, 2.869, -2.28, 1.90, 3.436, -1.682, steelMat);
-  addBox(-0.05, 2.869, -1.676, 0.340, 3.436, -0.40, steelMat);
+  addBox(-0.05, 2.869, -1.96, 1.62, 3.436, -1.562, steelMat);
+  addBox(-0.05, 2.869, -1.556, 0.340, 3.436, -0.40, steelMat);
   // Warm oak penthouse floor strictly inside curtain walls & above plinth (ZERO coplanar overlap!)
-  addBox(0.346, 2.872, -1.672, 1.810, 2.898, -0.490, interiorWoodMat, false, true);
+  addBox(0.346, 2.872, -1.552, 1.530, 2.898, -0.490, interiorWoodMat, false, true);
   // Interior soft alabaster plaster walls & ceiling cleanly separated from exterior steel & curtain wall tracks
-  addBox(0.346, 2.902, -1.672, 1.810, 3.376, -1.56, interiorWallMat, false, true);
-  addBox(0.346, 2.902, -1.556, 0.430, 3.376, -0.490, interiorWallMat, false, true);
-  addBox(0.346, 3.380, -1.672, 1.810, 3.428, -0.490, interiorWallMat, false, false);
-  // Operable sliding glass terrace doors — clean corner butt joint at (1.86, -0.44)
-  addSlidingCurtainWallZ(0.346, 1.810, 2.869, 3.436, -0.44, 3, { mullionW: 0.032, doorBay: 1, doorSlide: -0.08 });
-  addSlidingCurtainWallX(-1.672, -0.490, 2.869, 3.436, 1.86, 2, { mullionW: 0.032 });
-  // Top penthouse green roof tray seated cleanly above walls at y = 3.442..3.72
-  addGreenRoofTray(-0.28, -2.54, 2.18, -0.18, 3.442, 3.72, 0.15, 1.25);
-  // Rear-right secondary green roof terrace placed strictly OUTSIDE penthouse right glass wall (x >= 1.92)!
-  addGreenRoofTray(1.92, -1.78, 2.58, -0.28, 2.98, 3.24, 0.12, 0.8);
+  addBox(0.346, 2.902, -1.552, 1.530, 3.376, -1.44, interiorWallMat, false, true);
+  addBox(0.346, 2.902, -1.436, 0.430, 3.376, -0.490, interiorWallMat, false, true);
+  addBox(0.346, 3.380, -1.552, 1.530, 3.428, -0.490, interiorWallMat, false, false);
+  // Operable sliding glass terrace doors — clean corner butt joint at (1.58, -0.44)
+  addSlidingCurtainWallZ(0.346, 1.530, 2.869, 3.436, -0.44, 3, { mullionW: 0.032, doorBay: 1, doorSlide: -0.08 });
+  addSlidingCurtainWallX(-1.552, -0.490, 2.869, 3.436, 1.58, 2, { mullionW: 0.032 });
+  // Top penthouse green roof tray seated cleanly above walls at y = 3.442..3.72 with balanced architectural eaves
+  addGreenRoofTray(-0.26, -2.16, 1.84, -0.18, 3.442, 3.72, 0.15, 1.25);
 
   // =========================================================================
   // 7. FINE VELVETY GREEN ROOF MEADOWS + 3D SCULPTED VEINED BOTANICAL IVY DRAPES!
