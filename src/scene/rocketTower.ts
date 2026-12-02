@@ -1310,6 +1310,140 @@ export function buildRocketTower(
   // Upper-left viewing balcony bulkhead door with glowing machined porthole (theta = -1.46, sill flush at y=4.02!)
   addHatchDoor(4.34, -1.46, 0.38, 0.60, { portholeGlow: true });
 
+  // Caged marine brass bulkhead porch sconce lamps beside the lower entry & mid-right stairwell doors!
+  const addBulkheadSconce = (y: number, theta: number) => {
+    const base = new THREE.CylinderGeometry(0.036, 0.042, 0.024, 12);
+    base.rotateX(Math.PI * 0.5);
+    addHullLocalMesh(base, hardwareMat, y, theta, 0, 0, 0.010, false);
+    const bulb = new THREE.SphereGeometry(0.024, 10, 8);
+    bulb.scale(1, 1.15, 0.85);
+    addHullLocalMesh(bulb, windowGlowMat, y, theta, 0, 0, 0.032, false);
+    const cageRing = new THREE.TorusGeometry(0.028, 0.004, 6, 12);
+    addHullLocalMesh(cageRing, hardwareMat, y, theta, 0, 0, 0.036, false);
+    const hood = new THREE.SphereGeometry(0.034, 10, 6, 0, Math.PI * 2, 0, Math.PI * 0.45);
+    hood.rotateX(-Math.PI * 0.15);
+    addHullLocalMesh(hood, weatheredSteelMat, y, theta, 0, 0.014, 0.028, false);
+  };
+  addBulkheadSconce(1.66, 0.16);  // beside lower front entry door
+  addBulkheadSconce(2.60, 0.12);  // beside mid-right stairwell door
+
+  // =========================================================================
+  // 4b. LOWER FRONT RIVETED STEEL ENTRY PORCH & 5-STEP STAIR TO GARDEN PATH
+  //     (Bridges cleanly from the fieldstone garden steps up to the lower entry door at y = 1.00!)
+  // =========================================================================
+  {
+    const entryAng = -0.18;
+    const porchY = 1.00;
+    const rHullP = rocketRadiusAtY(porchY);
+    const porchW = 0.66;
+    const porchOuterZ = rHullP + 0.34;
+    const eg = new THREE.Group();
+    eg.rotation.y = entryAng;
+
+    // Hull-conforming entry porch deck plate right at the lower front door threshold
+    const pShape = new THREE.Shape();
+    pShape.moveTo(-porchW * 0.5, porchOuterZ);
+    pShape.lineTo(porchW * 0.5, porchOuterZ);
+    for (let i = 0; i <= 8; i++) {
+      const x = porchW * 0.5 - (i / 8) * porchW;
+      const zCurve = Math.sqrt(Math.max(0.04, rHullP * rHullP - x * x)) - 0.04;
+      pShape.lineTo(x, zCurve);
+    }
+    pShape.closePath();
+    const pDeckGeo = track(
+      new THREE.ExtrudeGeometry(pShape, {
+        depth: 0.042,
+        bevelEnabled: true,
+        bevelSize: 0.005,
+        bevelThickness: 0.005,
+        bevelSegments: 2,
+      })
+    );
+    pDeckGeo.rotateX(Math.PI * 0.5);
+    pDeckGeo.translate(0, porchY + 0.021, 0);
+    const pDeck = new THREE.Mesh(pDeckGeo, deckRustMat);
+    pDeck.castShadow = true;
+    pDeck.receiveShadow = true;
+    eg.add(pDeck);
+
+    // Diagonal structural knee braces supporting the entry porch off the lower thruster skirt
+    for (const sx of [-0.24, 0.24]) {
+      const pTop = new THREE.Vector3(sx, porchY - 0.02, porchOuterZ - 0.06);
+      const pBot = new THREE.Vector3(sx, porchY - 0.42, rocketRadiusAtY(porchY - 0.42) - 0.02);
+      const dv = new THREE.Vector3().subVectors(pTop, pBot);
+      const brace = new THREE.Mesh(track(new THREE.CylinderGeometry(0.015, 0.015, dv.length(), 7)), weatheredSteelMat);
+      brace.position.copy(pBot).addScaledVector(dv, 0.5);
+      brace.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dv.clone().normalize());
+      brace.castShadow = true;
+      eg.add(brace);
+    }
+
+    // 5 wide steel entry treads descending cleanly down from porch (y = 1.00) to stone garden threshold (y = 0.08)!
+    const nSteps = 5;
+    const stepW = 0.58;
+    const yEnd = 0.08;
+    const zStart = porchOuterZ + 0.07;
+    const zEnd = porchOuterZ + 0.68;
+    for (let i = 0; i < nSteps; i++) {
+      const f = (i + 1) / (nSteps + 0.35);
+      const sy = porchY + (yEnd - porchY) * f;
+      const sz = zStart + (zEnd - zStart) * (i / (nSteps - 1));
+      const tread = new THREE.Mesh(track(new THREE.BoxGeometry(stepW, 0.032, 0.145)), deckRustMat);
+      tread.position.set(0, sy, sz);
+      tread.castShadow = true;
+      tread.receiveShadow = true;
+      eg.add(tread);
+    }
+
+    // Twin inclined steel side stringer beams & continuous tubular side handrails!
+    const eRailH = 0.27;
+    for (const side of [-1, 1] as const) {
+      const sx = side * (stepW * 0.5 + 0.018);
+      // Inclined stringer beam supporting all 5 treads down into the stone threshold
+      const sTop = new THREE.Vector3(sx, porchY - 0.02, porchOuterZ - 0.02);
+      const sBot = new THREE.Vector3(sx, yEnd - 0.05, zEnd + 0.06);
+      const sDir = new THREE.Vector3().subVectors(sBot, sTop);
+      const stringer = new THREE.Mesh(track(new THREE.BoxGeometry(0.024, 0.062, sDir.length())), weatheredSteelMat);
+      stringer.position.copy(sTop).addScaledVector(sDir, 0.5);
+      stringer.lookAt(sBot);
+      stringer.castShadow = true;
+      eg.add(stringer);
+
+      // Continuous tubular handrail from hull wall beside door -> porch corner -> down to bottom newel post
+      const zWall = Math.sqrt(Math.max(0.04, rHullP * rHullP - sx * sx)) - 0.02;
+      const rPts = [
+        new THREE.Vector3(sx, porchY + eRailH, zWall),
+        new THREE.Vector3(sx, porchY + eRailH, porchOuterZ),
+        new THREE.Vector3(sx, yEnd + eRailH, zEnd + 0.04),
+      ];
+      for (const [offY, rad] of [[0, 0.010], [-eRailH * 0.48, 0.0068]] as Array<[number, number]>) {
+        for (let k = 0; k < rPts.length - 1; k++) {
+          const p0 = rPts[k].clone();
+          const p1 = rPts[k + 1].clone();
+          p0.y += offY;
+          p1.y += offY;
+          const dv = new THREE.Vector3().subVectors(p1, p0);
+          const bar = new THREE.Mesh(track(new THREE.CylinderGeometry(rad, rad, dv.length(), 7)), weatheredSteelMat);
+          bar.position.copy(p0).addScaledVector(dv, 0.5);
+          bar.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dv.clone().normalize());
+          eg.add(bar);
+        }
+      }
+      // Corner & bottom vertical newel posts
+      for (const [py, pz] of [
+        [porchY, porchOuterZ],
+        [(porchY + yEnd) * 0.5, (porchOuterZ + zEnd) * 0.5],
+        [yEnd, zEnd + 0.04],
+      ] as Array<[number, number]>) {
+        const post = new THREE.Mesh(track(new THREE.CylinderGeometry(0.0085, 0.0085, eRailH + 0.03, 7)), weatheredSteelMat);
+        post.position.set(sx, py + eRailH * 0.5, pz);
+        eg.add(post);
+      }
+    }
+
+    group.add(eg);
+  }
+
   // =========================================================================
   // 5. UPPER-LEFT VIEWING BALCONY + BOLTED NOSE SERVICE HATCH + REAL CURVED LADDER
   // =========================================================================
@@ -1901,17 +2035,18 @@ export function buildRocketTower(
       pbrSet: textures.pbr.naturalStone,
     }
   );
-  const stepCount = 8;
+  // 6 weathered mossy fieldstone steps starting cleanly right at the foot of the steel entry stairs -> meadow path!
+  const stepCount = 6;
   for (let s = 0; s < stepCount; s++) {
     const f = s / (stepCount - 1);
-    const sx = 6.22 - f * 0.64 + Math.sin(f * Math.PI) * 0.14;
-    const sz = 1.04 + f * 1.72;
+    const sx = 5.74 - f * 0.34 + Math.sin(f * Math.PI) * 0.10;
+    const sz = 1.98 + f * 1.12;
     const sy = getTerrainHeight(sx, sz) + 0.025;
-    const sw = 0.86 + f * 0.20 + (rng() - 0.5) * 0.08;
+    const sw = 0.88 + f * 0.18 + (rng() - 0.5) * 0.06;
     const stGeo = track(new THREE.BoxGeometry(sw, 0.095, 0.22));
     const stMesh = new THREE.Mesh(stGeo, stepMat);
     stMesh.position.set(sx, sy, sz);
-    stMesh.rotation.set((rng() - 0.5) * 0.04, -0.34 + f * 0.18 + (rng() - 0.5) * 0.06, (rng() - 0.5) * 0.04);
+    stMesh.rotation.set((rng() - 0.5) * 0.04, -0.40 + f * 0.18 + (rng() - 0.5) * 0.05, (rng() - 0.5) * 0.04);
     stMesh.castShadow = true;
     stMesh.receiveShadow = true;
     cragGroup.add(stMesh);
