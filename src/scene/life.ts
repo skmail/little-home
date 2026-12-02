@@ -1,13 +1,14 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { getTerrainHeight } from './terrain';
-import { fbm2D } from './noise';
+import { fbm2D, smoothstep } from './noise';
 import { WIND_UNIFORMS } from './wind';
 import {
   buildSDFSurfaceNetsGeometry,
   sdCapsule,
   sdEllipsoid,
   sdRoundBox,
+  sdSphere,
   smax,
   smin,
 } from './sdfSculpt';
@@ -29,13 +30,12 @@ function hexToLinearRGB(hex: number): [number, number, number] {
 }
 
 /**
- * Sculpts ONE continuous, high-detail storybook Suffolk sheep via high-res 3D SDF + Surface Nets!
- * Zero primitive spheres:
- *   - Plush multi-lobe cloud-curly wool fleece (warm cream highlights + toasted oatmeal crevices)
- *   - Proud woolly neck ruff, fluffy forehead topknot, wagging wool tail
- *   - Expressive dark-espresso Suffolk face with sculpted orbital hollows, golden-amber eyes with
- *     dark pupils, soft grey-pink nose bridge & nostrils, hollow drooping tulip ears
- *   - Slender anatomical legs with woolly upper breeches, knee joints & glossy cloven hooves!
+ * Sculpts the storybook Suffolk sheep with SDF + Surface Nets, as two grids merged into one geometry:
+ *   - Body (fleece, legs, hooves) on a coarse grid: its forms are large and soft.
+ *   - Head (face, eyes, nostrils, mouth, ears) on a grid about 3x finer. A walker stands 0.5 units
+ *     from the sheep, and on the body grid the eyes are smaller than one cell and do not exist.
+ * The head is a closed surface that sits in the neck ruff and under the topknot, so the two meshes
+ * meet in a wool-over-face crease and need no shared seam.
  */
 function buildSculptedSheepGeometry(headTilt = 0.28, headTurn = 0.08, seed = 212): THREE.BufferGeometry {
   const ct = Math.cos(headTilt), st = Math.sin(headTilt);
@@ -64,7 +64,22 @@ function buildSculptedSheepGeometry(headTilt = 0.28, headTurn = 0.08, seed = 212
     [-0.072, 0.142, -0.044, 0.032],
   ];
 
-  const evalParts = (x: number, y: number, z: number) => {
+  // The evaluators below write their results into these locals: the field loops call them
+  // hundreds of thousands of times, so they return no objects.
+  // Head frame: origin at the poll, +hx to the muzzle, +hy up, hz to the side. A positive headTilt
+  // tips the muzzle down like a grazing sheep.
+  let hx = 0, hy = 0, hz = 0;
+  const toHead = (x: number, y: number, z: number) => {
+    const hx0 = x - 0.156, hy0 = y - 0.238;
+    const hx1 = hx0 * cy + z * sy;
+    hz = -hx0 * sy + z * cy;
+    hx = hx1 * ct - hy0 * st;
+    hy = hx1 * st + hy0 * ct;
+  };
+
+  // Fleece. Needs toHead() first (the topknot sits in the head frame).
+  let curl = 0;
+  const evalWool = (x: number, y: number, z: number): number => {
     const barrel = sdEllipsoid(x, y, z, -0.006, 0.204, 0.00, 0.130, 0.074, 0.074);
     const rump = sdEllipsoid(x, y, z, -0.082, 0.200, 0.00, 0.072, 0.066, 0.068);
     const chest = sdEllipsoid(x, y, z, 0.072, 0.208, 0.00, 0.068, 0.068, 0.065);
@@ -78,134 +93,196 @@ function buildSculptedSheepGeometry(headTilt = 0.28, headTurn = 0.08, seed = 212
 
     // Smooth billowy fleece puffs (generous smin = 0.032 -> soft plush wool clouds!)
     for (let i = 0; i < fleecePuffs.length; i++) {
-      const [px, py, pz, pr] = fleecePuffs[i];
-      const puff = Math.hypot(x - px, y - py, z - pz) - pr;
-      dWool = smin(dWool, puff, 0.032);
+      const p = fleecePuffs[i];
+      const dx = x - p[0], dy = y - p[1], dz = z - p[2];
+      dWool = smin(dWool, Math.sqrt(dx * dx + dy * dy + dz * dz) - p[3], 0.032);
     }
     // Delicate fine curly wool fleece dimples
-    const curl = Math.sin(x * 92.0 + y * 74.0) * Math.cos(z * 88.0 - x * 48.0) * 0.0036
+    curl = Math.sin(x * 92.0 + y * 74.0) * Math.cos(z * 88.0 - x * 48.0) * 0.0036
       + (fbm2D(x * 38.0 + seed * 0.1, z * 38.0 + y * 34.0, 2, seed) - 0.5) * 0.0068;
     dWool -= curl;
 
-    // Head coordinate frame (positive headTilt tilts muzzle gently downward like a peaceful grazing sheep!)
-    const hx0 = x - 0.156, hy0 = y - 0.238, hz0 = z;
-    const hx1 = hx0 * cy + hz0 * sy;
-    const hz1 = -hx0 * sy + hz0 * cy;
-    const hx = hx1 * ct - hy0 * st;
-    const hy = hx1 * st + hy0 * ct;
-    const hz = hz1;
-    const ahz = Math.abs(hz);
-
-    // Gentle rounded Suffolk head with authentic convex Roman nose (NOT a long pointy dog snout!)
-    const cranium = sdEllipsoid(hx, hy, hz, 0.002, 0.008, 0.0, 0.042, 0.036, 0.035);
-    const muzzle = sdCapsule(hx, hy, hz, 0.014, 0.002, 0.0, 0.056, -0.016, 0.0, 0.028, 0.020);
-    const nosePad = sdEllipsoid(hx, hy, hz, 0.064, -0.020, 0.0, 0.015, 0.013, 0.018);
-    const cheek = sdEllipsoid(hx, hy, ahz, 0.018, -0.005, 0.022, 0.022, 0.018, 0.015);
-    let dHead = smin(smin(cranium, muzzle, 0.018), nosePad, 0.010);
-    dHead = smin(dHead, cheek, 0.012);
-
-    // Smooth dark expressive sheep eyes nestled cleanly inside gentle orbital brows (zero protruding yellow cone!)
-    const eyeSocket = sdEllipsoid(hx, hy, ahz, 0.022, 0.010, 0.031, 0.010, 0.0085, 0.008);
-    dHead = smax(dHead, -eyeSocket, 0.004);
-    const dEye = sdEllipsoid(hx, hy, ahz, 0.023, 0.010, 0.0285, 0.0062, 0.0058, 0.0056);
-
-    // Graceful drooping tulip-shaped Suffolk ears with soft concave inner shell!
-    const earOuter = sdCapsule(hx, hy, ahz, -0.006, 0.012, 0.026, -0.016, -0.024, 0.072, 0.0145, 0.0105);
-    const earHollow = sdCapsule(hx, hy, ahz, -0.001, 0.006, 0.033, -0.008, -0.024, 0.068, 0.0080, 0.0058);
-    const dEar = smax(earOuter, -earHollow, 0.004);
-    dHead = smin(dHead, dEar, 0.008);
-
-    // Fluffy creamy wool topknot curling adorably right between the ears!
+    // Fluffy creamy wool topknot curling right between the ears
     const topknot = smin(
       sdEllipsoid(hx, hy, hz, -0.006, 0.032, 0.0, 0.034, 0.020, 0.029),
       sdEllipsoid(hx, hy, hz,  0.012, 0.028, 0.0, 0.022, 0.015, 0.021),
       0.012
     ) - curl * 0.55;
-    dWool = smin(dWool, topknot, 0.012);
-
-    // Slender anatomical Suffolk legs with subtle knee joint & distinct glossy cloven hooves!
-    const makeLeg = (ux: number, uz: number, fx: number, fz: number) => {
-      const upper = sdCapsule(x, y, z, ux, 0.145, uz, (ux + fx) * 0.5, 0.076, (uz + fz) * 0.5, 0.0175, 0.013);
-      const lower = sdCapsule(x, y, z, (ux + fx) * 0.5, 0.076, (uz + fz) * 0.5, fx, 0.016, fz, 0.0125, 0.010);
-      return smin(upper, lower, 0.008);
-    };
-    const dLegs = Math.min(
-      Math.min(makeLeg( 0.064,  0.042,  0.070,  0.044), makeLeg( 0.060, -0.042,  0.064, -0.044)),
-      Math.min(makeLeg(-0.072,  0.044, -0.078,  0.046), makeLeg(-0.072, -0.044, -0.074, -0.046))
-    );
-    const makeHoof = (fx: number, fz: number) =>
-      sdEllipsoid(x, y, z, fx + 0.004, 0.010, fz, 0.014, 0.011, 0.012);
-    const dHooves = Math.min(
-      Math.min(makeHoof(0.070, 0.044), makeHoof(0.064, -0.044)),
-      Math.min(makeHoof(-0.078, 0.046), makeHoof(-0.074, -0.046))
-    );
-
-    let dAll = smin(dWool, dHead, 0.012);
-    dAll = smin(dAll, dEye, 0.002);
-    dAll = smin(dAll, dLegs, 0.012);
-    dAll = smin(dAll, dHooves, 0.004);
-    return { dAll, dWool, dHead, dEye, dEar, earHollow, dLegs, dHooves, hx, hy, hz, curl };
+    return smin(dWool, topknot, 0.012);
   };
 
-  // Rich tactile Suffolk sheep palette: creamy lanolin wool, warm oatmeal fleece crevices, espresso face, dark warm eyes!
+  // Face. Works in the head frame: needs toHead() first. Every feature is at least 2 head cells wide.
+  const EYE_X = 0.021, EYE_Y = 0.013, EYE_Z = 0.0245, EYE_R = 0.0085;
+  let dEye = 0, dEar = 0, dEarHollow = 0, dNostril = 0, dMouth = 0;
+  const evalHead = (): number => {
+    const ahz = Math.abs(hz);
+    // Rounded Suffolk head with a convex Roman nose, a narrow muzzle and a lower jaw set back under it
+    const cranium = sdEllipsoid(hx, hy, hz, 0.002, 0.008, 0.0, 0.042, 0.036, 0.035);
+    const muzzle = sdCapsule(hx, hy, hz, 0.014, 0.002, 0.0, 0.058, -0.015, 0.0, 0.028, 0.0185);
+    const bridge = sdEllipsoid(hx, hy, hz, 0.036, 0.012, 0.0, 0.030, 0.015, 0.017);
+    const nosePad = sdEllipsoid(hx, hy, hz, 0.068, -0.019, 0.0, 0.013, 0.012, 0.0165);
+    const cheek = sdEllipsoid(hx, hy, ahz, 0.018, -0.005, 0.022, 0.022, 0.018, 0.015);
+    const jaw = sdCapsule(hx, hy, hz, 0.006, -0.022, 0.0, 0.056, -0.029, 0.0, 0.015, 0.0105);
+    let d = smin(smin(cranium, muzzle, 0.018), nosePad, 0.010);
+    d = smin(d, bridge, 0.012);
+    d = smin(d, cheek, 0.012);
+    d = smin(d, jaw, 0.007);
+
+    // Mouth: a shallow slit between the muzzle and the jaw, visible from the front and the side
+    dMouth = sdEllipsoid(hx, hy, hz, 0.060, -0.0315, 0.0, 0.024, 0.0022, 0.024);
+    d = smax(d, -dMouth, 0.002);
+    // Nostrils: two comma hollows on the front of the nose pad
+    dNostril = sdEllipsoid(hx, hy, ahz, 0.0775, -0.0140, 0.0085, 0.0055, 0.0035, 0.0042);
+    d = smax(d, -dNostril, 0.002);
+
+    // Eyes on the sides of the head: brow ridge above, a socket, the eyeball, and a lid hood over its top
+    const brow = sdEllipsoid(hx, hy, ahz, 0.020, 0.024, 0.024, 0.015, 0.007, 0.010);
+    d = smin(d, brow, 0.008);
+    const socket = sdEllipsoid(hx, hy, ahz, EYE_X, EYE_Y, 0.031, 0.0105, 0.0090, 0.0080);
+    d = smax(d, -socket, 0.004);
+    dEye = sdSphere(hx, hy, ahz, EYE_X, EYE_Y, EYE_Z, EYE_R);
+    const lid = smax(sdSphere(hx, hy, ahz, EYE_X, EYE_Y, EYE_Z, EYE_R + 0.003), EYE_Y + 0.0025 - hy, 0.003);
+    d = smin(d, lid, 0.004);
+
+    // Drooping tulip-shaped Suffolk ears with a concave inner shell
+    const earOuter = sdCapsule(hx, hy, ahz, -0.006, 0.012, 0.026, -0.016, -0.024, 0.072, 0.0145, 0.0105);
+    dEarHollow = sdCapsule(hx, hy, ahz, -0.001, 0.006, 0.033, -0.008, -0.024, 0.068, 0.0080, 0.0058);
+    dEar = smax(earOuter, -dEarHollow, 0.004);
+    return smin(d, dEar, 0.008);
+  };
+
+  // Slender Suffolk legs with a subtle knee, and cloven hooves
+  let dHooves = 0;
+  const legAt = (x: number, y: number, z: number, ux: number, uz: number, fx: number, fz: number): number => {
+    const kx = (ux + fx) * 0.5, kz = (uz + fz) * 0.5;
+    const upper = sdCapsule(x, y, z, ux, 0.145, uz, kx, 0.076, kz, 0.0175, 0.013);
+    const lower = sdCapsule(x, y, z, kx, 0.076, kz, fx, 0.016, fz, 0.0125, 0.010);
+    dHooves = Math.min(dHooves, sdEllipsoid(x, y, z, fx + 0.004, 0.010, fz, 0.014, 0.011, 0.012));
+    return smin(upper, lower, 0.008);
+  };
+  const evalLegs = (x: number, y: number, z: number): number => {
+    dHooves = 1e9;
+    return Math.min(
+      Math.min(legAt(x, y, z, 0.064, 0.042, 0.070, 0.044), legAt(x, y, z, 0.060, -0.042, 0.064, -0.044)),
+      Math.min(legAt(x, y, z, -0.072, 0.044, -0.078, 0.046), legAt(x, y, z, -0.072, -0.044, -0.074, -0.046))
+    );
+  };
+
+  // Rich tactile Suffolk sheep palette: creamy lanolin wool, warm oatmeal fleece crevices, espresso face
   const woolHi = hexToLinearRGB(0xf4ead4);
   const woolCrevice = hexToLinearRGB(0xbba688);
   const faceDark = hexToLinearRGB(0x2d241f);
-  const muzzleLight = hexToLinearRGB(0x52453b);
+  const muzzleLight = hexToLinearRGB(0x5a4c41);
+  const nosePadCol = hexToLinearRGB(0x3a302c);
+  const hollowDark = hexToLinearRGB(0x0f0b09);
   const innerEar = hexToLinearRGB(0x886157);
-  const eyeWarmRim = hexToLinearRGB(0x543c24);
+  const eyeIris = hexToLinearRGB(0xa87432);
   const eyePupil = hexToLinearRGB(0x0c0907);
   const hoofBlack = hexToLinearRGB(0x14110f);
 
-  return buildSDFSurfaceNetsGeometry({
+  const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+  const out: [number, number, number] = [0, 0, 0];
+
+  // Colour of any surface point. The same function colours both grids, so the tones agree at the join.
+  const evalColor = (x: number, y: number, z: number, _nx: number, ny: number, nz: number): [number, number, number] => {
+    toHead(x, y, z);
+    const dWool = evalWool(x, y, z);
+    const dSkin = evalHead();
+    const dLegs = evalLegs(x, y, z);
+    const ao = 0.70 + 0.32 * Math.max(0, ny * 0.62 + 0.38);
+
+    // 1. Eye: amber iris with the horizontal bar pupil of a sheep; edges are soft over 2 vertices
+    if (dEye < dSkin + 0.0008 && dEye < dWool) {
+      const ex = Math.abs(hx - EYE_X - 0.001), ey = Math.abs(hy - EYE_Y);
+      const pupil = (1 - clamp01((ex - 0.0040) / 0.0028)) * (1 - clamp01((ey - 0.0016) / 0.0026));
+      const rim = clamp01((Math.sqrt(ex * ex + ey * ey) - EYE_R * 0.74) / (EYE_R * 0.26));
+      const k = Math.max(pupil, rim * 0.85);
+      out[0] = eyeIris[0] + (eyePupil[0] - eyeIris[0]) * k;
+      out[1] = eyeIris[1] + (eyePupil[1] - eyeIris[1]) * k;
+      out[2] = eyeIris[2] + (eyePupil[2] - eyeIris[2]) * k;
+      return out;
+    }
+
+    // 2. Hooves
+    if (dHooves < dLegs + 0.002 && y < 0.022) {
+      out[0] = hoofBlack[0]; out[1] = hoofBlack[1]; out[2] = hoofBlack[2];
+      return out;
+    }
+
+    // 3. Wool, with a smooth change to the dark face, ears and legs
+    const dDark = Math.min(dSkin, dLegs);
+    const tWool = clamp01((dDark - dWool) * 95.0 + 0.5);
+    const f = fbm2D(x * 42.0 + 4.1, z * 42.0 + y * 36.0, 2, seed + 19);
+    const curlBright = clamp01(0.56 + curl * 45.0 + (f - 0.5) * 0.32);
+    const wr = (woolCrevice[0] + (woolHi[0] - woolCrevice[0]) * curlBright) * ao;
+    const wg = (woolCrevice[1] + (woolHi[1] - woolCrevice[1]) * curlBright) * ao;
+    const wb = (woolCrevice[2] + (woolHi[2] - woolCrevice[2]) * curlBright) * ao;
+
+    // 4. Face: lighter muzzle, grey nose pad, dark nostrils and mouth line, dusty-pink inner ear
+    const onHead = dSkin < dLegs ? 1 : 0;
+    const snoutT = clamp01((hx - 0.036) / 0.030) * onHead * 0.7;
+    const padT = clamp01((hx - 0.066) / 0.008) * clamp01((hy + 0.030) / 0.008) * onHead;
+    const hollowT = Math.max(1 - clamp01(dNostril / 0.0045), (1 - clamp01(dMouth / 0.0045)) * 0.8) * onHead;
+    const earInT = dEarHollow < 0.006 && dEar < 0.010 && hx > -0.018 ? 0.62 : 0.0;
+    let fr = faceDark[0] + (muzzleLight[0] - faceDark[0]) * snoutT;
+    let fg = faceDark[1] + (muzzleLight[1] - faceDark[1]) * snoutT;
+    let fb = faceDark[2] + (muzzleLight[2] - faceDark[2]) * snoutT;
+    fr += (nosePadCol[0] - fr) * padT; fg += (nosePadCol[1] - fg) * padT; fb += (nosePadCol[2] - fb) * padT;
+    fr += (hollowDark[0] - fr) * hollowT; fg += (hollowDark[1] - fg) * hollowT; fb += (hollowDark[2] - fb) * hollowT;
+    fr += (innerEar[0] - fr) * earInT; fg += (innerEar[1] - fg) * earInT; fb += (innerEar[2] - fb) * earInT;
+    const fShade = (0.78 + 0.28 * Math.max(0, ny * 0.5 + nz * 0.2 + 0.4)) * (0.90 + 0.20 * f);
+
+    out[0] = fr * fShade + (wr - fr * fShade) * tWool;
+    out[1] = fg * fShade + (wg - fg * fShade) * tWool;
+    out[2] = fb * fShade + (wb - fb * fShade) * tWool;
+    return out;
+  };
+
+  // Body grid: 8.3 mm cells. The fleece lobes and legs are large against the cell.
+  const body = buildSDFSurfaceNetsGeometry({
     min: [-0.195, -0.005, -0.140],
     max: [ 0.255,  0.320,  0.140],
     res: [54, 42, 34],
     smoothIterations: 2,
-    evalSDF: (x, y, z) => evalParts(x, y, z).dAll,
-    evalColor: (x, y, z, _nx, ny, nz) => {
-      const p = evalParts(x, y, z);
-      const ao = 0.70 + 0.32 * Math.max(0, ny * 0.62 + 0.38);
-
-      // 1. Expressive dark glossy sheep eyes with subtle warm chestnut iris rim
-      if (p.dEye < p.dHead + 0.0014 && p.dEye < p.dWool) {
-        const isPupil = Math.abs(p.hy - 0.010) < 0.0038 && p.hx > 0.020;
-        return isPupil ? eyePupil : eyeWarmRim;
-      }
-
-      // 2. Glossy dark cloven hooves
-      if (p.dHooves < p.dLegs + 0.002 && y < 0.022) {
-        return [hoofBlack[0], hoofBlack[1], hoofBlack[2]];
-      }
-
-      // 3. Smooth transition between billowy wool and dark Suffolk face/ears/legs
-      const dDark = Math.min(p.dHead, p.dLegs);
-      const tWool = Math.max(0, Math.min(1, (dDark - p.dWool) * 95.0 + 0.5));
-
-      const f = fbm2D(x * 42.0 + 4.1, z * 42.0 + y * 36.0, 2, seed + 19);
-      const curlBright = Math.max(0, Math.min(1, 0.56 + p.curl * 45.0 + (f - 0.5) * 0.32));
-      const wr = (woolCrevice[0] + (woolHi[0] - woolCrevice[0]) * curlBright) * ao;
-      const wg = (woolCrevice[1] + (woolHi[1] - woolCrevice[1]) * curlBright) * ao;
-      const wb = (woolCrevice[2] + (woolHi[2] - woolCrevice[2]) * curlBright) * ao;
-
-      // Soft warm snout highlight + dusty-pink inner ear concavity on the Suffolk head!
-      const snoutT = Math.max(0, Math.min(1, (p.hx - 0.040) / 0.032)) * (p.dHead < p.dLegs ? 1 : 0);
-      const earInT = p.earHollow < 0.006 && p.dEar < 0.010 && p.hx > -0.018 ? 0.62 : 0.0;
-      let fr = faceDark[0] + (muzzleLight[0] - faceDark[0]) * snoutT * 0.65;
-      let fg = faceDark[1] + (muzzleLight[1] - faceDark[1]) * snoutT * 0.65;
-      let fb = faceDark[2] + (muzzleLight[2] - faceDark[2]) * snoutT * 0.65;
-      fr = fr + (innerEar[0] - fr) * earInT;
-      fg = fg + (innerEar[1] - fg) * earInT;
-      fb = fb + (innerEar[2] - fb) * earInT;
-      const fShade = (0.78 + 0.28 * Math.max(0, ny * 0.5 + nz * 0.2 + 0.4)) * (0.90 + 0.20 * f);
-
-      return [
-        fr * fShade + (wr - fr * fShade) * tWool,
-        fg * fShade + (wg - fg * fShade) * tWool,
-        fb * fShade + (wb - fb * fShade) * tWool,
-      ];
+    evalSDF: (x, y, z) => {
+      toHead(x, y, z);
+      const d = smin(evalWool(x, y, z), evalLegs(x, y, z), 0.012);
+      return smin(d, dHooves, 0.004);
     },
+    evalColor,
   });
+
+  // Head grid: 2.5 mm cells over the head box only (the box holds the ear tips and the tipped muzzle).
+  const head = buildSDFSurfaceNetsGeometry({
+    min: [0.100, 0.165, -0.095],
+    max: [0.250, 0.300,  0.095],
+    res: [60, 54, 76],
+    smoothIterations: 1,
+    evalSDF: (x, y, z) => {
+      toHead(x, y, z);
+      return smin(evalHead(), dEye, 0.0015);
+    },
+    evalColor,
+  });
+
+  // Head-turn weight for the vertex rig: the head is rigid (1), and the neck fleece ramps from the
+  // chest (0) up to the poll, so a dip bends the neck and never reshapes the face.
+  const headWeight = (geo: THREE.BufferGeometry, rigid: boolean) => {
+    const pos = geo.getAttribute('position');
+    const w = new Float32Array(pos.count);
+    for (let i = 0; i < pos.count; i++) {
+      const ramp = (pos.getX(i) - 0.10 + 0.9 * (pos.getY(i) - 0.215)) / 0.06;
+      w[i] = rigid ? 1 : smoothstep(0, 1, ramp);
+    }
+    geo.setAttribute('aHeadW', new THREE.BufferAttribute(w, 1));
+  };
+  headWeight(body, false);
+  headWeight(head, true);
+
+  const merged = mergeGeometries([body, head], false);
+  body.dispose();
+  head.dispose();
+  return merged;
 }
 
 /**
@@ -983,24 +1060,41 @@ export function buildLifeAndAtmosphere(
   }));
   sharedSheepMat.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', `#include <common>\nattribute vec4 aSheepAnim;`)
+      .replace('#include <common>', `#include <common>\nattribute vec4 aSheepAnim;\nattribute float aHeadW;`)
+      .replace(
+        // The normal turns with the position, so it is done here: three moves the normal to view space
+        // before begin_vertex runs.
+        '#include <beginnormal_vertex>',
+        `#include <beginnormal_vertex>
+        // Head and neck turn about the base of the neck as a real rotation (pitch to graze, yaw to look),
+        // scaled by aHeadW. A dip of 0.32 is a 30 degree nod.
+        vec3 sheepPos = position;
+        {
+          const vec3 NECK = vec3(0.105, 0.215, 0.0);
+          float pitch = -aSheepAnim.x * 1.65 * aHeadW;
+          float yaw = -aSheepAnim.y * 1.15 * aHeadW;
+          float cp = cos(pitch), sp = sin(pitch), cw = cos(yaw), sw = sin(yaw);
+          vec3 r = sheepPos - NECK;
+          r = vec3(r.x * cp - r.y * sp, r.x * sp + r.y * cp, r.z);
+          r = vec3(r.x * cw + r.z * sw, r.y, -r.x * sw + r.z * cw);
+          sheepPos = NECK + r;
+          vec3 n = objectNormal;
+          n = vec3(n.x * cp - n.y * sp, n.x * sp + n.y * cp, n.z);
+          objectNormal = vec3(n.x * cw + n.z * sw, n.y, -n.x * sw + n.z * cw);
+        }`
+      )
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
+        transformed = sheepPos;
         {
-          float headW = smoothstep(0.085, 0.165, position.x);
-          float dip = aSheepAnim.x * headW;
-          float turn = aSheepAnim.y * headW;
-          float dxH = position.x - 0.10;
-          transformed.y -= dip * dxH * 1.65;
-          transformed.z += turn * dxH * 1.15;
           float legW = (1.0 - smoothstep(0.03, 0.095, position.y)) * aSheepAnim.w;
           float diagSign = sign(position.x) * sign(position.z + 0.0001);
           transformed.x += sin(aSheepAnim.z + diagSign * 1.57) * 0.022 * legW;
         }`
       );
   };
-  sharedSheepMat.customProgramCacheKey = () => 'sdf_sheep_inst_anim_v2';
+  sharedSheepMat.customProgramCacheKey = () => 'sdf_sheep_inst_anim_v3';
 
   // 5 grazing & wandering sheep across upper meadow & sunlit castle pasture (natural, uncrowded!)
   // [homeX, homeZ, initYaw, scale, roamRadius]
