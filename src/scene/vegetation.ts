@@ -806,7 +806,7 @@ export function buildVegetation(
       alphaToCoverage: true,
       side: THREE.FrontSide,
     })),
-    { amplitude: 0.085, flutter: 0.9, canopyMode: true, translucency: isModern ? 0.24 : 0.12, pushScale: 0.92, radialPush: true }
+    { amplitude: 0.085, flutter: 0.9, canopyMode: true, translucency: isModern ? 0.24 : 0.12, pushScale: 0.85 }
   );
 
   // Inner plush evergreen core cone inside each spruce (classic diorama only; modern uses real volumetric double-faced boughs!)

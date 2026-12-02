@@ -123,8 +123,9 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
           vec2 windOffset = uWindDir * sway + vec2(-uWindDir.y, uWindDir.x) * (detail * uWindAmp * 0.42 * hWeight);
           vec3 worldDelta = vec3(windOffset.x, -abs(sway) * 0.16, windOffset.y);
 
-          // First-person walker push-away bending:
-          // Uses exact length-preserving Rodrigues rotation around each plant's root/branch pivot -> ZERO stretching!
+          // First-person walker hand-parting foliage push:
+          // Plants in front of the walker part cleanly to the LEFT and RIGHT around the body (like hands sweeping
+          // foliage aside), stay at full height, and NEVER tear or stretch any mesh!
           if (uPlayerActive > 0.5 && uPushScale > 0.001) {
             #ifdef USE_INSTANCING
               vec3 instOrigin = (modelMatrix * instanceMatrix * vec4(0.0, uWindAnchorY, 0.0, 1.0)).xyz;
@@ -133,50 +134,42 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
             #endif
 
             float speedNorm = clamp(uPlayerVel.y / 1.45, 0.0, 1.35);
-            // Slight forward body-reach bias while walking so foliage parts cleanly right in front of the camera!
-            vec2 fwdLead = uPlayerVel.y > 0.08 ? normalize(uPlayerVel.xz) * (0.18 * min(1.0, speedNorm)) : vec2(0.0);
+            bool hasMoveDir = uPlayerVel.y > 0.06;
+            vec2 fwdDir = hasMoveDir ? normalize(uPlayerVel.xz) : vec2(0.0, -1.0);
+            vec2 rightDir = vec2(-fwdDir.y, fwdDir.x);
+            // Slight forward reach (+0.16m) when walking so foliage parts right as you step into it
+            vec2 fwdLead = hasMoveDir ? fwdDir * (0.16 * min(1.0, speedNorm)) : vec2(0.0);
             vec3 pushCenter = vec3(uPlayerPos.x + fwdLead.x, uPlayerPos.y, uPlayerPos.z + fwdLead.y);
 
             if (uRadialPush > 0.5) {
-              // 360° radiating crowns (fern rosettes & spruce pine whorls):
-              // Project walker onto each bough/frond arm so even wide outer pine boughs (1.5m from trunk!)
-              // part strongly sideways (rigid yaw around trunk/root) and bow gently downward -> ZERO stretching!
+              // Fern rosettes: smooth continuous yaw parting (ZERO discontinuous ±1 flip -> ZERO leaflet splitting!)
               vec3 relP = wPos0.xyz - instOrigin;
               float armLen = length(relP.xz);
               if (armLen > 0.015) {
                 vec2 armDir = relP.xz / armLen;
-                float minR = uWindCanopy > 0.5 ? 0.22 : 0.14;
-                float maxR = uWindCanopy > 0.5 ? 1.55 : 0.55;
-                float armProj = clamp(dot(pushCenter.xz - instOrigin.xz, armDir), minR, maxR);
+                float armProj = clamp(dot(pushCenter.xz - instOrigin.xz, armDir), 0.12, 0.48);
                 vec2 armContactXZ = instOrigin.xz + armDir * armProj;
 
-                float pRad = uWindCanopy > 0.5 ? 1.18 : 0.96;
-                float pVert = uWindCanopy > 0.5 ? 1.45 : 0.92;
-
+                float pRad = 0.72;
+                float pVert = 0.80;
                 float vMaskNow = 1.0 - smoothstep(pVert * 0.45, pVert, abs(instOrigin.y - pushCenter.y));
-                float dNow = length(armContactXZ - pushCenter.xz);
-                float fNow = (1.0 - smoothstep(0.22, pRad, dNow)) * vMaskNow;
+                float fNow = (1.0 - smoothstep(0.12, pRad, length(armContactXZ - pushCenter.xz))) * vMaskNow;
 
-                float armProjT = clamp(dot(uPlayerTrailPos.xz - instOrigin.xz, armDir), minR, maxR);
+                float armProjT = clamp(dot(uPlayerTrailPos.xz - instOrigin.xz, armDir), 0.12, 0.48);
                 vec2 armTrailXZ = instOrigin.xz + armDir * armProjT;
-                float vMaskTrail = 1.0 - smoothstep(pVert * 0.48, pVert * 1.08, abs(instOrigin.y - uPlayerTrailPos.y));
-                float dTrail = length(armTrailXZ - uPlayerTrailPos.xz);
-                float fTrail = (1.0 - smoothstep(0.22, pRad * 1.05, dTrail)) * vMaskTrail * 0.55;
+                float vMaskTrail = 1.0 - smoothstep(pVert * 0.48, pVert * 1.06, abs(instOrigin.y - uPlayerTrailPos.y));
+                float fTrail = (1.0 - smoothstep(0.12, pRad * 1.04, length(armTrailXZ - uPlayerTrailPos.xz))) * vMaskTrail * 0.48;
 
-                float fTotal = min(1.0, max(fNow, fTrail) + min(fNow, fTrail) * 0.35);
+                float fTotal = min(1.0, max(fNow, fTrail) + min(fNow, fTrail) * 0.25);
                 if (fTotal > 0.001) {
                   vec2 toArm = armContactXZ - pushCenter.xz;
                   vec2 awayDir = length(toArm) > 0.04 ? normalize(toArm) : armDir;
+                  // Smooth continuous sine in [-1, 1] -> fronds left of path swing left, fronds right swing right, zero rip!
                   float crossZ = armDir.x * awayDir.y - armDir.y * awayDir.x;
-                  // Stable non-zero parting side even when walking head-on into a bough/frond
-                  float sideSign = abs(crossZ) > 0.06 ? (crossZ >= 0.0 ? 1.0 : -1.0) : (sin(instOrigin.x * 13.7 + armDir.x * 9.1) >= 0.0 ? 1.0 : -1.0);
-                  float yawScale = 0.42 + 0.58 * smoothstep(0.0, 0.45, abs(crossZ));
+                  float rustle = sin(uWindTime * 15.5 + instOrigin.x * 7.1 + instOrigin.z * 6.3)
+                    * fTotal * speedNorm * 0.045 * uPushScale;
 
-                  float rustle = sin(uWindTime * 16.5 + instOrigin.x * 7.1 + instOrigin.z * 6.3 + armDir.x * 3.0)
-                    * fTotal * speedNorm * 0.065 * uPushScale;
-
-                  // 1) Rigid horizontal yaw parting around Y (swings frond/pine bough cleanly sideways at FULL height!)
-                  float yawAng = -sideSign * fTotal * (uWindCanopy > 0.5 ? 0.46 : 0.54) * uPushScale * yawScale + rustle;
+                  float yawAng = -crossZ * fTotal * 0.56 * uPushScale + rustle;
                   float cY = cos(yawAng);
                   float sY = sin(yawAng);
                   vec3 pYaw = vec3(
@@ -185,60 +178,66 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
                     -relP.x * sY + relP.z * cY
                   );
 
-                  // 2) Whisper-gentle 3-4° bow (keeps every frond & pine bough 100% above ground — NEVER sinks/trims!)
+                  // Gentle 6° outward bow only on fronds directly facing the walker (never lifts fronds up or buries them!)
                   vec2 yawArmDir = normalize(pYaw.xz);
                   vec3 dipAxis = vec3(yawArmDir.y, 0.0, -yawArmDir.x);
-                  float dipAng = fTotal * (uWindCanopy > 0.5 ? 0.05 : 0.07) * uPushScale;
+                  float dipAng = fTotal * 0.11 * uPushScale;
                   float cD = cos(dipAng);
                   float sD = sin(dipAng);
                   vec3 pRot = pYaw * cD + cross(dipAxis, pYaw) * sD + dipAxis * dot(dipAxis, pYaw) * (1.0 - cD);
-
                   worldDelta += (instOrigin + pRot) - wPos0.xyz;
                 }
               }
             } else {
-              // Upright rooted plants (grass, flowers, spires, reeds) & bush/deciduous tree leaf clusters:
-              // Part cleanly sideways WITHOUT sinking into the ground or flattening!
-              float pRad = uWindCanopy > 0.5 ? 1.18 : 0.94;
-              float pVert = uWindCanopy > 0.5 ? 1.40 : 0.88;
+              // Upright rooted plants (grass, flowers, spires, reeds), bushes, deciduous leaves, & pine whorls:
+              // Evaluated strictly ONCE per instance at instOrigin -> 100% rigid unbroken meshes, ZERO tearing/stretching!
+              // Pine/tree canopies use larger horizontal reach so brushing outer boughs sways the whole branch tier smoothly.
+              float pRad = uWindCanopy > 0.5 ? 1.38 : 0.72;
+              float pVert = uWindCanopy > 0.5 ? 1.28 : 0.78;
 
               vec2 dNow = instOrigin.xz - pushCenter.xz;
               float distNow = length(dNow);
               float vMaskNow = 1.0 - smoothstep(pVert * 0.45, pVert, abs(instOrigin.y - pushCenter.y));
-              float fNow = (1.0 - smoothstep(0.18, pRad, distNow)) * vMaskNow;
+              float fNow = (1.0 - smoothstep(0.10, pRad, distNow)) * vMaskNow;
 
               vec2 dTrail = instOrigin.xz - uPlayerTrailPos.xz;
               float distTrail = length(dTrail);
-              float vMaskTrail = 1.0 - smoothstep(pVert * 0.48, pVert * 1.08, abs(instOrigin.y - uPlayerTrailPos.y));
-              float fTrail = (1.0 - smoothstep(0.18, pRad * 1.05, distTrail)) * vMaskTrail * 0.50;
+              float vMaskTrail = 1.0 - smoothstep(pVert * 0.48, pVert * 1.06, abs(instOrigin.y - uPlayerTrailPos.y));
+              float fTrail = (1.0 - smoothstep(0.10, pRad * 1.04, distTrail)) * vMaskTrail * 0.46;
 
-              float fTotal = min(1.0, max(fNow, fTrail) + min(fNow, fTrail) * 0.28);
+              float fTotal = min(1.0, max(fNow, fTrail) + min(fNow, fTrail) * 0.25);
               if (fTotal > 0.001) {
-                vec2 sideBias = vec2(-uPlayerVel.z, uPlayerVel.x);
-                vec2 baseDir = distNow > 0.05
+                vec2 baseDir = distNow > 0.04
                   ? (dNow / distNow)
-                  : (distTrail > 0.05
-                      ? (dTrail / distTrail)
-                      : (length(sideBias) > 0.04 ? normalize(sideBias) : vec2(1.0, 0.0)));
-                vec2 dirBlend = normalize(baseDir + uPlayerVel.xz * 0.14);
+                  : (distTrail > 0.04 ? (dTrail / distTrail) : rightDir);
+
+                // Lateral hand-parting: when moving forward into a plant, sweep it cleanly to the LEFT or RIGHT
+                // shoulder instead of bulldozing it straight ahead into your view!
+                float lat = dot(dNow, rightDir);
+                float stableSide = abs(lat) > 0.025
+                  ? (lat >= 0.0 ? 1.0 : -1.0)
+                  : (fract(sin(dot(instOrigin.xz, vec2(12.9898, 78.233))) * 43758.5453) > 0.5 ? 1.0 : -1.0);
+                float aheadMask = hasMoveDir ? smoothstep(-0.20, 0.55, dot(baseDir, fwdDir)) : 0.0;
+                vec2 dirBlend = normalize(mix(baseDir, normalize(baseDir * 0.35 + rightDir * stableSide * 0.90), aheadMask * 0.85));
 
                 vec3 rotAxis = vec3(dirBlend.y, 0.0, -dirBlend.x);
-                float rustleAng = sin(uWindTime * 17.5 + instOrigin.x * 7.3 + instOrigin.z * 6.9)
-                  * fTotal * speedNorm * 0.06 * uPushScale;
+                float rustleAng = sin(uWindTime * 16.5 + instOrigin.x * 7.3 + instOrigin.z * 6.9)
+                  * fTotal * speedNorm * 0.045 * uPushScale;
 
                 if (uWindCanopy > 0.5) {
-                  // Bush & tree leaf sprigs: gently tilt 18° around their own center + sway smoothly sideways
-                  // (NEVER pivots underground -> bushes part visibly left/right at full lush height!)
-                  float tiltAng = clamp(fTotal * 0.30 * uPushScale + rustleAng, 0.0, 0.40);
+                  // Bushes, deciduous leaf sprigs & pine whorls:
+                  // Pure rigid whole-instance sway (gentle 14° tilt + smooth sideways yield away from walker!)
+                  // ZERO vertex stretching, ZERO tearing, ZERO underground sinking!
+                  float tiltAng = clamp(fTotal * 0.24 * uPushScale + rustleAng, 0.0, 0.32);
                   vec3 relP = wPos0.xyz - instOrigin;
                   float cA = cos(tiltAng);
                   float sA = sin(tiltAng);
                   vec3 rotP = relP * cA + cross(rotAxis, relP) * sA + rotAxis * dot(rotAxis, relP) * (1.0 - cA);
-                  float pushHoriz = fTotal * 0.24 * uPushScale;
+                  float pushHoriz = fTotal * 0.22 * uPushScale;
                   worldDelta += (instOrigin + rotP) - wPos0.xyz + vec3(dirBlend.x * pushHoriz, 0.0, dirBlend.y * pushHoriz);
                 } else {
-                  // Grass, wildflowers, spires & reeds: natural 24-30° root-hinge lean (full height, zero burying!)
-                  float bendAngle = clamp(fTotal * 0.48 * uPushScale + rustleAng, 0.0, 0.58);
+                  // Grass, wildflowers, spires & reeds: crisp rigid root-hinge parting to your left/right (up to ~34°)
+                  float bendAngle = clamp(fTotal * 0.56 * uPushScale + rustleAng, 0.0, 0.64);
                   vec3 relP = wPos0.xyz - instOrigin;
                   float cA = cos(bendAngle);
                   float sA = sin(bendAngle);
@@ -282,6 +281,6 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
       );
   };
   // All parameters are shader uniforms -> share ONE compiled GPU program per material class!
-  mat.customProgramCacheKey = () => (isStandard ? 'wind_std_v8' : 'wind_lambert_v8');
+  mat.customProgramCacheKey = () => (isStandard ? 'wind_std_v9' : 'wind_lambert_v9');
   return mat;
 }
