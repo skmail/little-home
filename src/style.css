@@ -199,3 +199,114 @@ canvas {
     display: none;
   }
 }
+
+/* First-person exploration crosshair (?control=first) */
+.fp-crosshair {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  width: 22px;
+  height: 22px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  z-index: 20;
+  opacity: 0.58;
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.fp-crosshair.is-locked {
+  opacity: 0.92;
+  transform: translate(-50%, -50%) scale(0.92);
+}
+
+.fp-ch-line {
+  position: absolute;
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 0 2px rgba(18, 16, 14, 0.85), 0 0 1px rgba(18, 16, 14, 0.95);
+  border-radius: 1px;
+}
+
+.fp-ch-top {
+  left: 50%;
+  top: 1px;
+  width: 1.5px;
+  height: 6px;
+  transform: translateX(-50%);
+}
+
+.fp-ch-bot {
+  left: 50%;
+  bottom: 1px;
+  width: 1.5px;
+  height: 6px;
+  transform: translateX(-50%);
+}
+
+.fp-ch-left {
+  top: 50%;
+  left: 1px;
+  width: 6px;
+  height: 1.5px;
+  transform: translateY(-50%);
+}
+
+.fp-ch-right {
+  top: 50%;
+  right: 1px;
+  width: 6px;
+  height: 1.5px;
+  transform: translateY(-50%);
+}
+
+.fp-ch-dot {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 2px;
+  height: 2px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.95);
+  box-shadow: 0 0 2px rgba(18, 16, 14, 0.95);
+  transform: translate(-50%, -50%);
+}
+
+/* First-person compact stoneware hint pill */
+.fp-hint {
+  position: fixed;
+  top: max(16px, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.34);
+  background: rgba(255, 255, 255, 0.66);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: rgba(24, 21, 18, 0.86);
+  font: 500 11.5px/1.2 system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  letter-spacing: 0.01em;
+  pointer-events: none;
+  z-index: 15;
+  white-space: nowrap;
+  max-width: calc(100vw - 24px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: opacity 0.35s ease, transform 0.35s ease;
+}
+
+.fp-hint strong {
+  font-weight: 600;
+  color: #151311;
+}
+
+.fp-hint span {
+  color: rgba(24, 21, 18, 0.66);
+}
+
+.fp-hint.is-locked {
+  opacity: 0;
+  transform: translate(-50%, -8px);
+}

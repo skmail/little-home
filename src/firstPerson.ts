@@ -1,0 +1,929 @@
+import * as THREE from 'three';
+import { getTerrainHeight } from './scene/terrain';
+import { SCENE_PARAMS, type SceneVariant } from './scene/params';
+
+export interface FirstPersonHandle {
+  update: (dt: number) => void;
+  reset: () => void;
+  isPointerLocked: () => boolean;
+  getState: () => {
+    x: number;
+    y: number;
+    z: number;
+    yaw: number;
+    pitch: number;
+    grounded: boolean;
+    colliderTriangles: number;
+    colliderCylinders: number;
+  };
+  /** Test helper: simulate movement inputs for one physics tick (used by automated collision tests). */
+  stepInput: (dt: number, input: { forward?: number; right?: number; sprint?: boolean; jump?: boolean }) => void;
+  /** Test helper: teleport player feet directly to (x, y, z) and orient yaw/pitch. */
+  setPose: (x: number, y: number, z: number, yaw?: number, pitch?: number) => void;
+  dispose: () => void;
+}
+
+interface TriCollider {
+  ax: number; ay: number; az: number;
+  bx: number; by: number; bz: number;
+  cx: number; cy: number; cz: number;
+  nx: number; ny: number; nz: number;
+  minX: number; maxX: number;
+  minY: number; maxY: number;
+  minZ: number; maxZ: number;
+}
+
+interface CylCollider {
+  x: number;
+  z: number;
+  yMin: number;
+  yMax: number;
+  r: number;
+}
+
+// Architectural diorama scale (doors ~0.75-1.05 tall, walkways ~0.50-0.80 wide)
+const PLAYER_RADIUS = 0.14;
+const PLAYER_HEIGHT = 0.60;
+const EYE_HEIGHT_STAND = 0.50;
+const EYE_HEIGHT_CROUCH = 0.30;
+const STEP_HEIGHT = 0.22;
+const WALK_SPEED = 1.45;
+const SPRINT_SPEED = 2.45;
+const CROUCH_SPEED = 0.78;
+const JUMP_SPEED = 2.65;
+const GRAVITY = 9.2;
+const ISLAND_WALK_RADIUS = SCENE_PARAMS.island.radius - 0.26;
+
+const SKIP_SUBTREE_RE =
+  /ivy|foliage|grass|flower|fern|shrub|bush|cloud|bird|butterfly|firefly|smoke|mist|water|foam|backdrop|sky|table|plate|shadow|cattail|reed|lily|mushroom|sheep|sunbeam|particle|spray|eddy|brook|stream|pour|moss|skirt|lip|root|clod|hen_|rabbit/i;
+
+const INSTANCED_CYL_RE =
+  /treeTrunks|waterfallWetBoulders|riverbankStones|millTailraceRocks|cooperedBarrels|firewoodStack|castleRubble/i;
+
+function ancestorMatches(obj: THREE.Object3D, re: RegExp): boolean {
+  let cur: THREE.Object3D | null = obj;
+  while (cur) {
+    if (cur.name && re.test(cur.name)) return true;
+    cur = cur.parent;
+  }
+  return false;
+}
+
+function isInsideNamedSubtree(obj: THREE.Object3D, name: string): boolean {
+  let cur: THREE.Object3D | null = obj;
+  while (cur) {
+    if (cur.name === name) return true;
+    cur = cur.parent;
+  }
+  return false;
+}
+
+/**
+ * Closest point on 3D triangle (a,b,c) to query point p (Ericson, Real-Time Collision Detection §5.1.5).
+ * Writes result into `out`.
+ */
+function closestPointOnTriangle(
+  px: number, py: number, pz: number,
+  ax: number, ay: number, az: number,
+  bx: number, by: number, bz: number,
+  cx: number, cy: number, cz: number,
+  out: THREE.Vector3
+): void {
+  const abx = bx - ax, aby = by - ay, abz = bz - az;
+  const acx = cx - ax, acy = cy - ay, acz = cz - az;
+  const apx = px - ax, apy = py - ay, apz = pz - az;
+
+  const d1 = abx * apx + aby * apy + abz * apz;
+  const d2 = acx * apx + acy * apy + acz * apz;
+  if (d1 <= 0 && d2 <= 0) {
+    out.set(ax, ay, az);
+    return;
+  }
+
+  const bpx = px - bx, bpy = py - by, bpz = pz - bz;
+  const d3 = abx * bpx + aby * bpy + abz * bpz;
+  const d4 = acx * bpx + acy * bpy + acz * bpz;
+  if (d3 >= 0 && d4 <= d3) {
+    out.set(bx, by, bz);
+    return;
+  }
+
+  const vc = d1 * d4 - d3 * d2;
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+    const v = d1 / (d1 - d3);
+    out.set(ax + v * abx, ay + v * aby, az + v * abz);
+    return;
+  }
+
+  const cpx = px - cx, cpy = py - cy, cpz = pz - cz;
+  const d5 = abx * cpx + aby * cpy + abz * cpz;
+  const d6 = acx * cpx + acy * cpy + acz * cpz;
+  if (d6 >= 0 && d5 <= d6) {
+    out.set(cx, cy, cz);
+    return;
+  }
+
+  const vb = d5 * d2 - d1 * d6;
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) {
+    const w = d2 / (d2 - d6);
+    out.set(ax + w * acx, ay + w * acy, az + w * acz);
+    return;
+  }
+
+  const va = d3 * d6 - d5 * d4;
+  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
+    const w = (d4 - d3) / (d4 - d3 + (d5 - d6));
+    out.set(bx + w * (cx - bx), by + w * (cy - by), bz + w * (cz - bz));
+    return;
+  }
+
+  const denom = 1 / (va + vb + vc);
+  const v = vb * denom;
+  const w = vc * denom;
+  out.set(
+    ax + abx * v + acx * w,
+    ay + aby * v + acy * w,
+    az + abz * v + acz * w
+  );
+}
+
+/**
+ * Spatial-hashed 3D mesh + instanced cylinder collider world built directly from the live Three.js scene.
+ * Supports exact capsule wall sliding, auto-stepping up stairs/bridges/stepping stones, and ceiling checks.
+ */
+class ColliderWorld {
+  private readonly cellSize = 0.72;
+  private readonly grid = new Map<number, number[]>();
+  private readonly tris: TriCollider[] = [];
+  private readonly cyls: CylCollider[] = [];
+  private readonly cylGrid = new Map<number, number[]>();
+  private readonly queryMark = new Int32Array(262144);
+  private markGen = 1;
+
+  constructor(scene: THREE.Scene) {
+    scene.updateMatrixWorld(true);
+    const tmpM = new THREE.Matrix4();
+    const tmpPos = new THREE.Vector3();
+    const tmpQuat = new THREE.Quaternion();
+    const tmpScale = new THREE.Vector3();
+
+    scene.traverse((obj) => {
+      if (!obj.visible) return;
+      if (!(obj instanceof THREE.Mesh)) return;
+      let p: THREE.Object3D | null = obj.parent;
+      while (p) {
+        if (!p.visible) return;
+        p = p.parent;
+      }
+
+      // 1) Instanced obstacle colliders (tree trunks, boulders, barrels, rubble)
+      if (obj instanceof THREE.InstancedMesh) {
+        if (!obj.name || !INSTANCED_CYL_RE.test(obj.name)) return;
+        if (!obj.geometry.boundingBox) obj.geometry.computeBoundingBox();
+        const bb = obj.geometry.boundingBox;
+        if (!bb) return;
+        const localR = Math.max(
+          Math.abs(bb.max.x - bb.min.x),
+          Math.abs(bb.max.z - bb.min.z)
+        ) * 0.42;
+        const isTrunk = obj.name === 'treeTrunks';
+        for (let i = 0; i < obj.count; i++) {
+          obj.getMatrixAt(i, tmpM);
+          tmpM.premultiply(obj.matrixWorld);
+          tmpM.decompose(tmpPos, tmpQuat, tmpScale);
+          const r = isTrunk
+            ? Math.max(0.06, Math.min(0.24, Math.max(tmpScale.x, tmpScale.z) * 0.11))
+            : Math.max(0.08, Math.max(tmpScale.x, tmpScale.z) * localR);
+          const yMin = tmpPos.y + bb.min.y * tmpScale.y;
+          const yMax = tmpPos.y + bb.max.y * tmpScale.y;
+          if (yMax - yMin < 0.08) continue;
+          // Skip tiny decorative stones that shouldn't snag feet
+          if (!isTrunk && r < 0.14 && yMax - yMin < 0.22) continue;
+          const idx = this.cyls.length;
+          this.cyls.push({ x: tmpPos.x, z: tmpPos.z, yMin, yMax, r });
+          this.insertCyl(idx, tmpPos.x, tmpPos.z, r);
+        }
+        return;
+      }
+
+      if (ancestorMatches(obj, SKIP_SUBTREE_RE)) return;
+
+      const mat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+      if (!mat) return;
+      const inModernBuilding = isInsideNamedSubtree(obj, 'modernBuilding');
+      // Skip transparent non-architectural meshes (keep solid glass walls & balustrades in modernBuilding!)
+      if (mat.transparent && !inModernBuilding) return;
+
+      const geo = obj.geometry;
+      const pos = geo.attributes?.position;
+      if (!pos) return;
+      const idxAttr = geo.index;
+      const triCount = idxAttr ? Math.floor(idxAttr.count / 3) : Math.floor(pos.count / 3);
+      if (triCount === 0) return;
+
+      // Skip giant smooth terrain mesh (we query exact analytic getTerrainHeight() + architectural meshes)
+      if (triCount > 45000 && !inModernBuilding && !isInsideNamedSubtree(obj, 'rocketTower')) {
+        return;
+      }
+
+      const e = obj.matrixWorld.elements;
+      const tx = (x: number, y: number, z: number): [number, number, number] => [
+        e[0] * x + e[4] * y + e[8] * z + e[12],
+        e[1] * x + e[5] * y + e[9] * z + e[13],
+        e[2] * x + e[6] * y + e[10] * z + e[14],
+      ];
+
+      for (let t = 0; t < triCount; t++) {
+        const i0 = idxAttr ? idxAttr.getX(t * 3) : t * 3;
+        const i1 = idxAttr ? idxAttr.getX(t * 3 + 1) : t * 3 + 1;
+        const i2 = idxAttr ? idxAttr.getX(t * 3 + 2) : t * 3 + 2;
+        const [ax, ay, az] = tx(pos.getX(i0), pos.getY(i0), pos.getZ(i0));
+        const [bx, by, bz] = tx(pos.getX(i1), pos.getY(i1), pos.getZ(i1));
+        const [cx, cy, cz] = tx(pos.getX(i2), pos.getY(i2), pos.getZ(i2));
+
+        const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+        const e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
+        let nx = e1y * e2z - e1z * e2y;
+        let ny = e1z * e2x - e1x * e2z;
+        let nz = e1x * e2y - e1y * e2x;
+        const len = Math.hypot(nx, ny, nz);
+        if (len < 1e-6) continue;
+        nx /= len;
+        ny /= len;
+        nz /= len;
+
+        const minX = Math.min(ax, bx, cx);
+        const maxX = Math.max(ax, bx, cx);
+        const minY = Math.min(ay, by, cy);
+        const maxY = Math.max(ay, by, cy);
+        const minZ = Math.min(az, bz, cz);
+        const maxZ = Math.max(az, bz, cz);
+
+        // Skip geometry completely outside the walkable diorama radius
+        if (maxX < -9.2 || minX > 9.2 || maxZ < -9.2 || minZ > 9.2 || maxY < -0.5) continue;
+
+        const tIdx = this.tris.length;
+        this.tris.push({
+          ax, ay, az, bx, by, bz, cx, cy, cz,
+          nx, ny, nz,
+          minX, maxX, minY, maxY, minZ, maxZ,
+        });
+        this.insertTri(tIdx, minX, maxX, minZ, maxZ);
+      }
+    });
+  }
+
+  get triangleCount(): number {
+    return this.tris.length;
+  }
+
+  get cylinderCount(): number {
+    return this.cyls.length;
+  }
+
+  private cellKey(ix: number, iz: number): number {
+    return ((ix + 512) << 11) | (iz + 512);
+  }
+
+  private insertTri(tIdx: number, minX: number, maxX: number, minZ: number, maxZ: number) {
+    const ix0 = Math.floor(minX / this.cellSize);
+    const ix1 = Math.floor(maxX / this.cellSize);
+    const iz0 = Math.floor(minZ / this.cellSize);
+    const iz1 = Math.floor(maxZ / this.cellSize);
+    for (let ix = ix0; ix <= ix1; ix++) {
+      for (let iz = iz0; iz <= iz1; iz++) {
+        const k = this.cellKey(ix, iz);
+        let bucket = this.grid.get(k);
+        if (!bucket) {
+          bucket = [];
+          this.grid.set(k, bucket);
+        }
+        bucket.push(tIdx);
+      }
+    }
+  }
+
+  private insertCyl(cIdx: number, x: number, z: number, r: number) {
+    const ix0 = Math.floor((x - r) / this.cellSize);
+    const ix1 = Math.floor((x + r) / this.cellSize);
+    const iz0 = Math.floor((z - r) / this.cellSize);
+    const iz1 = Math.floor((z + r) / this.cellSize);
+    for (let ix = ix0; ix <= ix1; ix++) {
+      for (let iz = iz0; iz <= iz1; iz++) {
+        const k = this.cellKey(ix, iz);
+        let bucket = this.cylGrid.get(k);
+        if (!bucket) {
+          bucket = [];
+          this.cylGrid.set(k, bucket);
+        }
+        bucket.push(cIdx);
+      }
+    }
+  }
+
+  private nextMark(): number {
+    this.markGen++;
+    if (this.markGen >= 1000000000) {
+      this.queryMark.fill(0);
+      this.markGen = 1;
+    }
+    return this.markGen;
+  }
+
+  /**
+   * Finds the highest walkable floor surface (terrain or solid upward-facing triangle) beneath `(x, z)`
+   * that is at or below `maxReachY` (feetY + STEP_HEIGHT).
+   */
+  sampleFloorY(x: number, z: number, feetY: number, maxStepUp = STEP_HEIGHT): number {
+    const maxY = feetY + maxStepUp;
+    let bestY = getTerrainHeight(x, z);
+    if (bestY > maxY + 0.5) {
+      // Steep cliff directly above feet — stay at terrain baseline only if reachable
+      bestY = Math.min(bestY, maxY);
+    }
+
+    // Check 5 footprint rays (center + 4 compass offsets) for clean stair & bridge stepping
+    const r = PLAYER_RADIUS * 0.62;
+    const offsets: ReadonlyArray<[number, number]> = [
+      [0, 0],
+      [r, 0],
+      [-r, 0],
+      [0, r],
+      [0, -r],
+    ];
+
+    const ix0 = Math.floor((x - r) / this.cellSize);
+    const ix1 = Math.floor((x + r) / this.cellSize);
+    const iz0 = Math.floor((z - r) / this.cellSize);
+    const iz1 = Math.floor((z + r) / this.cellSize);
+    const mark = this.nextMark();
+
+    for (let ix = ix0; ix <= ix1; ix++) {
+      for (let iz = iz0; iz <= iz1; iz++) {
+        const bucket = this.grid.get(this.cellKey(ix, iz));
+        if (!bucket) continue;
+        for (let bi = 0; bi < bucket.length; bi++) {
+          const tIdx = bucket[bi];
+          if (tIdx < this.queryMark.length) {
+            if (this.queryMark[tIdx] === mark) continue;
+            this.queryMark[tIdx] = mark;
+          }
+          const tri = this.tris[tIdx];
+          if (tri.ny < 0.56) continue; // Only walkable slopes (< ~55 deg)
+          if (tri.minY > maxY || tri.maxY < bestY - 0.01) continue;
+          if (tri.maxX < x - r || tri.minX > x + r || tri.maxZ < z - r || tri.minZ > z + r) continue;
+
+          for (let oi = 0; oi < offsets.length; oi++) {
+            const qx = x + offsets[oi][0];
+            const qz = z + offsets[oi][1];
+            if (qx < tri.minX || qx > tri.maxX || qz < tri.minZ || qz > tri.maxZ) continue;
+            // 2D barycentric containment in XZ plane
+            const v0x = tri.cx - tri.ax, v0z = tri.cz - tri.az;
+            const v1x = tri.bx - tri.ax, v1z = tri.bz - tri.az;
+            const v2x = qx - tri.ax, v2z = qz - tri.az;
+            const dot00 = v0x * v0x + v0z * v0z;
+            const dot01 = v0x * v1x + v0z * v1z;
+            const dot02 = v0x * v2x + v0z * v2z;
+            const dot11 = v1x * v1x + v1z * v1z;
+            const dot12 = v1x * v2x + v1z * v2z;
+            const denom = dot00 * dot11 - dot01 * dot01;
+            if (Math.abs(denom) < 1e-9) continue;
+            const inv = 1 / denom;
+            const u = (dot11 * dot02 - dot01 * dot12) * inv;
+            const v = (dot00 * dot12 - dot01 * dot02) * inv;
+            if (u >= -1e-4 && v >= -1e-4 && u + v <= 1.0001) {
+              const hitY = tri.ay + u * (tri.cy - tri.ay) + v * (tri.by - tri.ay);
+              if (hitY <= maxY && hitY > bestY) {
+                bestY = hitY;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    return bestY;
+  }
+
+  /**
+   * Finds the lowest ceiling triangle above the player's torso so jumping indoors bumps the ceiling cleanly.
+   */
+  sampleCeilingY(x: number, z: number, feetY: number, height: number): number {
+    let ceilingY = Infinity;
+    const minCheckY = feetY + STEP_HEIGHT + 0.05;
+    const maxCheckY = feetY + height + 0.35;
+    const r = PLAYER_RADIUS * 0.5;
+    const ix0 = Math.floor((x - r) / this.cellSize);
+    const ix1 = Math.floor((x + r) / this.cellSize);
+    const iz0 = Math.floor((z - r) / this.cellSize);
+    const iz1 = Math.floor((z + r) / this.cellSize);
+    const mark = this.nextMark();
+
+    for (let ix = ix0; ix <= ix1; ix++) {
+      for (let iz = iz0; iz <= iz1; iz++) {
+        const bucket = this.grid.get(this.cellKey(ix, iz));
+        if (!bucket) continue;
+        for (let bi = 0; bi < bucket.length; bi++) {
+          const tIdx = bucket[bi];
+          if (tIdx < this.queryMark.length) {
+            if (this.queryMark[tIdx] === mark) continue;
+            this.queryMark[tIdx] = mark;
+          }
+          const tri = this.tris[tIdx];
+          if (tri.ny > -0.5) continue;
+          if (tri.maxY < minCheckY || tri.minY > maxCheckY) continue;
+          if (x < tri.minX || x > tri.maxX || z < tri.minZ || z > tri.maxZ) continue;
+          const v0x = tri.cx - tri.ax, v0z = tri.cz - tri.az;
+          const v1x = tri.bx - tri.ax, v1z = tri.bz - tri.az;
+          const v2x = x - tri.ax, v2z = z - tri.az;
+          const dot00 = v0x * v0x + v0z * v0z;
+          const dot01 = v0x * v1x + v0z * v1z;
+          const dot02 = v0x * v2x + v0z * v2z;
+          const dot11 = v1x * v1x + v1z * v1z;
+          const dot12 = v1x * v2x + v1z * v2z;
+          const denom = dot00 * dot11 - dot01 * dot01;
+          if (Math.abs(denom) < 1e-9) continue;
+          const inv = 1 / denom;
+          const u = (dot11 * dot02 - dot01 * dot12) * inv;
+          const v = (dot00 * dot12 - dot01 * dot02) * inv;
+          if (u >= -1e-4 && v >= -1e-4 && u + v <= 1.0001) {
+            const hitY = tri.ay + u * (tri.cy - tri.ay) + v * (tri.by - tri.ay);
+            if (hitY > minCheckY && hitY < ceilingY) {
+              ceilingY = hitY;
+            }
+          }
+        }
+      }
+    }
+    return ceilingY;
+  }
+
+  /**
+   * Resolves horizontal capsule penetration against all steep triangles + solid instanced cylinders + island rim.
+   * Mutates `pos` (feet position) in-place and returns true if any wall contact occurred.
+   */
+  resolveHorizontal(pos: THREE.Vector3, radius: number, height: number): boolean {
+    const tmpClosest = new THREE.Vector3();
+    let hitAny = false;
+    const capBot = pos.y + STEP_HEIGHT;
+    const capTop = pos.y + height - 0.04;
+    // Sample 3 vertical spheres along the player's torso capsule for crisp wall/railing/door-frame blocking
+    const sampleYs = [
+      capBot + 0.02,
+      (capBot + capTop) * 0.5,
+      Math.max(capBot + 0.04, capTop - 0.02),
+    ];
+
+    for (let iter = 0; iter < 4; iter++) {
+      let iterHit = false;
+      const ix0 = Math.floor((pos.x - radius - 0.06) / this.cellSize);
+      const ix1 = Math.floor((pos.x + radius + 0.06) / this.cellSize);
+      const iz0 = Math.floor((pos.z - radius - 0.06) / this.cellSize);
+      const iz1 = Math.floor((pos.z + radius + 0.06) / this.cellSize);
+      const mark = this.nextMark();
+
+      // 1) Solid mesh triangles (walls, glass, balustrades, bridge parapets, rocket hull, columns, boulders)
+      for (let ix = ix0; ix <= ix1; ix++) {
+        for (let iz = iz0; iz <= iz1; iz++) {
+          const bucket = this.grid.get(this.cellKey(ix, iz));
+          if (!bucket) continue;
+          for (let bi = 0; bi < bucket.length; bi++) {
+            const tIdx = bucket[bi];
+            if (tIdx < this.queryMark.length) {
+              if (this.queryMark[tIdx] === mark) continue;
+              this.queryMark[tIdx] = mark;
+            }
+            const tri = this.tris[tIdx];
+            // Skip flat walkable floors & overhead ceilings (only block walls / steep barriers!)
+            if (Math.abs(tri.ny) > 0.62) continue;
+            if (tri.maxY < capBot || tri.minY > capTop) continue;
+            if (
+              tri.maxX < pos.x - radius ||
+              tri.minX > pos.x + radius ||
+              tri.maxZ < pos.z - radius ||
+              tri.minZ > pos.z + radius
+            ) {
+              continue;
+            }
+
+            let bestDistSq = radius * radius;
+            let bestDx = 0;
+            let bestDz = 0;
+            let found = false;
+
+            for (let si = 0; si < sampleYs.length; si++) {
+              const sy = sampleYs[si];
+              if (sy < tri.minY - radius || sy > tri.maxY + radius) continue;
+              closestPointOnTriangle(
+                pos.x, sy, pos.z,
+                tri.ax, tri.ay, tri.az,
+                tri.bx, tri.by, tri.bz,
+                tri.cx, tri.cy, tri.cz,
+                tmpClosest
+              );
+              const dx = pos.x - tmpClosest.x;
+              const dy = sy - tmpClosest.y;
+              const dz = pos.z - tmpClosest.z;
+              const dSq = dx * dx + dy * dy + dz * dz;
+              if (dSq < bestDistSq) {
+                bestDistSq = dSq;
+                bestDx = dx;
+                bestDz = dz;
+                found = true;
+              }
+            }
+
+            if (found) {
+              const horizLen = Math.hypot(bestDx, bestDz);
+              const dist = Math.sqrt(bestDistSq);
+              const pen = radius - dist + 0.0015;
+              if (horizLen > 1e-5) {
+                pos.x += (bestDx / horizLen) * pen;
+                pos.z += (bestDz / horizLen) * pen;
+              } else {
+                const nLen = Math.hypot(tri.nx, tri.nz);
+                if (nLen > 1e-4) {
+                  pos.x += (tri.nx / nLen) * pen;
+                  pos.z += (tri.nz / nLen) * pen;
+                }
+              }
+              iterHit = true;
+              hitAny = true;
+            }
+          }
+        }
+      }
+
+      // 2) Solid instanced cylinder colliders (tree trunks, river boulders, barrels, rubble)
+      const visitedCyls = new Set<number>();
+      for (let ix = ix0; ix <= ix1; ix++) {
+        for (let iz = iz0; iz <= iz1; iz++) {
+          const bucket = this.cylGrid.get(this.cellKey(ix, iz));
+          if (!bucket) continue;
+          for (let bi = 0; bi < bucket.length; bi++) {
+            const cIdx = bucket[bi];
+            if (visitedCyls.has(cIdx)) continue;
+            visitedCyls.add(cIdx);
+            const cyl = this.cyls[cIdx];
+            if (cyl.yMax < capBot || cyl.yMin > capTop) continue;
+            const dx = pos.x - cyl.x;
+            const dz = pos.z - cyl.z;
+            const minD = radius + cyl.r;
+            const dSq = dx * dx + dz * dz;
+            if (dSq < minD * minD) {
+              const d = Math.sqrt(dSq);
+              const pen = minD - d + 0.0015;
+              if (d > 1e-5) {
+                pos.x += (dx / d) * pen;
+                pos.z += (dz / d) * pen;
+              } else {
+                pos.x += pen;
+              }
+              iterHit = true;
+              hitAny = true;
+            }
+          }
+        }
+      }
+
+      // 3) Diorama island rim boundary (smooth circular ceramic rim barrier!)
+      const rFromCenter = Math.hypot(pos.x, pos.z);
+      if (rFromCenter > ISLAND_WALK_RADIUS) {
+        const s = ISLAND_WALK_RADIUS / rFromCenter;
+        pos.x *= s;
+        pos.z *= s;
+        iterHit = true;
+        hitAny = true;
+      }
+
+      if (!iterHit) break;
+    }
+
+    return hitAny;
+  }
+}
+
+export function createFirstPersonController(
+  scene: THREE.Scene,
+  camera: THREE.PerspectiveCamera,
+  domElement: HTMLElement,
+  variant: SceneVariant,
+  opts: { isCapture?: boolean; onUserInteract?: () => void } = {}
+): FirstPersonHandle {
+  const colliders = new ColliderWorld(scene);
+
+  // Switch camera to natural crisp first-person optics
+  camera.fov = 62;
+  camera.near = 0.04;
+  camera.far = 90;
+  camera.rotation.order = 'YXZ';
+  camera.updateProjectionMatrix();
+
+  // Scenic spawn point right on the stone arch bridge crown facing the hero architecture!
+  const spawn =
+    variant === 'modern'
+      ? { x: 1.98, y: 1.56, z: 2.35, yaw: 1.32, pitch: 0.07 } // On stone arch bridge looking across stepping stones at the curved modern villa
+      : { x: 1.95, y: 1.56, z: 2.34, yaw: 1.30, pitch: 0.04 }; // On stone arch bridge looking toward watermill, rocking-chair villager & cottages
+
+  const feetPos = new THREE.Vector3();
+  let velY = 0;
+  let yaw = spawn.yaw;
+  let pitch = spawn.pitch;
+  let grounded = true;
+  let smoothEyeY = 0;
+  let bobPhase = 0;
+  let bobAmount = 0;
+
+  const reset = () => {
+    const startGround = colliders.sampleFloorY(spawn.x, spawn.z, spawn.y, 0.35);
+    feetPos.set(spawn.x, startGround, spawn.z);
+    colliders.resolveHorizontal(feetPos, PLAYER_RADIUS, PLAYER_HEIGHT);
+    velY = 0;
+    yaw = spawn.yaw;
+    pitch = spawn.pitch;
+    grounded = true;
+    smoothEyeY = feetPos.y + EYE_HEIGHT_STAND;
+    bobPhase = 0;
+    bobAmount = 0;
+    applyCameraPose();
+  };
+
+  const applyCameraPose = () => {
+    const bobOffset = Math.sin(bobPhase * 2.0) * 0.011 * bobAmount;
+    camera.position.set(feetPos.x, smoothEyeY + bobOffset, feetPos.z);
+    camera.rotation.set(pitch, yaw, 0, 'YXZ');
+    camera.updateMatrixWorld(true);
+  };
+
+  // =========================================================================
+  // MINIMALIST CROSSHAIR + CLICK-TO-EXPLORE HINT OVERLAY
+  // =========================================================================
+  let crosshairEl: HTMLDivElement | null = null;
+  let hintEl: HTMLDivElement | null = null;
+
+  if (!opts.isCapture) {
+    crosshairEl = document.createElement('div');
+    crosshairEl.className = 'fp-crosshair';
+    crosshairEl.setAttribute('aria-hidden', 'true');
+    crosshairEl.innerHTML =
+      '<span class="fp-ch-line fp-ch-top"></span>' +
+      '<span class="fp-ch-line fp-ch-bot"></span>' +
+      '<span class="fp-ch-line fp-ch-left"></span>' +
+      '<span class="fp-ch-line fp-ch-right"></span>' +
+      '<span class="fp-ch-dot"></span>';
+    document.body.appendChild(crosshairEl);
+
+    hintEl = document.createElement('div');
+    hintEl.className = 'fp-hint';
+    hintEl.innerHTML =
+      '<strong>First-Person Walk</strong>' +
+      '<span>Click to look · WASD move · Shift sprint · Space jump · C crouch · R reset · Esc unlock</span>';
+    document.body.appendChild(hintEl);
+  }
+
+  // =========================================================================
+  // KEYBOARD + POINTER LOCK / DRAG LOOK INPUT
+  // =========================================================================
+  const keys = new Set<string>();
+  let pointerLocked = false;
+  let isDragging = false;
+  let lastDragX = 0;
+  let lastDragY = 0;
+
+  const updateHudLockState = () => {
+    pointerLocked = document.pointerLockElement === domElement;
+    crosshairEl?.classList.toggle('is-locked', pointerLocked);
+    hintEl?.classList.toggle('is-locked', pointerLocked);
+  };
+
+  const onPointerLockChange = () => updateHudLockState();
+
+  const onMouseMove = (e: MouseEvent) => {
+    if (pointerLocked) {
+      const sensitivity = 0.0021;
+      yaw -= e.movementX * sensitivity;
+      pitch = Math.max(-Math.PI * 0.46, Math.min(Math.PI * 0.46, pitch - e.movementY * sensitivity));
+    } else if (isDragging) {
+      const dx = e.clientX - lastDragX;
+      const dy = e.clientY - lastDragY;
+      lastDragX = e.clientX;
+      lastDragY = e.clientY;
+      const sensitivity = 0.0036;
+      yaw -= dx * sensitivity;
+      pitch = Math.max(-Math.PI * 0.46, Math.min(Math.PI * 0.46, pitch - dy * sensitivity));
+    }
+  };
+
+  const onPointerDown = (e: PointerEvent) => {
+    if (e.button !== 0) return;
+    opts.onUserInteract?.();
+    if (!pointerLocked) {
+      if (e.pointerType === 'mouse' && typeof domElement.requestPointerLock === 'function') {
+        try {
+          const maybePromise = domElement.requestPointerLock() as unknown as Promise<void> | undefined;
+          if (maybePromise && typeof maybePromise.catch === 'function') {
+            maybePromise.catch(() => {});
+          }
+        } catch {
+          // Fallback to drag look when pointer lock is unavailable
+        }
+      }
+      isDragging = true;
+      lastDragX = e.clientX;
+      lastDragY = e.clientY;
+    }
+  };
+
+  const onPointerUp = () => {
+    isDragging = false;
+  };
+
+  const onKeyDown = (e: KeyboardEvent) => {
+    keys.add(e.code);
+    if (
+      e.code === 'Space' ||
+      e.code === 'ArrowUp' ||
+      e.code === 'ArrowDown' ||
+      e.code === 'ArrowLeft' ||
+      e.code === 'ArrowRight'
+    ) {
+      e.preventDefault();
+    }
+    if (e.code === 'KeyR') {
+      reset();
+    }
+    opts.onUserInteract?.();
+  };
+
+  const onKeyUp = (e: KeyboardEvent) => {
+    keys.delete(e.code);
+  };
+
+  const onBlur = () => {
+    keys.clear();
+    isDragging = false;
+  };
+
+  document.addEventListener('pointerlockchange', onPointerLockChange);
+  window.addEventListener('mousemove', onMouseMove);
+  domElement.addEventListener('pointerdown', onPointerDown);
+  window.addEventListener('pointerup', onPointerUp);
+  window.addEventListener('keydown', onKeyDown);
+  window.addEventListener('keyup', onKeyUp);
+  window.addEventListener('blur', onBlur);
+
+  // =========================================================================
+  // FIXED-SUBSTEP CAPSULE PHYSICS + AUTO-STEP + CEILING + WALL SLIDING
+  // =========================================================================
+  const stepPhysics = (
+    dt: number,
+    forwardIn: number,
+    rightIn: number,
+    sprint: boolean,
+    crouch: boolean,
+    wantJump: boolean
+  ) => {
+    const safeDt = Math.min(0.05, Math.max(0, dt));
+    if (safeDt <= 0) return;
+
+    const curHeight = crouch ? 0.42 : PLAYER_HEIGHT;
+    const speed = crouch ? CROUCH_SPEED : sprint ? SPRINT_SPEED : WALK_SPEED;
+
+    let moveX = 0;
+    let moveZ = 0;
+    const mag = Math.hypot(forwardIn, rightIn);
+    if (mag > 1e-4) {
+      const f = forwardIn / Math.max(1, mag);
+      const r = rightIn / Math.max(1, mag);
+      const sinY = Math.sin(yaw);
+      const cosY = Math.cos(yaw);
+      // Forward is (-sin(yaw), -cos(yaw)), Right is (cos(yaw), -sin(yaw))
+      moveX = (-sinY * f + cosY * r) * speed;
+      moveZ = (-cosY * f - sinY * r) * speed;
+    }
+
+    if (wantJump && grounded) {
+      velY = JUMP_SPEED;
+      grounded = false;
+    }
+
+    // Sub-step horizontal motion so fast sprints NEVER tunnel through slim glass walls or railings!
+    const totalHoriz = Math.hypot(moveX, moveZ) * safeDt;
+    const substeps = Math.max(1, Math.min(6, Math.ceil(totalHoriz / (PLAYER_RADIUS * 0.45))));
+    const subDt = safeDt / substeps;
+
+    for (let s = 0; s < substeps; s++) {
+      feetPos.x += moveX * subDt;
+      feetPos.z += moveZ * subDt;
+
+      // Resolve walls/railing/trees/boulders/island rim
+      colliders.resolveHorizontal(feetPos, PLAYER_RADIUS, curHeight);
+
+      // Vertical gravity + ground + smooth stair auto-step
+      velY -= GRAVITY * subDt;
+      const nextY = feetPos.y + velY * subDt;
+
+      // Check ceiling clearance when rising
+      if (velY > 0) {
+        const ceilY = colliders.sampleCeilingY(feetPos.x, feetPos.z, feetPos.y, curHeight);
+        if (nextY + curHeight > ceilY - 0.02) {
+          feetPos.y = Math.max(feetPos.y, ceilY - curHeight - 0.02);
+          velY = 0;
+        } else {
+          feetPos.y = nextY;
+        }
+      } else {
+        feetPos.y = nextY;
+      }
+
+      const floorY = colliders.sampleFloorY(feetPos.x, feetPos.z, feetPos.y, STEP_HEIGHT);
+      const stickTol = grounded && velY <= 0.05 ? 0.09 : 0.015;
+      if (feetPos.y <= floorY + stickTol && velY <= 0.05) {
+        // Snap smoothly onto floor / stair tread / bridge arch (including downhill slope hugging)
+        if (floorY - feetPos.y <= STEP_HEIGHT + 0.02) {
+          feetPos.y = floorY;
+          velY = 0;
+          grounded = true;
+        }
+      } else {
+        grounded = false;
+      }
+
+      // Secondary horizontal pass after vertical step-up in case new elevation touches an overhanging soffit/railing
+      colliders.resolveHorizontal(feetPos, PLAYER_RADIUS, curHeight);
+    }
+
+    // Smooth camera eye height easing (buttery stair climbing with zero vertical snap!)
+    const targetEyeY = feetPos.y + (crouch ? EYE_HEIGHT_CROUCH : EYE_HEIGHT_STAND);
+    const eyeLerp = 1 - Math.exp(-safeDt * 18.0);
+    smoothEyeY += (targetEyeY - smoothEyeY) * eyeLerp;
+
+    // Gentle organic head-bob while walking on solid ground
+    const moving = grounded && mag > 0.05;
+    bobAmount += ((moving ? (sprint ? 1.25 : 0.85) : 0) - bobAmount) * (1 - Math.exp(-safeDt * 10));
+    if (moving) {
+      bobPhase += safeDt * (sprint ? 6.6 : 4.8);
+    }
+
+    applyCameraPose();
+  };
+
+  reset();
+
+  return {
+    update: (dt: number) => {
+      const fwd =
+        (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) -
+        (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
+      const right =
+        (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) -
+        (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
+      const sprint = keys.has('ShiftLeft') || keys.has('ShiftRight');
+      const crouch = keys.has('KeyC') || keys.has('ControlLeft');
+      const jump = keys.has('Space');
+      stepPhysics(dt, fwd, right, sprint, crouch, jump);
+    },
+    reset,
+    isPointerLocked: () => pointerLocked,
+    getState: () => ({
+      x: +feetPos.x.toFixed(4),
+      y: +feetPos.y.toFixed(4),
+      z: +feetPos.z.toFixed(4),
+      yaw: +yaw.toFixed(4),
+      pitch: +pitch.toFixed(4),
+      grounded,
+      colliderTriangles: colliders.triangleCount,
+      colliderCylinders: colliders.cylinderCount,
+    }),
+    stepInput: (dt, input) => {
+      stepPhysics(
+        dt,
+        input.forward ?? 0,
+        input.right ?? 0,
+        Boolean(input.sprint),
+        false,
+        Boolean(input.jump)
+      );
+    },
+    setPose: (x, y, z, newYaw, newPitch) => {
+      feetPos.set(x, y, z);
+      velY = 0;
+      grounded = true;
+      if (typeof newYaw === 'number') yaw = newYaw;
+      if (typeof newPitch === 'number') pitch = newPitch;
+      smoothEyeY = feetPos.y + EYE_HEIGHT_STAND;
+      applyCameraPose();
+    },
+    dispose: () => {
+      document.removeEventListener('pointerlockchange', onPointerLockChange);
+      window.removeEventListener('mousemove', onMouseMove);
+      domElement.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+      crosshairEl?.remove();
+      hintEl?.remove();
+    },
+  };
+}

@@ -11,7 +11,8 @@ import { LENS_COC_GLSL, LENS_VERT, LensBlurPass } from './lens';
 import { UnrealDepthLightingPass } from './unrealDepthLight';
 import { WaterBackdropRenderPass } from './waterPass';
 import { HybridShadowSystem, installHybridPCSSShadowChunk } from './scene/hybridShadows';
-import { getSceneVariant, SCENE_PARAMS } from './scene/params';
+import { getControlMode, getSceneVariant, SCENE_PARAMS } from './scene/params';
+import { createFirstPersonController, type FirstPersonHandle } from './firstPerson';
 import { updateProceduralFavicon } from './favicon';
 
 // Install our custom 1-tap early-out Contact-Hardening PCSS shadow shader chunk BEFORE materials compile!
@@ -29,6 +30,7 @@ declare global {
     __RENDER_FRAME__?: () => void;
     __SET_CAMERA__?: (px: number, py: number, pz: number, tx: number, ty: number, tz: number, fov?: number) => void;
     __SET_NIGHT__?: (e: number) => void;
+    __FP__?: FirstPersonHandle;
     __GEN_TIME_MS__?: number;
     __CPU_FRAME_MS__?: number[];
     __RENDERER_INFO__?: {
@@ -45,6 +47,8 @@ const isCapture = new URLSearchParams(window.location.search).has('capture');
 // ?probe keeps the live controls and lens, and gives a harness the same hooks as capture mode.
 const isProbe = new URLSearchParams(window.location.search).has('probe');
 const sceneVariant = getSceneVariant();
+const controlMode = getControlMode();
+const isFirstPerson = controlMode === 'first';
 const isTouchDevice =
   (typeof navigator !== 'undefined' &&
     navigator.maxTouchPoints > 1 &&
@@ -159,7 +163,7 @@ const HERO_FOCUS_DIST = new THREE.Vector3(...SCENE_PARAMS.camera.position).dista
 const lensPass = new LensBlurPass(
   built.camera,
   HERO_FOCUS_DIST,
-  isCapture ? 0.45 : 1.0,
+  isFirstPerson ? 0.0 : isCapture ? 0.45 : 1.0,
   isCapture,
   unrealDepthPass.uniforms.tUnrealAO.value
 );
@@ -172,8 +176,9 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
     tDiffuse: { value: null },
     tDof: { value: lensPass.texture },
     uExposure: { value: SCENE_PARAMS.tone.exposure },
-    uVignette: { value: isCapture ? 0.0 : 0.14 },
+    uVignette: { value: isCapture ? 0.0 : isFirstPerson ? 0.08 : 0.14 },
     uLiveOptics: { value: isCapture ? 0.0 : 1.0 },
+    uDofScale: { value: isFirstPerson ? 0.0 : 1.0 },
     uTime: { value: 0.0 },
     uNight: { value: 0.0 },
     // Size of one render-target pixel in uv.
@@ -195,6 +200,7 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
     uniform float uExposure;
     uniform float uVignette;
     uniform float uLiveOptics;
+    uniform float uDofScale;
     uniform float uTime;
     uniform float uNight;
     uniform vec2 uTexelSize;
@@ -378,7 +384,7 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
       float farRamp = smoothstep(uTexelSize.y * 0.40, uTexelSize.y * 5.80, max(0.0, pixelCoc));
       float farMix = farRamp * farRamp * (3.0 - 2.0 * farRamp);
       // dofC.a = how much the blurred foreground covers this pixel
-      float dofMix = clamp(farMix + dofC.a - farMix * dofC.a, 0.0, 1.0);
+      float dofMix = clamp(farMix + dofC.a - farMix * dofC.a, 0.0, 1.0) * uDofScale;
       col = mix(col, dofRgb, dofMix);
 
       // 5. Deep Velvety Filmic Shadow/Highlight Color Separation & Toe Contrast (full strength in Day; AgX Night handles its own look!)
@@ -434,9 +440,10 @@ if (isCapture) {
 }
 
 // =========================================================================
-// CINEMATIC EASED ORBIT CONTROLS + SMOOTH DOLLY + CAMERA PRESETS
+// CINEMATIC EASED ORBIT CONTROLS OR FIRST-PERSON WALK MODE (?control=first)
 // =========================================================================
 let controls: OrbitControls | null = null;
+let firstPerson: FirstPersonHandle | null = null;
 let spatialAudio: SpatialAudioSystem | null = null;
 let cozyMusic: CozyMusicSystem | null = null;
 interface CameraPreset {
@@ -475,114 +482,164 @@ let targetZoomDist: number | null = null;
 let autoOrbit = true;
 let lastInteractTime = performance.now();
 
-if (!isCapture) {
-  controls = new OrbitControls(built.camera, renderer.domElement);
-  controls.enableDamping = true;
-  controls.dampingFactor = 0.042;
-  controls.rotateSpeed = isTouchDevice ? 0.64 : 0.56;
-  controls.panSpeed = isTouchDevice ? 0.62 : 0.54;
-  controls.zoomSpeed = isTouchDevice ? 0.92 : 0.85;
-  // Keep enableZoom = true so iPad 2-finger pinch-to-zoom works natively via DOLLY_PAN;
-  // desktop wheel events are intercepted in capture phase below for silky exponential dolly!
-  controls.enableZoom = true;
-  controls.touches = {
-    ONE: THREE.TOUCH.ROTATE,
-    TWO: THREE.TOUCH.DOLLY_PAN,
-  };
-  controls.minDistance = 2.8;
-  controls.maxDistance = 40.0; // room for preset 3's whole-plate view
-  controls.minPolarAngle = 0.14;
-  controls.maxPolarAngle = Math.PI * 0.468;
-  controls.autoRotate = true;
-  controls.autoRotateSpeed = 0.10;
-  controls.target.set(...SCENE_PARAMS.camera.target);
-  controls.update();
-  lensPass.setOrbitAnchor(controls.target);
-
-  const stopAutoOrbit = () => {
-    autoOrbit = false;
-    if (controls) controls.autoRotate = false;
-  };
-
-  // Prevent Safari pinch-to-zoom page hijacking on iPadOS
-  const preventGesture = (e: Event) => e.preventDefault();
-  renderer.domElement.addEventListener('gesturestart', preventGesture, { passive: false });
-  renderer.domElement.addEventListener('gesturechange', preventGesture, { passive: false });
-
-  // Stop showcase auto-rotation the instant the user interacts, handing over full control!
-  const activeTouchPointers = new Set<number>();
-  let tapDownX = 0;
-  let tapDownY = 0;
-  let tapDownTime = 0;
-  let tapMoved = false;
-  let lastTapTime = 0;
-  let lastTapX = 0;
-  let lastTapY = 0;
-
-  renderer.domElement.addEventListener(
-    'pointerdown',
-    (e: PointerEvent) => {
-      stopAutoOrbit();
-      lastInteractTime = performance.now();
-      if (e.pointerType === 'touch') {
-        activeTouchPointers.add(e.pointerId);
-        if (activeTouchPointers.size === 1) {
-          tapDownX = e.clientX;
-          tapDownY = e.clientY;
-          tapDownTime = performance.now();
-          tapMoved = false;
-        } else {
-          // Multi-touch (pinch/pan): cancel any single-finger tap detection & clear wheel dolly target
-          tapMoved = true;
-          targetZoomDist = null;
-        }
-      }
-    },
-    { passive: true }
-  );
-
-  renderer.domElement.addEventListener(
-    'pointermove',
-    (e: PointerEvent) => {
-      if (e.pointerType === 'touch' && activeTouchPointers.size === 1 && !tapMoved) {
-        if (Math.hypot(e.clientX - tapDownX, e.clientY - tapDownY) > 16) {
-          tapMoved = true;
-        }
-      }
-    },
-    { passive: true }
-  );
-
-  // Smooth exponential dolly zoom on desktop wheel / trackpad (capture phase overrides OrbitControls wheel handler cleanly
-  // while leaving iPad 2-finger pinch-to-zoom intact!)
-  renderer.domElement.addEventListener(
-    'wheel',
-    (e: WheelEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-      flyT = 1.0; // Cancel any active fly-to gracefully
-      stopAutoOrbit();
-      lastInteractTime = performance.now();
-      const curDist = targetZoomDist ?? built.camera.position.distanceTo(controls!.target);
-      const delta = Math.max(-180, Math.min(180, e.deltaY));
-      const factor = Math.exp(delta * 0.00125);
-      targetZoomDist = Math.max(controls!.minDistance, Math.min(controls!.maxDistance, curDist * factor));
-    },
-    { capture: true, passive: false }
-  );
-
-  controls.addEventListener('start', () => {
-    flyT = 1.0;
-    stopAutoOrbit();
-    lastInteractTime = performance.now();
-    // Release desktop wheel dolly easing so touch 2-finger pinch-to-zoom never gets fought!
-    targetZoomDist = null;
+if (isFirstPerson) {
+  autoOrbit = false;
+  firstPerson = createFirstPersonController(built.scene, built.camera, renderer.domElement, sceneVariant, {
+    isCapture,
   });
+  lensPass.setOrbitAnchor(null);
+  if (isCapture) {
+    composer.render();
+  }
+}
+
+if (!isCapture) {
+  if (!isFirstPerson) {
+    controls = new OrbitControls(built.camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.042;
+    controls.rotateSpeed = isTouchDevice ? 0.64 : 0.56;
+    controls.panSpeed = isTouchDevice ? 0.62 : 0.54;
+    controls.zoomSpeed = isTouchDevice ? 0.92 : 0.85;
+    // Keep enableZoom = true so iPad 2-finger pinch-to-zoom works natively via DOLLY_PAN;
+    // desktop wheel events are intercepted in capture phase below for silky exponential dolly!
+    controls.enableZoom = true;
+    controls.touches = {
+      ONE: THREE.TOUCH.ROTATE,
+      TWO: THREE.TOUCH.DOLLY_PAN,
+    };
+    controls.minDistance = 2.8;
+    controls.maxDistance = 40.0; // room for preset 3's whole-plate view
+    controls.minPolarAngle = 0.14;
+    controls.maxPolarAngle = Math.PI * 0.468;
+    controls.autoRotate = true;
+    controls.autoRotateSpeed = 0.10;
+    controls.target.set(...SCENE_PARAMS.camera.target);
+    controls.update();
+    lensPass.setOrbitAnchor(controls.target);
+
+    const stopAutoOrbit = () => {
+      autoOrbit = false;
+      if (controls) controls.autoRotate = false;
+    };
+
+    // Prevent Safari pinch-to-zoom page hijacking on iPadOS
+    const preventGesture = (e: Event) => e.preventDefault();
+    renderer.domElement.addEventListener('gesturestart', preventGesture, { passive: false });
+    renderer.domElement.addEventListener('gesturechange', preventGesture, { passive: false });
+
+    // Stop showcase auto-rotation the instant the user interacts, handing over full control!
+    const activeTouchPointers = new Set<number>();
+    let tapDownX = 0;
+    let tapDownY = 0;
+    let tapDownTime = 0;
+    let tapMoved = false;
+    let lastTapTime = 0;
+    let lastTapX = 0;
+    let lastTapY = 0;
+
+    renderer.domElement.addEventListener(
+      'pointerdown',
+      (e: PointerEvent) => {
+        stopAutoOrbit();
+        lastInteractTime = performance.now();
+        if (e.pointerType === 'touch') {
+          activeTouchPointers.add(e.pointerId);
+          if (activeTouchPointers.size === 1) {
+            tapDownX = e.clientX;
+            tapDownY = e.clientY;
+            tapDownTime = performance.now();
+            tapMoved = false;
+          } else {
+            // Multi-touch (pinch/pan): cancel any single-finger tap detection & clear wheel dolly target
+            tapMoved = true;
+            targetZoomDist = null;
+          }
+        }
+      },
+      { passive: true }
+    );
+
+    renderer.domElement.addEventListener(
+      'pointermove',
+      (e: PointerEvent) => {
+        if (e.pointerType === 'touch' && activeTouchPointers.size === 1 && !tapMoved) {
+          if (Math.hypot(e.clientX - tapDownX, e.clientY - tapDownY) > 16) {
+            tapMoved = true;
+          }
+        }
+      },
+      { passive: true }
+    );
+
+    // Smooth exponential dolly zoom on desktop wheel / trackpad (capture phase overrides OrbitControls wheel handler cleanly
+    // while leaving iPad 2-finger pinch-to-zoom intact!)
+    renderer.domElement.addEventListener(
+      'wheel',
+      (e: WheelEvent) => {
+        e.preventDefault();
+        e.stopPropagation();
+        flyT = 1.0; // Cancel any active fly-to gracefully
+        stopAutoOrbit();
+        lastInteractTime = performance.now();
+        const curDist = targetZoomDist ?? built.camera.position.distanceTo(controls!.target);
+        const delta = Math.max(-180, Math.min(180, e.deltaY));
+        const factor = Math.exp(delta * 0.00125);
+        targetZoomDist = Math.max(controls!.minDistance, Math.min(controls!.maxDistance, curDist * factor));
+      },
+      { capture: true, passive: false }
+    );
+
+    controls.addEventListener('start', () => {
+      flyT = 1.0;
+      stopAutoOrbit();
+      lastInteractTime = performance.now();
+      // Release desktop wheel dolly easing so touch 2-finger pinch-to-zoom never gets fought!
+      targetZoomDist = null;
+    });
+
+    const flyToPresetLocal = (idx: number) => {
+      const p = CAMERA_PRESETS[idx];
+      if (!p || !controls) return;
+      stopAutoOrbit();
+      flyStartPos.copy(built.camera.position);
+      flyStartTgt.copy(controls.target);
+      flyEndPos.copy(p.pos);
+      flyEndTgt.copy(p.target);
+      flyT = 0.0;
+      targetZoomDist = null;
+      lastInteractTime = performance.now();
+    };
+
+    // Double-tap anywhere on the canvas on iPad/touch to smoothly fly back to Hero Overview!
+    const onTouchPointerEnd = (e: PointerEvent) => {
+      if (e.pointerType !== 'touch') return;
+      const wasSingle = activeTouchPointers.size === 1;
+      activeTouchPointers.delete(e.pointerId);
+      if (!wasSingle || tapMoved) return;
+      const nowMs = performance.now();
+      if (nowMs - tapDownTime > 280) return;
+      if (nowMs - lastTapTime < 340 && Math.hypot(e.clientX - lastTapX, e.clientY - lastTapY) < 34) {
+        lastTapTime = 0;
+        flyToPresetLocal(0);
+      } else {
+        lastTapTime = nowMs;
+        lastTapX = e.clientX;
+        lastTapY = e.clientY;
+      }
+    };
+    renderer.domElement.addEventListener('pointerup', onTouchPointerEnd, { passive: true });
+    renderer.domElement.addEventListener('pointercancel', (e: PointerEvent) => {
+      activeTouchPointers.delete(e.pointerId);
+      tapMoved = true;
+    }, { passive: true });
+  }
 
   const flyToPreset = (idx: number) => {
     const p = CAMERA_PRESETS[idx];
     if (!p || !controls) return;
-    stopAutoOrbit();
+    autoOrbit = false;
+    controls.autoRotate = false;
     flyStartPos.copy(built.camera.position);
     flyStartTgt.copy(controls.target);
     flyEndPos.copy(p.pos);
@@ -591,29 +648,6 @@ if (!isCapture) {
     targetZoomDist = null;
     lastInteractTime = performance.now();
   };
-
-  // Double-tap anywhere on the canvas on iPad/touch to smoothly fly back to Hero Overview!
-  const onTouchPointerEnd = (e: PointerEvent) => {
-    if (e.pointerType !== 'touch') return;
-    const wasSingle = activeTouchPointers.size === 1;
-    activeTouchPointers.delete(e.pointerId);
-    if (!wasSingle || tapMoved) return;
-    const nowMs = performance.now();
-    if (nowMs - tapDownTime > 280) return;
-    if (nowMs - lastTapTime < 340 && Math.hypot(e.clientX - lastTapX, e.clientY - lastTapY) < 34) {
-      lastTapTime = 0;
-      flyToPreset(0);
-    } else {
-      lastTapTime = nowMs;
-      lastTapX = e.clientX;
-      lastTapY = e.clientY;
-    }
-  };
-  renderer.domElement.addEventListener('pointerup', onTouchPointerEnd, { passive: true });
-  renderer.domElement.addEventListener('pointercancel', (e: PointerEvent) => {
-    activeTouchPointers.delete(e.pointerId);
-    tapMoved = true;
-  }, { passive: true });
 
   // Procedural 3D spatialized nature soundscape + warm felt-piano & violin chamber music
   // Pre-open the suspended AudioContext + HRTF/Convolver graphs during loading so the user's
@@ -771,14 +805,16 @@ if (!isCapture) {
       return;
     }
     ensureAudioStarted();
-    if (e.key >= '1' && e.key <= '5') {
-      flyToPreset(Number(e.key) - 1);
-    } else if (e.key === 'r' || e.key === 'R') {
-      flyToPreset(0);
-    } else if (e.code === 'Space') {
-      e.preventDefault();
-      autoOrbit = !autoOrbit;
-      if (controls) controls.autoRotate = autoOrbit;
+    if (!isFirstPerson) {
+      if (e.key >= '1' && e.key <= '5') {
+        flyToPreset(Number(e.key) - 1);
+      } else if (e.key === 'r' || e.key === 'R') {
+        flyToPreset(0);
+      } else if (e.code === 'Space') {
+        e.preventDefault();
+        autoOrbit = !autoOrbit;
+        if (controls) controls.autoRotate = autoOrbit;
+      }
     }
   });
 }
@@ -789,6 +825,7 @@ if (isCapture || isProbe) {
   window.__RENDERER__ = renderer;
   window.__LENS__ = lensPass.uniforms;
   window.__LENS_BAND__ = () => lensPass.readBand(renderer);
+  if (firstPerson) window.__FP__ = firstPerson;
   window.__SET_NIGHT__ = (e: number) => {
     built.setNightBlend(e);
     gradePass.uniforms.uNight.value = built.getNightBlend();
@@ -861,7 +898,9 @@ function animate(now: number) {
   unrealDepthPass.setSunDirection(built.getKeyLightDir(liveSunDir));
   gradePass.uniforms.uTime.value = now * 0.001;
 
-  if (controls) {
+  if (firstPerson && !isCapture) {
+    firstPerson.update(dt);
+  } else if (controls) {
     if (flyT < 1.0) {
       flyT = Math.min(1.0, flyT + dt / flyDuration);
       // Quintic cinema ease-in-out

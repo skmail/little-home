@@ -997,6 +997,7 @@ export function buildVegetation(
 
   // Create InstancedMeshes for trunks, conifer whorls, and ALL foliage sprigs!
   const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, trunkList.length);
+  trunkInst.name = 'treeTrunks';
   trunkInst.castShadow = true;
   trunkInst.receiveShadow = true;
   trunkList.forEach((m, i) => trunkInst.setMatrixAt(i, m));
