@@ -806,7 +806,7 @@ export function buildVegetation(
       alphaToCoverage: true,
       side: THREE.FrontSide,
     })),
-    { amplitude: 0.085, flutter: 0.9, canopyMode: true, translucency: isModern ? 0.24 : 0.12, pushScale: 0.92 }
+    { amplitude: 0.085, flutter: 0.9, canopyMode: true, translucency: isModern ? 0.24 : 0.12, pushScale: 0.92, radialPush: true }
   );
 
   // Inner plush evergreen core cone inside each spruce (classic diorama only; modern uses real volumetric double-faced boughs!)
@@ -1360,7 +1360,7 @@ export function buildVegetation(
       alphaToCoverage: true,
       side: THREE.DoubleSide,
     })),
-    { amplitude: 0.048, flutter: 1.15, anchorY: 0.0, heightSpan: 0.28, translucency: 0.26, pushScale: 1.28 }
+    { amplitude: 0.048, flutter: 1.15, anchorY: 0.0, heightSpan: 0.28, translucency: 0.26, pushScale: 1.15, radialPush: true }
   );
   const fernList: Array<{ mat: THREE.Matrix4; col: THREE.Color }> = [];
   const heroFerns: Array<[number, number, number, number]> = [

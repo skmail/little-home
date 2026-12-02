@@ -33,6 +33,8 @@ export interface WindOptions {
   translucency?: number;
   /** How strongly the first-person walker pushes/bends this foliage aside (0 for solid trunks, ~0.85..1.25 for plants/boughs). */
   pushScale?: number;
+  /** True for 360-deg radiating crowns (fern rosettes, spruce whorls) whose arms part sideways & dip instead of tilting opposite sides upward. */
+  radialPush?: boolean;
 }
 
 export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshLambertMaterial>(mat: T, opts: WindOptions): T {
@@ -44,6 +46,7 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
   const foliageSpec = opts.foliageSpec ?? 0.22;
   const translucency = opts.translucency ?? 0.0;
   const pushScale = opts.pushScale ?? 1.0;
+  const radialPush = opts.radialPush ? 1.0 : 0.0;
   const isStandard = mat instanceof THREE.MeshStandardMaterial;
   // Bush and tree foliage (canopy) is solid to walking animals; ground plants (grass, ferns, flowers) are not.
   mat.userData.windCanopy = canopyMode === 1.0;
@@ -65,6 +68,7 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
     shader.uniforms.uWindHeightSpan = { value: heightSpan };
     shader.uniforms.uWindCanopy = { value: canopyMode };
     shader.uniforms.uPushScale = { value: pushScale };
+    shader.uniforms.uRadialPush = { value: radialPush };
     shader.uniforms.uFoliageSpec = { value: foliageSpec };
     shader.uniforms.uFoliageSSS = { value: translucency };
 
@@ -84,7 +88,8 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
         uniform float uWindAnchorY;
         uniform float uWindHeightSpan;
         uniform float uWindCanopy;
-        uniform float uPushScale;`
+        uniform float uPushScale;
+        uniform float uRadialPush;`
       )
       .replace(
         '#include <begin_vertex>',
@@ -118,56 +123,125 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
           vec2 windOffset = uWindDir * sway + vec2(-uWindDir.y, uWindDir.x) * (detail * uWindAmp * 0.42 * hWeight);
           vec3 worldDelta = vec3(windOffset.x, -abs(sway) * 0.16, windOffset.y);
 
-          // First-person walker push-away bending (roots stay planted; stems, fronds & boughs arc cleanly aside!)
+          // First-person walker push-away bending:
+          // Uses exact length-preserving Rodrigues rotation around each plant's root/branch pivot -> ZERO stretching!
           if (uPlayerActive > 0.5 && uPushScale > 0.001) {
-            float pRad = uWindCanopy > 0.5 ? 0.96 : 0.72;
-            float pVert = uWindCanopy > 0.5 ? 1.08 : 0.74;
+            #ifdef USE_INSTANCING
+              vec3 instOrigin = (modelMatrix * instanceMatrix * vec4(0.0, uWindAnchorY, 0.0, 1.0)).xyz;
+            #else
+              vec3 instOrigin = (modelMatrix * vec4(0.0, uWindAnchorY, 0.0, 1.0)).xyz;
+            #endif
 
-            vec2 dNow = wPos0.xz - uPlayerPos.xz;
-            float distNow = length(dNow);
-            float vMaskNow = 1.0 - smoothstep(pVert * 0.38, pVert, abs(wPos0.y - uPlayerPos.y));
-            float fNow = pow(1.0 - smoothstep(0.05, pRad, distNow), 1.55) * vMaskNow;
+            float speedNorm = clamp(uPlayerVel.y / 1.5, 0.0, 1.35);
 
-            // Trailing elastic wake so plants rebound organically behind the walker instead of snapping back!
-            vec2 dTrail = wPos0.xz - uPlayerTrailPos.xz;
-            float distTrail = length(dTrail);
-            float vMaskTrail = 1.0 - smoothstep(pVert * 0.42, pVert * 1.05, abs(wPos0.y - uPlayerTrailPos.y));
-            float fTrail = pow(1.0 - smoothstep(0.06, pRad * 1.05, distTrail), 1.75) * vMaskTrail * 0.58;
+            if (uRadialPush > 0.5) {
+              // 360° radiating crowns (fern rosettes & spruce pine whorls):
+              // Each frond/bough arm swings smoothly SIDEWAYS around its root/trunk (yaw) and dips gently DOWNWARD
+              // — 100% rigid length-preserving rotation per arm, and NEVER flips near fronds upward into the sky!
+              vec3 relP = wPos0.xyz - instOrigin;
+              float armLen = length(relP.xz);
+              if (armLen > 0.015) {
+                vec2 armDir = relP.xz / armLen;
+                // Sample proximity at the mid-span of THIS arm (constant along the entire frond/bough -> zero stretch!)
+                float armSampleR = uWindCanopy > 0.5 ? 0.52 : 0.34;
+                vec2 armMidXZ = instOrigin.xz + armDir * armSampleR;
+                float pRad = uWindCanopy > 0.5 ? 1.15 : 0.82;
+                float pVert = uWindCanopy > 0.5 ? 1.15 : 0.78;
 
-            float fTotal = min(1.35, fNow + fTrail);
-            if (fTotal > 0.001) {
-              // Part outward radially; if directly underfoot, part cleanly sideways relative to movement direction
-              vec2 sideBias = vec2(-uPlayerVel.z, uPlayerVel.x);
-              vec2 pushDir = distNow > 0.04 ? (dNow / distNow) : (length(sideBias) > 0.05 ? normalize(sideBias) : vec2(1.0, 0.0));
-              // Slight sideways sweep when brushing past fast
-              float speedNorm = clamp(uPlayerVel.y / 1.5, 0.0, 1.35);
-              vec2 dirBlend = normalize(pushDir + uPlayerVel.xz * 0.16);
+                float vMaskNow = 1.0 - smoothstep(pVert * 0.40, pVert, abs(instOrigin.y - uPlayerPos.y));
+                float dNow = length(armMidXZ - uPlayerPos.xz);
+                float fNow = pow(1.0 - smoothstep(0.08, pRad, dNow), 1.45) * vMaskNow;
 
-              float basePush = uWindCanopy > 0.5 ? 0.34 : 0.38;
-              float pushMag = fTotal * basePush * uPushScale * pushPivot;
-              // Lively high-frequency bristle/leaf tremor while actively brushing through vegetation!
-              float rustleVib = sin(uWindTime * 19.0 + wPos0.x * 11.3 + wPos0.z * 9.7 + wPos0.y * 7.1)
-                * fTotal * speedNorm * 0.024 * uPushScale * pushPivot;
-              vec2 perpDir = vec2(-dirBlend.y, dirBlend.x);
+                float vMaskTrail = 1.0 - smoothstep(pVert * 0.45, pVert * 1.05, abs(instOrigin.y - uPlayerTrailPos.y));
+                float dTrail = length(armMidXZ - uPlayerTrailPos.xz);
+                float fTrail = pow(1.0 - smoothstep(0.08, pRad * 1.05, dTrail), 1.65) * vMaskTrail * 0.50;
 
-              worldDelta.x += dirBlend.x * pushMag + perpDir.x * rustleVib;
-              worldDelta.z += dirBlend.y * pushMag + perpDir.y * rustleVib;
-              // Arc-preserving downward bow (rooted stems pivot smoothly instead of stretching!)
-              worldDelta.y -= pushMag * (uWindCanopy > 0.5 ? 0.18 : 0.38);
+                float fTotal = min(1.0, fNow + fTrail);
+                if (fTotal > 0.001) {
+                  // Direction from player to this arm's midpoint -> determines which side (left vs right) the arm parts!
+                  vec2 toArm = armMidXZ - uPlayerPos.xz;
+                  vec2 awayDir = length(toArm) > 0.04 ? normalize(toArm) : armDir;
+                  // 2D cross product gives exact parting sign so fronds split cleanly around the walker
+                  float crossZ = armDir.x * awayDir.y - armDir.y * awayDir.x;
+                  float sideSign = crossZ >= 0.0 ? 1.0 : -1.0;
+                  float yawScale = smoothstep(0.0, 0.45, abs(crossZ)) * 0.85 + 0.15;
+
+                  float rustle = sin(uWindTime * 16.5 + instOrigin.x * 7.1 + instOrigin.z * 6.3 + armDir.x * 3.0)
+                    * fTotal * speedNorm * 0.045 * uPushScale;
+
+                  // 1) Rigid horizontal yaw parting around Y (swings frond/bough cleanly sideways around root/trunk!)
+                  float yawAng = -sideSign * fTotal * (uWindCanopy > 0.5 ? 0.46 : 0.56) * uPushScale * yawScale + rustle;
+                  float cY = cos(yawAng);
+                  float sY = sin(yawAng);
+                  vec3 pYaw = vec3(
+                    relP.x * cY + relP.z * sY,
+                    relP.y,
+                    -relP.x * sY + relP.z * cY
+                  );
+
+                  // 2) Gentle downward bow around the arm's own horizontal tangent axis (presses frond slightly down, NEVER up!)
+                  vec2 yawArmDir = normalize(pYaw.xz);
+                  vec3 dipAxis = vec3(yawArmDir.y, 0.0, -yawArmDir.x);
+                  float dipAng = fTotal * (uWindCanopy > 0.5 ? 0.20 : 0.34) * uPushScale;
+                  float cD = cos(dipAng);
+                  float sD = sin(dipAng);
+                  vec3 pRot = pYaw * cD + cross(dipAxis, pYaw) * sD + dipAxis * dot(dipAxis, pYaw) * (1.0 - cD);
+
+                  worldDelta += (instOrigin + pRot) - wPos0.xyz;
+                }
+              }
+            } else {
+              // Upright rooted plants (grass, flowers, spires, reeds) & bush/deciduous sprigs:
+              // Rigid-length Rodrigues tilt away from walker around the ground-tangent root hinge -> ZERO stretching!
+              float pRad = uWindCanopy > 0.5 ? 1.02 : 0.82;
+              float pVert = uWindCanopy > 0.5 ? 1.08 : 0.78;
+
+              vec2 dNow = instOrigin.xz - uPlayerPos.xz;
+              float distNow = length(dNow);
+              float vMaskNow = 1.0 - smoothstep(pVert * 0.40, pVert, abs(instOrigin.y - uPlayerPos.y));
+              float fNow = pow(1.0 - smoothstep(0.08, pRad, distNow), 1.45) * vMaskNow;
+
+              vec2 dTrail = instOrigin.xz - uPlayerTrailPos.xz;
+              float distTrail = length(dTrail);
+              float vMaskTrail = 1.0 - smoothstep(pVert * 0.45, pVert * 1.05, abs(instOrigin.y - uPlayerTrailPos.y));
+              float fTrail = pow(1.0 - smoothstep(0.08, pRad * 1.05, distTrail), 1.65) * vMaskTrail * 0.52;
+
+              float fTotal = min(1.0, fNow + fTrail);
+              if (fTotal > 0.001) {
+                vec2 sideBias = vec2(-uPlayerVel.z, uPlayerVel.x);
+                vec2 baseDir = distNow > 0.05
+                  ? (dNow / distNow)
+                  : (distTrail > 0.05
+                      ? (dTrail / distTrail)
+                      : (length(sideBias) > 0.04 ? normalize(sideBias) : vec2(1.0, 0.0)));
+                vec2 dirBlend = normalize(baseDir + uPlayerVel.xz * 0.14);
+
+                vec3 rotAxis = vec3(dirBlend.y, 0.0, -dirBlend.x);
+                float rustleAng = sin(uWindTime * 17.5 + instOrigin.x * 7.3 + instOrigin.z * 6.9)
+                  * fTotal * speedNorm * 0.05 * uPushScale;
+
+                float maxAng = uWindCanopy > 0.5 ? 0.44 : 0.76;
+                float bendAngle = clamp(fTotal * maxAng * uPushScale + rustleAng, 0.0, 0.96);
+
+                vec3 pivotWorld = uWindCanopy > 0.5
+                  ? (instOrigin - vec3(dirBlend.x * 0.18, 0.28, dirBlend.y * 0.18))
+                  : instOrigin;
+
+                vec3 relP = wPos0.xyz - pivotWorld;
+                float cA = cos(bendAngle);
+                float sA = sin(bendAngle);
+                vec3 rotP = relP * cA + cross(rotAxis, relP) * sA + rotAxis * dot(rotAxis, relP) * (1.0 - cA);
+                worldDelta += (pivotWorld + rotP) - wPos0.xyz;
+              }
             }
           }
 
-          // Convert world wind + player-push delta back into local/instance space cleanly!
+          // Convert world wind + rigid push-rotation delta cleanly back into local space (exact even under non-uniform scale!)
           #ifdef USE_INSTANCING
-            mat3 instRot = mat3(instanceMatrix);
-            vec3 localDelta = vec3(
-              dot(instRot[0], worldDelta) / max(0.01, dot(instRot[0], instRot[0])),
-              dot(instRot[1], worldDelta) / max(0.01, dot(instRot[1], instRot[1])),
-              dot(instRot[2], worldDelta) / max(0.01, dot(instRot[2], instRot[2]))
-            );
-            transformed += localDelta;
+            mat3 worldBasis = mat3(modelMatrix) * mat3(instanceMatrix);
+            transformed += inverse(worldBasis) * worldDelta;
           #else
-            transformed += worldDelta;
+            transformed += inverse(mat3(modelMatrix)) * worldDelta;
           #endif
         }`
       );
@@ -195,6 +269,6 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
       );
   };
   // All parameters are shader uniforms -> share ONE compiled GPU program per material class!
-  mat.customProgramCacheKey = () => (isStandard ? 'wind_std_v4' : 'wind_lambert_v4');
+  mat.customProgramCacheKey = () => (isStandard ? 'wind_std_v6' : 'wind_lambert_v6');
   return mat;
 }
