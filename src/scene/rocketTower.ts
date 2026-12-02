@@ -113,6 +113,34 @@ function periodicHash2(ix: number, iy: number, periodX: number, seed: number): n
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
+/** Value-noise FBM in 3D, in metres on the hull surface. It has no pole, so it does not pinch at the nose tip. */
+function surfaceFbm3D(x: number, y: number, z: number, octaves: number, seed: number): number {
+  const hash3 = (ix: number, iy: number, iz: number, s: number) => {
+    let h = (ix * 374761393 + iy * 668265263 + iz * 1103515245 + s * 1442695041) | 0;
+    h = ((h ^ (h >>> 13)) * 1274126177) | 0;
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+  };
+  let sum = 0, amp = 0.5, norm = 0;
+  for (let o = 0; o < octaves; o++) {
+    const f = 1 << o, s = seed + o * 97;
+    const px = x * f, py = y * f, pz = z * f;
+    const ix = Math.floor(px), iy = Math.floor(py), iz = Math.floor(pz);
+    const fx = px - ix, fy = py - iy, fz = pz - iz;
+    const sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy), sz = fz * fz * (3 - 2 * fz);
+    const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+    const lo = lerp(
+      lerp(hash3(ix, iy, iz, s), hash3(ix + 1, iy, iz, s), sx),
+      lerp(hash3(ix, iy + 1, iz, s), hash3(ix + 1, iy + 1, iz, s), sx), sy);
+    const hi = lerp(
+      lerp(hash3(ix, iy, iz + 1, s), hash3(ix + 1, iy, iz + 1, s), sx),
+      lerp(hash3(ix, iy + 1, iz + 1, s), hash3(ix + 1, iy + 1, iz + 1, s), sx), sy);
+    sum += lerp(lo, hi, sz) * amp;
+    norm += amp;
+    amp *= 0.5;
+  }
+  return sum / norm;
+}
+
 function periodicValue2D(x: number, y: number, periodX: number, seed: number): number {
   const ix = Math.floor(x);
   const iy = Math.floor(y);
@@ -200,6 +228,10 @@ function createRocketHullTextures(
       }
     }
     const hSeam = 1.0 - smoothstep(0.0, 0.0022, minRingD);
+    // Toward the tip the circumference goes to zero, so noise laid out in (u, height) pinches into
+    // wedges. From v = 0.89 up, the nose reads its noise from the 3D surface point instead.
+    const poleT = smoothstep(0.89, 0.93, v);
+    const rowR = rocketRadiusAtY(yM);
 
     for (let px = 0; px < W; px++) {
       const u = px / W;
@@ -216,12 +248,24 @@ function createRocketHullTextures(
       const nPits = periodicFbm2D(u, yM, 112, circM / 112, 3, 919);      // ~0.06 m oxidized iron pitting!
       const nGrit = periodicValue2D(u * 256, yM * (256 / circM), 256, 1217); // ~2.7 cm crisp rust grain!
       const nStreak = periodicFbm2D(u, yM * 0.32, 24, circM / 24, 3, 641); // gentle natural vertical rain runoff
+      // Pole-safe copies for the nose block, at the same feature sizes (1.0, 0.39, 0.16, 0.06, 0.027 m).
+      let tMacro = nMacro, tMed = nMed, tChip = nChip, tPits = nPits, tGrit = nGrit;
+      if (poleT > 0) {
+        const sx = rowR * Math.cos(u * Math.PI * 2), sz = rowR * Math.sin(u * Math.PI * 2);
+        tMacro += (surfaceFbm3D(sx, yM, sz, 2, 307) - nMacro) * poleT;
+        tMed += (surfaceFbm3D(sx * 2.56, yM * 2.56, sz * 2.56, 3, 521) - nMed) * poleT;
+        tChip += (surfaceFbm3D(sx * 6.25, yM * 6.25, sz * 6.25, 3, 733) - nChip) * poleT;
+        tPits += (surfaceFbm3D(sx * 16.7, yM * 16.7, sz * 16.7, 2, 919) - nPits) * poleT;
+        tGrit += (surfaceFbm3D(sx * 37, yM * 37, sz * 37, 1, 1217) - nGrit) * poleT;
+      }
 
       // Subtle vertical plate panel seams & crisp horizontal rivet rows
       const strakePhase = (u * strakeCount) % 1.0;
       const vDist = Math.min(strakePhase, 1.0 - strakePhase);
-      const vSeam = (1.0 - smoothstep(0.0, 0.0045, vDist)) * (1.0 - isNoseCone * 0.85);
-      const vSeamGrime = (1.0 - smoothstep(0.0, 0.026, vDist)) * smoothstep(0.35, 0.80, nMed) * (1.0 - isNoseCone * 0.78);
+      // The plate seams stop below the tip: eight lines that meet in one point read as a pinch.
+      const vSeam = (1.0 - smoothstep(0.0, 0.0045, vDist)) * (1.0 - isNoseCone * 0.85) * (1.0 - poleT);
+      const vSeamGrime =
+        (1.0 - smoothstep(0.0, 0.026, vDist)) * smoothstep(0.35, 0.80, nMed) * (1.0 - isNoseCone * 0.78) * (1.0 - poleT);
       const rivetPhaseU = Math.abs(((u * strakeCount * 8) % 1) - 0.5);
       const rivetDistV = Math.abs(minRingD - 0.0085);
       const rivet = (1.0 - smoothstep(0.06, 0.15, rivetPhaseU)) * (1.0 - smoothstep(0.0009, 0.0028, rivetDistV));
@@ -287,13 +331,13 @@ function createRocketHullTextures(
 
       // Oxidized satin-pewter nose cone with crisp collar & tip pitting
       const noseCollarRust =
-        Math.exp(-Math.pow((v - 0.842) / 0.048, 2)) * smoothstep(0.28, 0.72, nMed * 0.55 + nChip * 0.45) * 0.72;
+        Math.exp(-Math.pow((v - 0.842) / 0.048, 2)) * smoothstep(0.28, 0.72, tMed * 0.55 + tChip * 0.45) * 0.72;
       const noseTipRust =
-        smoothstep(0.912, 0.995, v) * smoothstep(0.30, 0.74, nMed * 0.65 + nChip * 0.35) * 0.56;
-      const noseRustRaw = Math.min(0.82, noseCollarRust + noseTipRust + (nPits - 0.5) * 0.12);
+        smoothstep(0.912, 0.995, v) * smoothstep(0.30, 0.74, tMed * 0.65 + tChip * 0.35) * 0.56;
+      const noseRustRaw = Math.min(0.82, noseCollarRust + noseTipRust + (tPits - 0.5) * 0.12);
       const noseRust = smoothstep(0.26, 0.54, noseRustRaw);
-      const [nrR, nrG, nrB] = sampleWeatheringRamp(0.56 + noseRustRaw * 0.36 + (nGrit - 0.5) * 0.14);
-      const nBase = 0.84 + (nMacro - 0.5) * 0.20 + (nMed - 0.5) * 0.14 + (nPits - 0.5) * 0.10 + (nGrit - 0.5) * 0.06;
+      const [nrR, nrG, nrB] = sampleWeatheringRamp(0.56 + noseRustRaw * 0.36 + (tGrit - 0.5) * 0.14);
+      const nBase = 0.84 + (tMacro - 0.5) * 0.20 + (tMed - 0.5) * 0.14 + (tPits - 0.5) * 0.10 + (tGrit - 0.5) * 0.06;
       const nR = 156 * nBase * (1 - noseRust) + nrR * noseRust;
       const nG = 154 * nBase * (1 - noseRust) + nrG * noseRust;
       const nB = 151 * nBase * (1 - noseRust) + nrB * noseRust;
@@ -309,11 +353,13 @@ function createRocketHullTextures(
       b *= 1.0 - seamShade;
 
       // Tactile heightfield for crisp Sobel normalMap: raised paint flakes + recessed pitted rust + micro-grit!
+      // Near the tip the relief follows the nose rust and the pole-safe noise, so it does not pinch.
+      const hRust = rustMask + (noseRust - rustMask) * poleT;
       const hVal =
         0.55 +
-        (1.0 - rustMask) * 0.12 +
-        (nPits - 0.5) * (0.06 + rustMask * 0.22) +
-        (nGrit - 0.5) * (0.03 + rustMask * 0.14) -
+        (1.0 - hRust) * 0.12 +
+        (tPits - 0.5) * (0.06 + hRust * 0.22) +
+        (tGrit - 0.5) * (0.03 + hRust * 0.14) -
         Math.max(hSeam * 0.22, vSeam * 0.10) +
         rivet * 0.14;
       heights[py * W + px] = Math.max(0, Math.min(1, hVal));
@@ -323,7 +369,7 @@ function createRocketHullTextures(
       const roughV =
         (0.74 * (1 - isNoseCone) + 0.50 * isNoseCone) * (1 - effectiveRust) +
         0.94 * effectiveRust +
-        (nPits - 0.5) * 0.08;
+        (tPits - 0.5) * 0.08;
       const metalV = (0.10 * (1 - isNoseCone) + 0.34 * isNoseCone) * (1 - effectiveRust) + 0.03 * effectiveRust;
 
       const idx = (py * W + px) * 4;
@@ -1010,9 +1056,19 @@ export function buildRocketTower(
   const profileSteps = 48;
   profilePts.push(new THREE.Vector2(0.01, -0.04));
   profilePts.push(new THREE.Vector2(0.76, -0.04));
-  for (let i = 0; i <= profileSteps; i++) {
+  // The dome turns faster than the hull. With uniform steps its last 0.37 units were three straight
+  // segments, and the tip read as a cone cap. Above tipFromY the rings are spaced evenly in radius.
+  const tipFromStep = profileSteps - 4;
+  for (let i = 0; i <= tipFromStep; i++) {
     const y = (i / profileSteps) * ROCKET_TOTAL_HEIGHT;
     profilePts.push(new THREE.Vector2(rocketRadiusAtY(y), y));
+  }
+  const tipFromY = (tipFromStep / profileSteps) * ROCKET_TOTAL_HEIGHT;
+  const tipRings = 14;
+  for (let j = 1; j <= tipRings; j++) {
+    const y = ROCKET_TOTAL_HEIGHT - (ROCKET_TOTAL_HEIGHT - tipFromY) * Math.pow(1 - j / tipRings, 1.8);
+    // The last ring closes on the axis: rocketRadiusAtY stops at 0.008, which left a hole in the tip.
+    profilePts.push(new THREE.Vector2(j === tipRings ? 0 : rocketRadiusAtY(y), y));
   }
   const hullGeo = track(new THREE.LatheGeometry(profilePts, 44));
   {
