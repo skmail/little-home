@@ -420,6 +420,9 @@ export function buildHouseRaven(
   let restYaw = perches[0].yaw;
 
   let flightCurve = new THREE.CatmullRomCurve3([new THREE.Vector3(), new THREE.Vector3(0, 1, 1)]);
+  // Precomputed C2 smooth-start / steady-cruise / smooth-stop LUT (v(0)=0, v(1)=0!)
+  const LUT_N = 128;
+  const uLut = new Float32Array(LUT_N + 1);
   const posTmp = new THREE.Vector3();
   const tanTmp = new THREE.Vector3();
   const tanAhead = new THREE.Vector3();
@@ -498,56 +501,105 @@ export function buildHouseRaven(
     const end = getPerchPoint(toIdx, toT, new THREE.Vector3());
     const outA = new THREE.Vector3(pA.outward[0], 0, pA.outward[1]).normalize();
     const outB = new THREE.Vector3(pB.outward[0], 0, pB.outward[1]).normalize();
-
-    // Gentle upward spring outward into open sky cleanly clear of roof parapets & ivy
-    const liftA = start.clone().addScaledVector(outA, 1.25).add(new THREE.Vector3(0, 0.90, 0));
-    const approachB = end.clone().addScaledVector(outB, 1.35).add(new THREE.Vector3(0, 0.72, 0));
+    // Sideways tangent along target ledge so the J-swoop landing approaches cleanly at ~40° (never straight into a wall!)
+    const ledgeDirB = new THREE.Vector3(pB.end[0] - pB.start[0], 0, pB.end[2] - pB.start[2]);
+    if (ledgeDirB.lengthSq() > 1e-4) ledgeDirB.normalize();
+    else ledgeDirB.set(-outB.z, 0, outB.x);
+    // Natural shallow leap off the ledge -> gradual climb into open sky (no sudden vertical rocket jump!)
+    const kickA = start.clone().addScaledVector(outA, 1.45).add(new THREE.Vector3(0, 0.42, 0));
+    const climbA = start.clone().addScaledVector(outA, 3.60).add(new THREE.Vector3(0, 1.55, 0));
 
     parent.updateMatrixWorld(true);
+    const toWorld = (v: THREE.Vector3) => parent.localToWorld(v.clone());
     const toLocal = (wx: number, wy: number, wz: number) =>
       parent.worldToLocal(new THREE.Vector3(wx, wy, wz));
 
-    const yJitter = (rng() - 0.5) * 0.60;
-    const routes: Array<Array<[number, number, number]>> = [
-      // Route A: River & stone bridge valley sweep -> rocket meadow -> northern pine canopy
-      [
-        [1.4, 4.6 + yJitter, 3.5],
-        [4.1, 5.6 + yJitter, 2.2],
-        [2.8, 6.4 + yJitter, -3.5],
-        [-2.2, 6.1 + yJitter, -4.4],
-      ],
-      // Route B: Full island perimeter thermal loop
-      [
-        [-2.0, 4.9 + yJitter, 5.0],
-        [2.7, 5.4 + yJitter, 4.4],
-        [4.2, 6.5 + yJitter, -1.6],
-        [0.1, 6.3 + yJitter, -4.6],
-        [-5.4, 5.5 + yJitter, -0.8],
-      ],
-      // Route C: Courtyard & bridge figure-8 patrol -> upper river -> western wildflowers
-      [
-        [0.8, 4.8 + yJitter, 2.5],
-        [3.8, 5.9 + yJitter, -0.7],
-        [-0.2, 6.5 + yJitter, -2.8],
-        [-5.0, 5.2 + yJitter, 3.0],
-      ],
-    ];
+    const climbW = toWorld(climbA);
+    const endW = toWorld(end);
+    const cx = 0.5;
+    const cz = 0.4;
+    const angA = Math.atan2(climbW.z - cz, climbW.x - cx);
 
-    const route = routes[Math.floor(rng() * routes.length)].slice();
-    if (rng() < 0.45) route.reverse();
+    // Choose CW or CCW orbit direction that aligns with the outward takeoff direction -> ZERO takeoff hairpin!
+    const outAW = toWorld(start.clone().add(outA)).sub(toWorld(start));
+    const ccwTanX = -(climbW.z - cz);
+    const ccwTanZ = climbW.x - cx;
+    const alignCCW = outAW.x * ccwTanX + outAW.z * ccwTanZ;
+    const orbitDir = alignCCW >= 0 ? 1 : -1;
 
-    const pts: THREE.Vector3[] = [start, liftA];
-    for (const [wx, wy, wz] of route) {
-      pts.push(toLocal(wx + (rng() - 0.5) * 0.5, wy, wz + (rng() - 0.5) * 0.5));
+    // Align the landing J-swoop approach side WITH the incoming orbit direction so there is ZERO S-bend!
+    const arriveFromW = new THREE.Vector3(
+      orbitDir * (endW.z - cz),
+      0,
+      -orbitDir * (endW.x - cx)
+    );
+    const ledgeDirBW = toWorld(end.clone().add(ledgeDirB)).sub(endW);
+    const appSide = arriveFromW.x * ledgeDirBW.x + arriveFromW.z * ledgeDirBW.z >= 0 ? 1 : -1;
+    const appDir = outB.clone().multiplyScalar(0.76).addScaledVector(ledgeDirB, appSide * 0.65).normalize();
+
+    // Authentic avian J-swoop landing: glide down outside the building, dip slightly low just outside the rim,
+    // then curve gently UPWARD onto the perch so gravity naturally brakes speed to zero!
+    const preApproachB = end.clone().addScaledVector(appDir, 3.30).add(new THREE.Vector3(0, 1.15, 0));
+    const swoopB = end.clone().addScaledVector(appDir, 1.12).add(new THREE.Vector3(0, -0.05, 0));
+    const preAppW = toWorld(preApproachB);
+    const angB = Math.atan2(preAppW.z - cz, preAppW.x - cx);
+
+    // Total angular sweep ~280°..380° around the whole island so it ALWAYS passes behind the rocket & camera side!
+    let deltaAng = wrapAngle(angB - angA);
+    if (orbitDir > 0 && deltaAng <= 0.3) deltaAng += Math.PI * 2;
+    if (orbitDir < 0 && deltaAng >= -0.3) deltaAng -= Math.PI * 2;
+    // Guarantee at least ~260° wide scenic loop around the island
+    if (Math.abs(deltaAng) < Math.PI * 1.45) {
+      deltaAng += orbitDir * Math.PI * 2;
     }
-    pts.push(approachB, end);
+
+    const ringCount = 6;
+    const pts: THREE.Vector3[] = [start, kickA, climbA];
+    const yBase = 5.6 + (rng() - 0.5) * 0.6;
+    for (let i = 1; i <= ringCount; i++) {
+      const frac = i / (ringCount + 1);
+      const ang = angA + deltaAng * frac;
+      // Elliptical island-framing radius: wider behind the rocket (+X ~ 10.6) & foreground camera side (+Z ~ 11.4)
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      const rx = ca > 0 ? 10.2 : 9.0;
+      const rz = sa > 0 ? 11.2 : 8.4;
+      const rVar = 0.94 + rng() * 0.14;
+      const wx = cx + ca * rx * rVar;
+      const wz = cz + sa * rz * rVar;
+      // Gentle thermal altitude wave: rises smoothly at cruise crest, slightly lower over open foreground/river
+      const thermalY = yBase + Math.sin(frac * Math.PI) * 1.15 - sa * 0.35 + (rng() - 0.5) * 0.35;
+      pts.push(toLocal(wx, Math.max(4.6, thermalY), wz));
+    }
+    pts.push(preApproachB, swoopB, end);
 
     flightCurve = new THREE.CatmullRomCurve3(pts, false, 'centripetal', 0.5);
     const arcLen = flightCurve.getLength();
-    // Stately, unhurried raven soaring speed (~1.90 m/s -> ~12–18 seconds touring the island!)
-    flightDuration = Math.max(12.0, Math.min(18.0, arcLen / 1.90));
-    flightCurve.getTangentAt(0.01, tanTmp);
+    // Stately island-wide cruising speed (~2.7 m/s over ~42–55m -> ~15–20s soaring around the entire island!)
+    flightDuration = Math.max(14.5, Math.min(20.5, arcLen / 2.75));
+
+    // Build exact C2 smooth-acceleration takeoff (v(0)=0) -> steady cruise -> smooth J-swoop brake (v(1)=0) LUT!
+    let acc = 0;
+    uLut[0] = 0;
+    for (let i = 1; i <= LUT_N; i++) {
+      const tMid = (i - 0.5) / LUT_N;
+      const vStart = smoothstep(0.0, 0.09, tMid);
+      const vEnd = 1.0 - smoothstep(0.85, 1.0, tMid);
+      const speed = 0.04 + 0.96 * vStart * vEnd;
+      acc += speed;
+      uLut[i] = acc;
+    }
+    for (let i = 0; i <= LUT_N; i++) uLut[i] /= acc;
+
+    flightCurve.getTangentAt(0.008, tanTmp);
     takeoffYaw = Math.atan2(tanTmp.x, tanTmp.z);
+  };
+
+  const sampleFlightU = (t: number): number => {
+    const f = Math.max(0, Math.min(1, t)) * LUT_N;
+    const i0 = Math.min(LUT_N - 1, Math.floor(f));
+    const frac = f - i0;
+    return uLut[i0] + (uLut[i0 + 1] - uLut[i0]) * frac;
   };
 
   /**
@@ -636,19 +688,19 @@ export function buildHouseRaven(
         buildFlightArc(currIdx, walkT, targetIdx, walkTargetT);
       }
 
-      const prep = willFlyNext && timeLeft < 1.15 ? smoothstep(1.15, 0.0, timeLeft) : 0;
+      const prep = willFlyNext && timeLeft < 1.05 ? smoothstep(1.05, 0.0, timeLeft) : 0;
 
-      // Calm breathing & poised silhouette
+      // Calm breathing & poised silhouette; during takeoff prep crouch forward facing takeoffYaw (wings still sleek until push-off!)
       const breathe = Math.sin(time * 2.1 + currIdx) * 0.0022;
       tRootYaw = prep > 0.01 ? takeoffYaw : restYaw;
-      yawRate = prep > 0.01 ? 4.5 : 3.2;
+      yawRate = prep > 0.01 ? 4.2 : 3.0;
 
-      tBodyY = BODY_REST_Y + breathe - settle * 0.014 - prep * 0.018;
-      tBodyZ = prep * 0.014;
-      tBodyPitch = -0.42 + settle * 0.16 + prep * 0.30;
+      tBodyY = BODY_REST_Y + breathe - settle * 0.014 - prep * 0.020;
+      tBodyZ = prep * 0.016;
+      tBodyPitch = -0.42 + settle * 0.14 + prep * 0.36; // lean forward like a real bird coiling to leap!
 
-      tLegLPitch = settle * 0.16 + prep * 0.20;
-      tLegRPitch = settle * 0.16 + prep * 0.20;
+      tLegLPitch = settle * 0.14 + prep * 0.28;
+      tLegRPitch = settle * 0.14 + prep * 0.28;
 
       // Calm, unhurried raven sentinel gazes (holds 2.4–5.6 seconds between gentle turns!)
       nextHeadTimer -= dt;
@@ -659,18 +711,19 @@ export function buildHouseRaven(
         gazeRollTarget = rng() < 0.35 ? (rng() - 0.5) * 0.34 : 0;
       }
       tHeadYaw = prep > 0.05 ? 0 : gazeYawTarget;
-      tHeadPitch = 0.36 + (prep > 0.05 ? -0.10 : gazePitchTarget) - prep * 0.24;
+      tHeadPitch = 0.36 + (prep > 0.05 ? -0.14 : gazePitchTarget) - prep * 0.30;
       tHeadRoll = prep > 0.05 ? 0 : gazeRollTarget;
 
-      // Smooth wing fold after landing; smooth wing spread on takeoff anticipation!
+      // After landing, fold wings calmly; during takeoff coil, only begin lifting wings in the last 0.45s!
+      const wingLift = willFlyNext && timeLeft < 0.48 ? smoothstep(0.48, 0.0, timeLeft) : 0;
       tShrug = Math.pow(Math.max(0, Math.sin(time * 0.45 + currIdx * 2.1)), 22) * 0.08;
-      tWingFold = Math.max(0.08, 1.0 - prep * 0.88 - settle * 0.12);
-      tFlapAngle = prep * 0.48 + settle * 0.08;
-      tTipBend = prep * -0.25;
-      wingRate = prep > 0.05 ? 7.0 : 4.2;
+      tWingFold = Math.max(0.18, 1.0 - wingLift * 0.80);
+      tFlapAngle = wingLift * 0.55;
+      tTipBend = wingLift * -0.22;
+      wingRate = wingLift > 0.02 ? 9.0 : 4.2;
 
-      tTailScaleX = 1.0 + settle * 0.20 + prep * 0.24;
-      tTailPitch = 0.24 - Math.sin(time * 1.4) * 0.020 - settle * 0.14;
+      tTailScaleX = 1.0 + settle * 0.18 + wingLift * 0.22;
+      tTailPitch = 0.24 - Math.sin(time * 1.4) * 0.020 - settle * 0.12;
 
       if (stateTimer >= stateDuration) {
         if (walksRemainingOnPerch > 0 && getPerchLength(currIdx) > 0.28) {
@@ -773,67 +826,67 @@ export function buildHouseRaven(
       }
     } else {
       // =====================================================================
-      // STATELY ISLAND FLIGHT: Smooth C∞ speed curve, slow deep wingbeats, long glides!
+      // STATELY ISLAND FLIGHT: Zero-velocity leap -> Wide island soaring -> Natural J-swoop landing!
       // =====================================================================
       flightT = Math.min(1.0, stateTimer / flightDuration);
-
-      // C∞ smooth ease-in-out progress along spline (ZERO speed kinks!)
-      const u = flightT * 0.62 + (0.5 - 0.5 * Math.cos(Math.PI * flightT)) * 0.38;
+      const u = sampleFlightU(flightT);
 
       flightCurve.getPointAt(Math.min(0.9999, Math.max(0.0001, u)), posTmp);
       flightCurve.getTangentAt(Math.min(0.9999, Math.max(0.0001, u)), tanTmp);
-      flightCurve.getTangentAt(Math.min(0.9999, u + 0.03), tanAhead);
+      flightCurve.getTangentAt(Math.min(0.9999, u + 0.025), tanAhead);
 
       root.position.copy(posTmp);
 
       const horizLen = Math.hypot(tanTmp.x, tanTmp.z) || 1e-4;
       const flightYaw = Math.atan2(tanTmp.x, tanTmp.z);
-      const flightPitch = -Math.atan2(tanTmp.y, horizLen);
+      const flightPitch = Math.max(-0.55, Math.min(0.45, -Math.atan2(tanTmp.y, horizLen)));
 
       latTmp.crossVectors(upVec, tanTmp).normalize();
       const lateralTurn = tanAhead.dot(latTmp);
-      const bankRoll = Math.max(-0.58, Math.min(0.58, -lateralTurn * 3.4));
+      const bankRoll = Math.max(-0.52, Math.min(0.52, -lateralTurn * 3.0));
 
-      const flare = smoothstep(0.80, 0.99, flightT);
-      const targetPerch = perches[targetIdx];
+      const launchPhase = 1.0 - smoothstep(0.0, 0.09, flightT);
+      const flare = smoothstep(0.86, 0.99, flightT);
 
-      tRootPitch = flightPitch * (1.0 - flare) + -0.30 * flare;
-      tRootYaw =
-        flightT > 0.87
-          ? flightYaw + wrapAngle(targetPerch.yaw - flightYaw) * smoothstep(0.87, 1.0, flightT)
-          : flightYaw;
-      tRootRoll = bankRoll * (1.0 - flare);
-      yawRate = 7.0;
+      // CRITICAL: ALWAYS face the true forward flight velocity vector right up to touchdown!
+      // NEVER spin backwards in mid-air before landing!
+      tRootPitch = flightPitch * (1.0 - flare * 0.85) - 0.12 * flare;
+      tRootYaw = flightYaw;
+      tRootRoll = bankRoll * (1.0 - flare) * (1.0 - launchPhase);
+      yawRate = 14.0;
 
       // Calm, stately raven wingbeat rhythm (~2.2–2.8 Hz) with long graceful glides across the island!
-      const cruiseMask = smoothstep(0.14, 0.24, flightT) * (1.0 - smoothstep(0.80, 0.88, flightT));
-      const glideWave = smoothstep(-0.08, 0.42, Math.sin(flightT * Math.PI * 5.0 - 0.8));
+      const cruiseMask = smoothstep(0.12, 0.22, flightT) * (1.0 - smoothstep(0.82, 0.89, flightT));
+      const glideWave = smoothstep(-0.10, 0.42, Math.sin(flightT * Math.PI * 6.0 - 0.8));
       const isGlide = cruiseMask * glideWave;
-      const flapFreq = 2.25 + (1.0 - isGlide) * 0.55 + flare * 0.95;
+      const flapFreq = 2.2 + (1.0 - isGlide) * 0.55 + launchPhase * 0.85 + flare * 0.95;
       wingPhase += dt * flapFreq * Math.PI * 2;
 
-      const flapAmp = (1.0 - isGlide) * (0.60 + flare * 0.14);
-      const dihedral = 0.15 * isGlide;
+      const flapAmp = (1.0 - isGlide) * (0.60 + launchPhase * 0.14 + flare * 0.16);
+      const dihedral = 0.16 * isGlide;
       tWingFold = 0.0;
       tFlapAngle = Math.sin(wingPhase) * flapAmp + dihedral;
       tTipBend = Math.sin(wingPhase - 0.72) * flapAmp * 1.25 + 0.22 * isGlide;
-      wingRate = 12.0; // crisp wingstroke responsiveness while still smooth on takeoff!
+      wingRate = 11.5;
 
-      const liftBob = -Math.sin(wingPhase) * 0.012 * (1.0 - isGlide);
+      const liftBob = -Math.sin(wingPhase) * 0.011 * (1.0 - isGlide);
       tBodyY = BODY_REST_Y + liftBob;
-      tBodyPitch = -0.08 - flare * 0.30;
-      bodyRate = 7.5;
+      // Pitch torso smoothly upright into a true avian airbrake flare right before feet touch!
+      tBodyPitch = -0.06 - flare * 0.42;
+      bodyRate = 7.0;
 
-      tHeadPitch = 0.08 + flare * 0.26;
-      tHeadYaw = -pose.rootRoll * 0.22;
-      tHeadRoll = -pose.rootRoll * 0.30;
+      tHeadPitch = 0.06 + flare * 0.38;
+      tHeadYaw = -pose.rootRoll * 0.20;
+      tHeadRoll = -pose.rootRoll * 0.28;
       headRate = 6.0;
 
-      tTailScaleX = 1.18 + isGlide * 0.18 + flare * 0.38;
-      tTailPitch = 0.06 + flare * 0.28;
+      // Fan wedge tail wide & downward as an airbrake during J-swoop landing!
+      tTailScaleX = 1.18 + isGlide * 0.18 + flare * 0.48;
+      tTailPitch = 0.05 + flare * 0.36;
 
-      const tuck = smoothstep(0.06, 0.18, flightT) * (1.0 - smoothstep(0.82, 0.96, flightT));
-      const legAng = tuck * -1.42 + flare * 0.28;
+      // Legs push backward on launch kick-off, tuck sleekly under belly in cruise, then reach forward/down to grab the ledge!
+      const tuck = smoothstep(0.05, 0.16, flightT) * (1.0 - smoothstep(0.83, 0.95, flightT));
+      const legAng = launchPhase * -0.55 + tuck * -1.42 + flare * 0.42;
       tLegLPitch = legAng;
       tLegRPitch = legAng;
       tLegLY = HIP_Y + tuck * 0.014;
@@ -844,10 +897,11 @@ export function buildHouseRaven(
         walkT = walkTargetT;
         mode = 'perched';
         stateTimer = 0;
-        // Rest calmly ~5.5–8s -> stroll ~3.5s -> rest ~6.5–9s (~15–19s total between flights!)
-        stateDuration = 5.5 + rng() * 2.5;
+        // Keep exact landing heading while settling & folding wings (ZERO sudden post-landing spin!),
+        // then after a calm moment it strolls along the new ledge and looks out over the valley (~15–18s total!)
+        restYaw = pose.rootYaw;
+        stateDuration = 4.5 + rng() * 2.5;
         walksRemainingOnPerch = 1;
-        restYaw = targetPerch.yaw;
         landingSettle = 1.0;
       }
     }
