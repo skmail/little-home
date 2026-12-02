@@ -1231,17 +1231,22 @@ export function buildModernBuilding(
     mullions: number
   ) => {
     const segs = 16;
-    const padA = 0.038 / Math.max(0.25, radius); // cleanly clears straight curtain-wall end mullions/tracks!
-    const aStart = ang0 + padA;
-    const aEnd = ang1 - padA;
-    const pts: Pt2[] = [];
+    // Tracks meet straight sill/head tracks seamlessly (4mm clear -> zero notch, zero coplanar overlap);
+    // curved glass pane clears the straight wall's end mullions (18mm clear).
+    const padTrackA = 0.004 / Math.max(0.25, radius);
+    const padGlassA = 0.018 / Math.max(0.25, radius);
+    const trackPts: Pt2[] = [];
+    const glassPts: Pt2[] = [];
     for (let i = 0; i <= segs; i++) {
-      const a = aStart + (aEnd - aStart) * (i / segs);
-      pts.push([cx + Math.cos(a) * radius, cz + Math.sin(a) * radius]);
+      const t = i / segs;
+      const aT = ang0 + padTrackA + (ang1 - ang0 - padTrackA * 2) * t;
+      trackPts.push([cx + Math.cos(aT) * radius, cz + Math.sin(aT) * radius]);
+      const aG = ang0 + padGlassA + (ang1 - ang0 - padGlassA * 2) * t;
+      glassPts.push([cx + Math.cos(aG) * radius, cz + Math.sin(aG) * radius]);
     }
-    addCurvedRibbon(pts, y0, y0 + 0.038, 0.036, steelMat, { castShadow: true, receiveShadow: true });
-    addCurvedRibbon(pts, y1 - 0.042, y1, 0.036, steelMat, { castShadow: true, receiveShadow: true });
-    addCurvedRibbon(pts, y0 + 0.042, y1 - 0.046, 0.006, glassMat, { renderOrder: 3 });
+    addCurvedRibbon(trackPts, y0, y0 + 0.038, 0.036, steelMat, { castShadow: true, receiveShadow: true });
+    addCurvedRibbon(trackPts, y1 - 0.042, y1, 0.036, steelMat, { castShadow: true, receiveShadow: true });
+    addCurvedRibbon(glassPts, y0 + 0.042, y1 - 0.046, 0.006, glassMat, { renderOrder: 3 });
     const hMul = y1 - y0 - 0.088;
     const yMid = (y0 + 0.042 + y1 - 0.046) * 0.5;
     // Skip endpoint mullions (i=0 & i=mullions) because adjacent straight curtain walls already provide end posts!
@@ -1452,23 +1457,30 @@ export function buildModernBuilding(
     opts: { mullionW?: number; doorBay?: number; doorSlide?: number } = {}
   ) => {
     const mW = opts.mullionW ?? 0.032;
+    const slide = opts.doorSlide ?? 0.0;
+    const isFlushDoor = opts.doorBay !== undefined && Math.abs(slide) < 0.001;
     addBox(x - 0.044, y0, z0, x + 0.044, y0 + 0.038, z1, steelMat);
     addBox(x - 0.044, y1 - 0.042, z0, x + 0.044, y1, z1, steelMat);
     for (let i = 0; i <= bays; i++) {
+      // For a clean flush sliding door, omit the redundant fixed intermediate mullion at the door's inner edge
+      // so the door's own meeting stile serves as the single crisp divider (no double black columns!).
+      if (isFlushDoor && i > 0 && i < bays && (i === opts.doorBay || i === opts.doorBay! + 1)) continue;
       const mz = z0 + ((z1 - z0) * i) / bays;
       addBox(x - 0.030, y0 + 0.040, mz - mW * 0.5, x + 0.030, y1 - 0.044, mz + mW * 0.5, steelMat);
     }
     const bayW = (z1 - z0) / bays;
     if (opts.doorBay !== undefined) {
-      const slide = opts.doorSlide ?? 0.0;
-      const dz0 = z0 + opts.doorBay * bayW + slide;
-      const dz1 = dz0 + bayW;
+      const bayZ0 = z0 + opts.doorBay * bayW;
+      const bayZ1 = bayZ0 + bayW;
+      const dz0 = isFlushDoor ? (opts.doorBay === 0 ? bayZ0 + mW * 0.5 + 0.002 : bayZ0 - 0.012) : bayZ0 + slide;
+      const dz1 = isFlushDoor ? (opts.doorBay === bays - 1 ? bayZ1 - mW * 0.5 - 0.002 : bayZ1 + 0.012) : bayZ1 + slide;
       const dx = x - 0.026;
-      const sW = 0.026;
-      addBox(dx - 0.015, y0 + 0.040, dz0, dx + 0.015, y1 - 0.044, dz0 + sW, steelMat);
-      addBox(dx - 0.015, y0 + 0.040, dz1 - sW, dx + 0.015, y1 - 0.044, dz1, steelMat);
-      addBox(dx - 0.012, y0 + 0.042, dz0 + sW + 0.002, dx + 0.012, y0 + 0.072, dz1 - sW - 0.002, steelMat);
-      addBox(dx - 0.012, y1 - 0.074, dz0 + sW + 0.002, dx + 0.012, y1 - 0.046, dz1 - sW - 0.002, steelMat);
+      const sW = isFlushDoor ? 0.022 : 0.026;
+      const halfD = isFlushDoor ? 0.012 : 0.015;
+      addBox(dx - halfD, y0 + 0.040, dz0, dx + halfD, y1 - 0.044, dz0 + sW, steelMat);
+      addBox(dx - halfD, y0 + 0.040, dz1 - sW, dx + halfD, y1 - 0.044, dz1, steelMat);
+      addBox(dx - 0.010, y0 + 0.042, dz0 + sW + 0.002, dx + 0.010, y0 + 0.070, dz1 - sW - 0.002, steelMat);
+      addBox(dx - 0.010, y1 - 0.072, dz0 + sW + 0.002, dx + 0.010, y1 - 0.046, dz1 - sW - 0.002, steelMat);
       // Slim vertical brushed-brass pull bars on BOTH exterior & interior sides cleanly clear of standoffs
       const hMidY = y0 + (y1 - y0) * 0.44;
       const hZ = dz1 - sW - 0.024;
@@ -1478,8 +1490,19 @@ export function buildModernBuilding(
       addBox(dx + 0.026, hMidY - 0.14, hZ - 0.008, dx + 0.040, hMidY + 0.14, hZ + 0.008, brassHardwareMat, false, false);
       addBox(dx + 0.014, hMidY - 0.11, hZ - 0.005, dx + 0.024, hMidY - 0.095, hZ + 0.005, brassHardwareMat, false, false);
       addBox(dx + 0.014, hMidY + 0.095, hZ - 0.005, dx + 0.024, hMidY + 0.11, hZ + 0.005, brassHardwareMat, false, false);
-      const dg = addBox(dx - 0.004, y0 + 0.074, dz0 + sW + 0.002, dx + 0.004, y1 - 0.076, dz1 - sW - 0.002, glassMat, false, false);
+      const dg = addBox(dx - 0.004, y0 + 0.072, dz0 + sW + 0.002, dx + 0.004, y1 - 0.074, dz1 - sW - 0.002, glassMat, false, false);
       dg.renderOrder = 3;
+      if (isFlushDoor) {
+        // Inner fixed glass spans only the non-door bay(s), tucking cleanly behind the door meeting stile!
+        for (let b = 0; b < bays; b++) {
+          if (b === opts.doorBay) continue;
+          const gz0 = b === 0 ? z0 + mW * 0.5 + 0.002 : z0 + b * bayW - 0.008;
+          const gz1 = b === bays - 1 ? z1 - mW * 0.5 - 0.002 : z0 + (b + 1) * bayW + 0.008;
+          const gBay = addBox(x + 0.004, y0 + 0.042, gz0, x + 0.016, y1 - 0.046, gz1, glassMat, false, false);
+          gBay.renderOrder = 3;
+        }
+        return;
+      }
     }
     const gMesh = addBox(x + 0.004, y0 + 0.042, z0 + 0.02, x + 0.016, y1 - 0.046, z1 - 0.02, glassMat, false, false);
     gMesh.renderOrder = 3;
@@ -1562,14 +1585,6 @@ export function buildModernBuilding(
     concreteMat,
     { bevelSize: 0.022, bevelThick: 0.022 }
   );
-  // Sleek slim cylindrical dark-steel architectural column tucked gracefully behind the curved prow!
-  {
-    const l2Col = new THREE.Mesh(track(new THREE.CylinderGeometry(0.062, 0.062, 0.910, 16)), steelMat);
-    l2Col.position.set(-1.90, 2.019, 0.78);
-    l2Col.castShadow = true;
-    l2Col.receiveShadow = true;
-    group.add(l2Col);
-  }
   // Exterior architectural fair-faced concrete rear shear wall (ends cleanly at west-rear curve tangent x = -1.916) + right cheek wall
   addOrganicSlab(
     makeRoundedRectPts(-1.916, -1.96, 0.618, -1.804, [0.04, 0.04, 0.04, 0.04], 6),
@@ -1615,13 +1630,6 @@ export function buildModernBuilding(
   // Dark anodized shadow-gap skirting baseboards cleanly grounding the plaster walls to the oak floor
   addBox(-1.72, 1.595, -1.656, 0.312, 1.623, -1.646, steelMat, false, true);
   addBox(0.308, 1.595, -1.642, 0.318, 1.623, -0.02, steelMat, false, true);
-  // Subtle slim round interior steel structural post inside room for architectural depth
-  {
-    const inPost = new THREE.Mesh(track(new THREE.CylinderGeometry(0.036, 0.036, 0.820, 12)), steelMat);
-    inPost.position.set(-0.58, 2.006, -0.54);
-    inPost.castShadow = true;
-    group.add(inPost);
-  }
   // Warm architectural recessed ceiling downlights + linear cove wash bar
   for (const [lx, lz] of [[-1.55, -0.95], [-0.55, -0.95], [-1.55, 0.16], [-0.55, 0.16]]) {
     const dl = new THREE.Mesh(track(new THREE.CylinderGeometry(0.052, 0.052, 0.018, 10)), downlightMat);
@@ -1630,12 +1638,12 @@ export function buildModernBuilding(
   }
   addBox(-1.70, 2.404, -1.63, 0.26, 2.416, -1.58, downlightMat, false, false);
 
-  // Sweeping curved panoramic glazing: rear-west corner glass arc cleanly seals behind the curved louvers,
-  // joining the west sliding patio wall (-2.04, -1.50..0.32), front-left glass prow, and front sliding doors!
-  addCurvedGlassArc(-1.74, -1.50, 0.30, Math.PI, Math.PI * 1.5, 1.562, 2.476, 3);
-  addSlidingCurtainWallX(-1.50, 0.32, 1.562, 2.476, -2.04, 2, { mullionW: 0.028, doorBay: 1, doorSlide: -0.14 });
-  addCurvedGlassArc(-1.46, 0.32, 0.58, Math.PI * 0.5, Math.PI, 1.562, 2.476, 3);
-  addSlidingCurtainWallZ(-1.46, 0.34, 1.562, 2.476, 0.90, 2, { mullionW: 0.028, doorBay: 0, doorSlide: 0.14 });
+  // Sweeping uninterrupted curved panoramic glazing: seamless curved corner arcs (zero extra intermediate columns!),
+  // clean 2-panel balcony sliding door on the walkable west terrace, and wide uninterrupted panoramic glass along the front planter!
+  addCurvedGlassArc(-1.74, -1.50, 0.30, Math.PI, Math.PI * 1.5, 1.562, 2.476, 1);
+  addSlidingCurtainWallX(-1.50, 0.32, 1.562, 2.476, -2.04, 2, { mullionW: 0.026, doorBay: 1, doorSlide: 0 });
+  addCurvedGlassArc(-1.46, 0.32, 0.58, Math.PI * 0.5, Math.PI, 1.562, 2.476, 1);
+  addSlidingCurtainWallZ(-1.46, 0.34, 1.562, 2.476, 0.90, 1, { mullionW: 0.024 });
 
   // Continuous curved smoked-glass balcony balustrade seamlessly meeting the west louver screen at (-2.30, -1.50)!
   {
@@ -1649,7 +1657,7 @@ export function buildModernBuilding(
       l2RailPts.push([-1.68 + Math.cos(a) * 0.62, 0.56 + Math.sin(a) * 0.62]);
     }
     l2RailPts.push([-1.44, 1.18]);
-    addCurvedGlassBalustrade(l2RailPts, 1.562, 0.36, 7);
+    addCurvedGlassBalustrade(l2RailPts, 1.562, 0.36, 5);
   }
   // Sculpted rounded-edge concrete planter trough flowing along front-right terrace edge
   addOrganicSlab(
