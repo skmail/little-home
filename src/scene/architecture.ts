@@ -2083,8 +2083,9 @@ export function buildArchitecture(
       // The joint lines wander, so the deck does not read as a ruled texture grid at walking distance.
       jointWander: walkerScale ? 0.05 : 0.0,
       masonryMood: 0.22,
-      bumpStrength: 0.94,
-      pbrNormalScale: 1.0,
+      // A walker sees each stone from 1 m: full bump shades it as a swollen cushion, so it is halved.
+      bumpStrength: walkerScale ? 0.48 : 0.94,
+      pbrNormalScale: walkerScale ? 0.6 : 1.0,
       pbrGain: 1.16,
       // The moss film tints every joint: from the orbit camera that reads as age, at walking distance
       // as a green grid. A walker sees the moss as the 3D cushions and ivy below, on bare stone.
@@ -2123,7 +2124,7 @@ export function buildArchitecture(
   const pierGeo = track(createSculptedMasonryBox(0.24, pierTop - pierBot, 0.24, {
     courseH: 0.088,
     stoneW: 0.14,
-    relief: 0.009,
+    relief: 0.006,
     mossTop: 0.52,
     seed: 517,
     stepDens: 0.036,

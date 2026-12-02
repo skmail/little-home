@@ -497,7 +497,8 @@ export function createSculptedArchBridgeGeometry(opts: {
       isVoussoir ? 0.12 : 0.145,
       seed
     );
-    const disp = (sc.height - 0.35) * (isVoussoir ? 0.024 : 0.017);
+    // Kept low: at 0.017 each wall stone bulged like a cushion at walking distance.
+    const disp = (sc.height - 0.35) * (isVoussoir ? 0.014 : 0.009);
     // Pure continuous 3D position-based weathering + damp water-line darkening near the river springing!
     const stoneVar = 0.80 + 0.16 * fbm2D(worldX * 2.4 + worldZ * 2.1, worldY * 2.8 + 1.3, 2, seed + 41);
     const waterDamp = Math.max(0, Math.min(1, (0.28 - worldY) / 0.45));
@@ -602,7 +603,7 @@ export function createSculptedArchBridgeGeometry(opts: {
         const z = zInner + fv * (zOuter - zInner);
         const yBase = paraTopAt(fu);
         // Smooth rounded coping crown meeting both walls continuously
-        const crown = Math.sin(fv * Math.PI) * 0.022;
+        const crown = Math.sin(fv * Math.PI) * 0.010;
         const seamFade = Math.sin(fv * Math.PI) * Math.min(1, Math.min(fu, 1 - fu) * 24);
         const st = stoneSample(x, z * 1.4, x, yBase, z, 0.35, false, 461);
         return { x, y: yBase + crown + st.disp * 0.85 * seamFade, z, r: st.r, g: st.g, b: st.b };
@@ -665,7 +666,7 @@ export function createSculptedArchBridgeGeometry(opts: {
       const sc = evalStoneCourse(x, z, 0.125, 0.135, 487);
       // Taper roadway cobble relief cleanly to 0 right at the welded wall joint (filletT -> 1)
       const cobbleFade = Math.max(0, 1 - filletT * filletT);
-      const cobble = (sc.height - 0.35) * 0.015 * cobbleFade;
+      const cobble = (sc.height - 0.35) * 0.008 * cobbleFade;
       y += cobble;
 
       // Harmonized warm weathered stone roadway blending smoothly into the inner parapet wall's exact color at filletT=1!
