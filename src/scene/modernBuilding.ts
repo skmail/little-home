@@ -8,6 +8,7 @@ import type { ParticleField } from './particles';
 import type { ProceduralTextureSet } from './textures';
 import { createCrossedLeafGeo } from './architecture';
 import { buildCastleBotanicalIvy } from './botanicalIvy';
+import { applyTriplanarPBR, createFracturedRockGeo } from './triplanarPBR';
 
 export interface ModernBuildingHandle {
   group: THREE.Group;
@@ -1137,6 +1138,113 @@ export function buildModernBuilding(
   scene.add(group);
   group.updateMatrixWorld(true);
   mergeStaticGroupByMaterial(group, track, waterExcl);
+
+  // =========================================================================
+  // 8b. SCULPTED NATURAL STEPPING STONES & MOSS PEBBLES LEADING TO STONE BRIDGE
+  // =========================================================================
+  {
+    const stoneWalkMat = applyTriplanarPBR(
+      track(
+        new THREE.MeshStandardMaterial({
+          color: 0xa8a193,
+          roughness: 0.88,
+          metalness: 0.02,
+          envMapIntensity: 0.34,
+        })
+      ),
+      {
+        procMode: 'rock',
+        scale: 2.2,
+        bumpStrength: 0.88,
+        pbrNormalScale: 0.90,
+        pbrGain: 1.08,
+        topMoss: 0.16,
+        mossSlope: 0.72,
+        microGrain: 0.34,
+        groundBlend: 0.56,
+        groundBlendHeight: 0.05,
+        pbrSet: textures.pbr.naturalStone,
+      }
+    );
+
+    const makeFlagstoneGeo = (rx: number, rz: number, seed: number): THREE.BufferGeometry => {
+      const pts: THREE.Vector2[] = [];
+      const verts = 9;
+      for (let k = 0; k < verts; k++) {
+        const a = (k / verts) * Math.PI * 2;
+        const wob = 0.86 + Math.sin(a * 3.0 + seed) * 0.10 + Math.cos(a * 2.0 - seed * 1.7) * 0.08;
+        pts.push(new THREE.Vector2(Math.cos(a) * rx * wob, Math.sin(a) * rz * wob));
+      }
+      const sh = new THREE.Shape(pts);
+      const geo = new THREE.ExtrudeGeometry(sh, {
+        depth: 0.12,
+        curveSegments: 6,
+        bevelEnabled: true,
+        bevelSize: 0.024,
+        bevelThickness: 0.018,
+        bevelSegments: 2,
+      });
+      geo.rotateX(Math.PI * 0.5);
+      geo.translate(0, 0.036, 0); // top sits cleanly ~3.6cm above local terrain, 10cm embedded into soil!
+      return geo;
+    };
+
+    const walkGroup = new THREE.Group();
+    walkGroup.name = 'modernBridgeSteppingStones';
+
+    // 6 organically spaced scattered flat-topped limestone stepping stones with clean mossy grass joints between them,
+    // curving from the bottom concrete entry step (-1.03, +0.28) straight into the stone arch bridge mouth (-0.13, +1.87)!
+    const steppingSpecs: Array<[number, number, number, number, number]> = [
+      // [worldX, worldZ, rx, rz, yaw]
+      [-0.92, 0.56, 0.22, 0.16,  0.34],
+      [-0.76, 0.86, 0.20, 0.15, -0.26],
+      [-0.58, 1.15, 0.22, 0.16,  0.18],
+      [-0.45, 1.45, 0.20, 0.15, -0.32],
+      [-0.26, 1.72, 0.22, 0.16,  0.24],
+      [-0.08, 1.98, 0.21, 0.15, -0.16],
+    ];
+    steppingSpecs.forEach(([sx, sz, rx, rz, yaw], idx) => {
+      const fGeo = track(makeFlagstoneGeo(rx, rz, 14.3 + idx * 5.7));
+      const fMesh = new THREE.Mesh(fGeo, stoneWalkMat);
+      const gy = getTerrainHeight(sx, sz);
+      // Match local terrain slope gently so stones nestle naturally without floating corners!
+      const gx = (getTerrainHeight(sx + 0.15, sz) - getTerrainHeight(sx - 0.15, sz)) / 0.30;
+      const gz = (getTerrainHeight(sx, sz + 0.15) - getTerrainHeight(sx, sz - 0.15)) / 0.30;
+      fMesh.position.set(sx, gy, sz);
+      fMesh.rotation.order = 'YXZ';
+      fMesh.rotation.set(Math.atan(gz) * 0.72, yaw, -Math.atan(gx) * 0.72);
+      fMesh.castShadow = true;
+      fMesh.receiveShadow = true;
+      walkGroup.add(fMesh);
+    });
+
+    // 8 small natural mossy accent stones tucked organically along the walkway edges & brook verge
+    const pebbleSpecs: Array<[number, number, number, number, number]> = [
+      [-1.22, 0.64, 0.14, 0.08, 0.12],
+      [-0.54, 0.74, 0.13, 0.07, 0.11],
+      [-0.98, 1.32, 0.15, 0.09, 0.13],
+      [-0.32, 1.18, 0.12, 0.07, 0.11],
+      [-0.66, 1.56, 0.14, 0.08, 0.12],
+      [-0.14, 1.46, 0.13, 0.07, 0.11],
+      [-0.44, 1.84, 0.14, 0.08, 0.12],
+      [ 0.10, 1.72, 0.12, 0.07, 0.10],
+    ];
+    pebbleSpecs.forEach(([px, pz, sx, sy, sz], idx) => {
+      const pGeo = track(createFracturedRockGeo(1.0, 4420 + idx * 29, 3, 0.56));
+      const pMesh = new THREE.Mesh(pGeo, stoneWalkMat);
+      const gy = getTerrainHeight(px, pz);
+      pMesh.position.set(px, gy + sy * 0.18, pz);
+      pMesh.scale.set(sx, sy, sz);
+      pMesh.rotation.set(0.08 * (idx % 3 - 1), idx * 1.4, 0.06 * ((idx + 1) % 3 - 1));
+      pMesh.castShadow = true;
+      pMesh.receiveShadow = true;
+      walkGroup.add(pMesh);
+    });
+
+    scene.add(walkGroup);
+    walkGroup.updateMatrixWorld(true);
+    mergeStaticGroupByMaterial(walkGroup, track, waterExcl);
+  }
 
   const mistWorld = new THREE.Vector3(-1.12, -0.20, 1.32).applyMatrix4(group.matrixWorld);
   particles.addMist(mistWorld.x, mistWorld.y, mistWorld.z, 0.20, 5, 0.08, 0.14);
