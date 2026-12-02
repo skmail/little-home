@@ -600,41 +600,42 @@ export function buildModernBuilding(
     throat.position.set(0, -0.18, 0.02);
     culvGroup.add(throat);
     // Corrugated ribbed stone/concrete culvert arch shell
-    for (let r = 0; r < 5; r++) {
-      const archGeo = track(new THREE.TorusGeometry(0.29 - r * 0.008, 0.036, 7, 16, Math.PI));
+    for (let r = 0; r < 6; r++) {
+      const archGeo = track(new THREE.TorusGeometry(0.30 - r * 0.007, 0.034, 7, 16, Math.PI));
       const archMesh = new THREE.Mesh(archGeo, darkConcreteMat);
-      archMesh.position.set(0, -0.18, 0.16 - r * 0.068);
+      archMesh.position.set(0, -0.18, 0.20 - r * 0.062);
       archMesh.castShadow = true;
       archMesh.receiveShadow = true;
       culvGroup.add(archMesh);
     }
-    // Delicate semi-transparent aerated water streaks over the arch culvert (never an opaque blue blob!)
+    // Delicate translucent aerated water filaments streaming off the culvert arch (subtle, zero milky blob!)
     const trickleMat = track(
       new THREE.MeshStandardMaterial({
-        color: 0xdbe6e8,
-        roughness: 0.28,
-        metalness: 0.05,
+        color: 0xc2d0d2,
+        roughness: 0.34,
+        metalness: 0.04,
         transparent: true,
-        opacity: 0.36,
+        opacity: 0.22,
         depthWrite: false,
         side: THREE.DoubleSide,
       })
     );
-    const fallGeo = track(new THREE.PlaneGeometry(0.36, 0.44, 6, 10));
-    const fp = fallGeo.attributes.position;
-    for (let i = 0; i < fp.count; i++) {
-      const px = fp.getX(i);
-      const py = fp.getY(i);
-      const t = (0.22 - py) / 0.44;
-      const archCurve = Math.cos((px / 0.18) * (Math.PI * 0.44)) * 0.11;
-      fp.setXYZ(i, px, 0.04 - t * t * 0.36 + archCurve * (1 - t * 0.5), 0.12 + t * 0.24 + archCurve * 0.4);
+    for (let s = 0; s < 4; s++) {
+      const frac = (s - 1.5) / 1.5;
+      const strGeo = track(new THREE.PlaneGeometry(0.055, 0.36, 2, 8));
+      const sp = strGeo.attributes.position;
+      for (let i = 0; i < sp.count; i++) {
+        const py = sp.getY(i);
+        const t = (0.18 - py) / 0.36;
+        const archH = Math.cos(frac * 0.85) * 0.08;
+        sp.setXYZ(i, sp.getX(i) + frac * 0.14, 0.03 - t * t * 0.34 + archH * (1 - t), 0.18 + t * 0.18);
+      }
+      strGeo.computeVertexNormals();
+      const strMesh = new THREE.Mesh(strGeo, trickleMat);
+      strMesh.renderOrder = 2;
+      culvGroup.add(strMesh);
+      waterExcl.add(strMesh);
     }
-    fallGeo.computeVertexNormals();
-    const fallMesh = new THREE.Mesh(fallGeo, trickleMat);
-    fallMesh.name = 'modernBuildingWaterfall';
-    fallMesh.renderOrder = 2;
-    culvGroup.add(fallMesh);
-    waterExcl.add(fallMesh);
     group.add(culvGroup);
   }
 

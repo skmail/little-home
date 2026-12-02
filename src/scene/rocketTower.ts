@@ -392,13 +392,13 @@ export function buildRocketTower(
   const rustTex = createRustedIronTexture(track);
   const rustFinMat = track(
     new THREE.MeshStandardMaterial({
-      color: 0xd8c8ba,
+      color: 0xeae0d4,
       map: rustTex.map,
       bumpMap: rustTex.bumpMap,
-      bumpScale: 0.034,
-      roughness: 0.84,
-      metalness: 0.34,
-      envMapIntensity: 0.55,
+      bumpScale: 0.036,
+      roughness: 0.80,
+      metalness: 0.28,
+      envMapIntensity: 0.58,
     })
   );
 
@@ -445,27 +445,27 @@ export function buildRocketTower(
     })
   );
 
-  // Mossy dark crag boulder material matched to reference_modern.jpg charcoal granite outcrops!
+  // Angular fractured charcoal-granite crag boulder material (crisp facets + restrained top moss!)
   const cragRockMat = applyTriplanarPBR(
     track(
       new THREE.MeshStandardMaterial({
-        color: 0x666b68,
-        roughness: 0.89,
-        metalness: 0.02,
-        envMapIntensity: 0.34,
+        color: 0x7a7e7b,
+        roughness: 0.88,
+        metalness: 0.03,
+        envMapIntensity: 0.36,
       })
     ),
     {
       procMode: 'rock',
-      scale: 1.95,
-      bumpStrength: 0.96,
-      pbrNormalScale: 0.98,
-      pbrGain: 1.05,
-      topMoss: 0.36,
-      mossSlope: 0.62,
-      microGrain: 0.36,
-      groundBlend: 0.52,
-      groundBlendHeight: 0.14,
+      scale: 2.15,
+      bumpStrength: 1.05,
+      pbrNormalScale: 1.05,
+      pbrGain: 1.12,
+      topMoss: 0.20,
+      mossSlope: 0.72,
+      microGrain: 0.40,
+      groundBlend: 0.44,
+      groundBlendHeight: 0.12,
       pbrSet: textures.pbr.naturalStone,
     }
   );
@@ -925,7 +925,7 @@ export function buildRocketTower(
     [5.42,  1.68, 0.34, 0.28, 0.32, 0.08],
   ];
   boulderSpecs.forEach(([bx, bz, sx, sy, sz, sink], i) => {
-    const bGeo = track(createFracturedRockGeo(1.0, 9100 + i * 37, 2, 0.34));
+    const bGeo = track(createFracturedRockGeo(1.0, 9100 + i * 37, 3, 0.58));
     const bMesh = new THREE.Mesh(bGeo, cragRockMat);
     const by = getTerrainHeight(bx, bz) - sink;
     bMesh.position.set(bx, by + sy * 0.34, bz);

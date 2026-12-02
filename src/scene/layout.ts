@@ -12,7 +12,7 @@ export const LAYOUT = {
   eddy: { x: -1.65, z: 5.45 },
   yard: { x: -1.7, z: 0.6 },
   modernBuilding: { x: -3.35, z: -0.20, rotY: 1.04 },
-  rocket: { x: 6.52, z: 0.25, rotY: -0.26, baseY: 1.56 },
+  rocket: { x: 6.52, z: 0.25, rotY: -0.26, baseY: 1.44 },
 } as const;
 
 // Mill headrace leat: branches cleanly off the calm upper river pool WELL ABOVE the upper waterfall lip (z ~ -5.95)
