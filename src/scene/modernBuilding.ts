@@ -450,33 +450,33 @@ export function buildModernBuilding(
     })
   );
 
-  // Warm illuminated architectural honey-oak plank flooring (luminous golden-honey warmth matching reference!)
+  // Warm illuminated architectural honey-oak plank flooring (preserves crisp plank grain at both day & night!)
   const interiorWoodMat = track(
     new THREE.MeshStandardMaterial({
-      color: 0xfad292,
+      color: 0xf6cc8a,
       map: oakTex.map,
       normalMap: oakTex.normalMap,
-      normalScale: new THREE.Vector2(0.42, 0.42),
+      normalScale: new THREE.Vector2(0.46, 0.46),
       roughnessMap: oakTex.roughnessMap,
-      roughness: 0.60,
-      emissive: new THREE.Color(0xf6b252),
+      roughness: 0.62,
+      emissive: new THREE.Color(0xeea646),
       emissiveMap: oakTex.map,
-      emissiveIntensity: 1.05,
+      emissiveIntensity: 0.88,
       metalness: 0.04,
-      envMapIntensity: 0.38,
+      envMapIntensity: 0.36,
     })
   );
 
-  // Warm architectural interior plaster walls with creamy sunlit cove glow!
+  // Warm architectural interior plaster walls with soft cove gradient (calibrated so night mode never clips to white!)
   const wallTex = createInteriorWallTexture(track);
   const interiorWallMat = track(
     new THREE.MeshStandardMaterial({
-      color: 0xffebc6,
+      color: 0xfce4bc,
       map: wallTex,
-      emissive: new THREE.Color(0xf8be68),
+      emissive: new THREE.Color(0xefb05a),
       emissiveMap: wallTex,
-      emissiveIntensity: 1.08,
-      roughness: 0.80,
+      emissiveIntensity: 0.86,
+      roughness: 0.82,
       metalness: 0.02,
     })
   );
@@ -488,7 +488,7 @@ export function buildModernBuilding(
       map: wallTex,
       emissive: new THREE.Color(0x885c2e),
       emissiveMap: wallTex,
-      emissiveIntensity: 0.18,
+      emissiveIntensity: 0.16,
       roughness: 0.82,
       metalness: 0.04,
     })
@@ -497,10 +497,10 @@ export function buildModernBuilding(
   // Recessed warm architectural ceiling downlight discs & linear cove LED strips
   const downlightMat = track(
     new THREE.MeshStandardMaterial({
-      color: 0xfff3d8,
-      emissive: new THREE.Color(0xffc272),
-      emissiveIntensity: 2.1,
-      roughness: 0.2,
+      color: 0xfff0d0,
+      emissive: new THREE.Color(0xf8b660),
+      emissiveIntensity: 1.75,
+      roughness: 0.24,
     })
   );
 
@@ -508,27 +508,27 @@ export function buildModernBuilding(
   const glassMat = track(
     new THREE.MeshPhysicalMaterial({
       color: 0x18262e,
-      roughness: 0.07,
-      metalness: 0.10,
+      roughness: 0.08,
+      metalness: 0.08,
       transparent: true,
       opacity: 0.22,
-      reflectivity: 0.94,
-      envMapIntensity: 1.50,
+      reflectivity: 0.88,
+      envMapIntensity: 1.35,
       depthWrite: false,
       side: THREE.DoubleSide,
     })
   );
 
-  // Smoked architectural laminated glass balcony balustrades
+  // Smoked architectural laminated glass balcony balustrades (refined satin reflection — zero harsh point-light glare orbs!)
   const balconyGlassMat = track(
     new THREE.MeshPhysicalMaterial({
       color: 0x3b4d56,
-      roughness: 0.09,
-      metalness: 0.14,
+      roughness: 0.18,
+      metalness: 0.08,
       transparent: true,
-      opacity: 0.26,
-      reflectivity: 0.92,
-      envMapIntensity: 1.40,
+      opacity: 0.28,
+      reflectivity: 0.72,
+      envMapIntensity: 1.15,
       depthWrite: false,
       side: THREE.DoubleSide,
     })
@@ -1105,19 +1105,34 @@ export function buildModernBuilding(
   waterExcl.add(modernIvy);
 
   // =========================================================================
-  // 8. WARM ARCHITECTURAL INTERIOR PRACTICAL LIGHTS
+  // 8. DIRECTIONAL DOWNWARD ARCHITECTURAL SPOTLIGHTS (SOFT WARM POOLS, ZERO GLASS GLARE ORBS!)
   // =========================================================================
-  const livingLight = new THREE.PointLight(0xffa44c, 0.55, 4.2, 2.0);
-  livingLight.position.set(-1.15, 2.18, -0.35);
-  group.add(livingLight);
+  const addArchDownSpot = (
+    px: number,
+    py: number,
+    pz: number,
+    tx: number,
+    ty: number,
+    tz: number,
+    color: number,
+    baseInt: number,
+    dist: number,
+    angle: number
+  ): THREE.SpotLight => {
+    const sp = new THREE.SpotLight(color, baseInt, dist, angle, 0.94, 1.7);
+    sp.position.set(px, py, pz);
+    sp.target.position.set(tx, ty, tz);
+    group.add(sp);
+    group.add(sp.target);
+    return sp;
+  };
 
-  const rightWingLight = new THREE.PointLight(0xffa852, 0.52, 3.8, 2.0);
-  rightWingLight.position.set(1.82, 2.28, 1.15);
-  group.add(rightWingLight);
-
-  const foyerLight = new THREE.PointLight(0xff9e44, 0.30, 3.2, 2.0);
-  foyerLight.position.set(0.76, 1.12, 0.45);
-  group.add(foyerLight);
+  // Level-2 recessed ceiling wash aimed softly down onto the oak lounge & wrap-around terrace
+  const livingLight = addArchDownSpot(-0.98, 2.38, -0.25, -0.98, 1.52, 0.25, 0xffa850, 0.35, 4.6, 1.12);
+  // Right-wing ceiling wash aimed down onto oak floor & balcony deck (never blasting sideways into balustrade glass!)
+  const rightWingLight = addArchDownSpot(1.80, 2.54, 1.10, 1.80, 1.70, 1.72, 0xffac58, 0.32, 4.2, 1.05);
+  // Entry soffit architectural downlight aimed gently down across the walnut pivot door & 5 floating concrete steps
+  const foyerLight = addArchDownSpot(0.76, 1.38, 1.06, 0.76, 0.05, 1.65, 0xffa24a, 0.25, 4.2, 0.96);
 
   scene.add(group);
   group.updateMatrixWorld(true);
@@ -1132,21 +1147,21 @@ export function buildModernBuilding(
     group,
     setNight: (nightE: number) => {
       nightAmt = nightE;
-      interiorWoodMat.emissiveIntensity = 1.05 + nightE * 1.25;
-      interiorWallMat.emissiveIntensity = 1.08 + nightE * 1.18;
-      lowerInteriorMat.emissiveIntensity = 0.18 + nightE * 0.72;
-      downlightMat.emissiveIntensity = 2.1 + nightE * 3.0;
-      livingLight.intensity = 0.55 + nightE * 3.8;
-      livingLight.distance = 4.2 + nightE * 3.2;
-      rightWingLight.intensity = 0.52 + nightE * 3.4;
-      rightWingLight.distance = 3.8 + nightE * 2.8;
-      foyerLight.intensity = 0.30 + nightE * 2.6;
-      foyerLight.distance = 3.2 + nightE * 2.4;
+      interiorWoodMat.emissiveIntensity = 0.88 + nightE * 0.44;
+      interiorWallMat.emissiveIntensity = 0.86 + nightE * 0.40;
+      lowerInteriorMat.emissiveIntensity = 0.16 + nightE * 0.56;
+      downlightMat.emissiveIntensity = 1.75 + nightE * 1.45;
+      livingLight.intensity = 0.35 + nightE * 2.15;
+      livingLight.distance = 4.6 + nightE * 2.4;
+      rightWingLight.intensity = 0.32 + nightE * 1.85;
+      rightWingLight.distance = 4.2 + nightE * 2.0;
+      foyerLight.intensity = 0.25 + nightE * 1.80;
+      foyerLight.distance = 4.2 + nightE * 2.2;
     },
     update: (time: number, _dt: number) => {
-      const breathe = 1.0 + Math.sin(time * 1.6) * 0.015;
-      livingLight.intensity = (0.55 + nightAmt * 3.8) * breathe;
-      rightWingLight.intensity = (0.52 + nightAmt * 3.4) * breathe;
+      const breathe = 1.0 + Math.sin(time * 1.6) * 0.012;
+      livingLight.intensity = (0.35 + nightAmt * 2.15) * breathe;
+      rightWingLight.intensity = (0.32 + nightAmt * 1.85) * breathe;
     },
   };
 }
