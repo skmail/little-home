@@ -553,15 +553,25 @@ export function buildRocketTower(
     })
   );
 
-  // Softly weathered mottled slate-grey steel for airlock hatch doors
+  // Warm aged brushed-bronze/brass hardware for machined porthole bezels, lever handles, rivets & hatch wheel
+  const hardwareMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0x867054,
+      roughness: 0.44,
+      metalness: 0.66,
+      envMapIntensity: 0.72,
+    })
+  );
+
+  // Softly weathered battleship-grey steel for curved airlock hatch plates & nose service lid
   const hatchSteelMat = track(
     new THREE.MeshStandardMaterial({
-      color: 0x80837f,
+      color: 0x7c807c,
       normalMap: finTex.normalMap,
-      normalScale: new THREE.Vector2(0.30, 0.30),
-      roughness: 0.76,
-      metalness: 0.30,
-      envMapIntensity: 0.48,
+      normalScale: new THREE.Vector2(0.28, 0.28),
+      roughness: 0.72,
+      metalness: 0.34,
+      envMapIntensity: 0.52,
     })
   );
 
@@ -736,113 +746,430 @@ export function buildRocketTower(
   group.add(stackThroat);
 
   // =========================================================================
-  // 4. RECESSED WARM-AMBER CABIN WINDOWS & RIVETED STEEL HATCH DOORS
+  // 4. HULL-CONFORMING AEROSPACE WINDOWS & RIVETED BULKHEAD AIRLOCK DOORS
   // =========================================================================
-  const mountOnHull = (y: number, theta: number, extraOut = 0.0): THREE.Group => {
-    const r = rocketRadiusAtY(y) + extraOut;
-    const dr = (rocketRadiusAtY(y + 0.05) - rocketRadiusAtY(y - 0.05)) / 0.10;
-    const slopePitch = Math.atan2(-dr, 1.0);
-    const g = new THREE.Group();
-    g.position.set(Math.sin(theta) * r, y, Math.cos(theta) * r);
-    g.rotation.order = 'YXZ';
-    g.rotation.y = theta;
-    g.rotation.x = -slopePitch;
-    group.add(g);
-    return g;
+  /**
+   * Conforms any BufferGeometry authored in local tangent-space (lx = arc width, ly = height, lz = radial offset)
+   * directly onto the exact curved, tapered rocket ogive surface so zero square corners ever protrude!
+   */
+  const conformGeoToRocketHull = (
+    geo: THREE.BufferGeometry,
+    yCenter: number,
+    thetaCenter: number
+  ): THREE.BufferGeometry => {
+    const pos = geo.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const lx = pos.getX(i);
+      const ly = pos.getY(i);
+      const lz = pos.getZ(i);
+      const y = yCenter + ly;
+      const rHull = Math.max(0.18, rocketRadiusAtY(y));
+      const th = thetaCenter + lx / rHull;
+      const r = rHull + lz;
+      pos.setXYZ(i, Math.sin(th) * r, y, Math.cos(th) * r);
+    }
+    pos.needsUpdate = true;
+    geo.computeVertexNormals();
+    return geo;
   };
 
+  /**
+   * Generates a densely-sampled rounded-rectangle 2D contour (CCW for outer Shape, CW for inner Path hole)
+   * so ExtrudeGeometry bends smoothly around the curved rocket fuselage without flat-edge faceting.
+   */
+  const roundedRectPoints = (
+    w: number,
+    h: number,
+    rad: number,
+    cw = false,
+    edgeSubs = 6,
+    cornerSubs = 6
+  ): THREE.Vector2[] => {
+    const hw = w * 0.5;
+    const hh = h * 0.5;
+    const r = Math.min(rad, hw * 0.92, hh * 0.92);
+    const pts: THREE.Vector2[] = [];
+    const pushArc = (cx: number, cy: number, a0: number, a1: number) => {
+      for (let i = 0; i <= cornerSubs; i++) {
+        const a = a0 + (a1 - a0) * (i / cornerSubs);
+        pts.push(new THREE.Vector2(cx + Math.cos(a) * r, cy + Math.sin(a) * r));
+      }
+    };
+    const pushSeg = (x0: number, y0: number, x1: number, y1: number) => {
+      for (let i = 1; i < edgeSubs; i++) {
+        const t = i / edgeSubs;
+        pts.push(new THREE.Vector2(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t));
+      }
+    };
+    // CCW: bottom-right -> top-right -> top-left -> bottom-left
+    pushArc(hw - r, -hh + r, -Math.PI * 0.5, 0);
+    pushSeg(hw, -hh + r, hw, hh - r);
+    pushArc(hw - r, hh - r, 0, Math.PI * 0.5);
+    pushSeg(hw - r, hh, -hw + r, hh);
+    pushArc(-hw + r, hh - r, Math.PI * 0.5, Math.PI);
+    pushSeg(-hw, hh - r, -hw, -hh + r);
+    pushArc(-hw + r, -hh + r, Math.PI, Math.PI * 1.5);
+    pushSeg(-hw + r, -hh, hw - r, -hh);
+    if (cw) pts.reverse();
+    return pts;
+  };
+
+  /** Places a small conformed mesh/part on the curved hull at local (lx, ly, lz). */
+  const addHullLocalMesh = (
+    geo: THREE.BufferGeometry,
+    mat: THREE.Material,
+    yCenter: number,
+    thetaCenter: number,
+    lx: number,
+    ly: number,
+    lz: number,
+    castShadow = false
+  ) => {
+    geo.translate(lx, ly, lz);
+    conformGeoToRocketHull(geo, yCenter, thetaCenter);
+    const m = new THREE.Mesh(track(geo), mat);
+    m.castShadow = castShadow;
+    m.receiveShadow = true;
+    group.add(m);
+  };
+
+  /** Adds perimeter domed aerospace rivets along a rounded-rectangle flange on the hull. */
+  const addHullRivetRing = (
+    yCenter: number,
+    thetaCenter: number,
+    w: number,
+    h: number,
+    rad: number,
+    lz: number,
+    count: number,
+    rivetR = 0.0085
+  ) => {
+    const pts = roundedRectPoints(w, h, rad, false, 4, 4);
+    for (let i = 0; i < count; i++) {
+      const idx = Math.floor((i / count) * pts.length) % pts.length;
+      const p = pts[idx];
+      const rg = new THREE.SphereGeometry(rivetR, 6, 5);
+      rg.scale(1, 1, 0.58);
+      addHullLocalMesh(rg, hardwareMat, yCenter, thetaCenter, p.x, p.y, lz, false);
+    }
+  };
+
+  /**
+   * Builds a curved, beveled, riveted retro-aerospace cabin window molded seamlessly onto the tapered rocket hull!
+   */
   const addRocketWindow = (y: number, theta: number, w: number, h: number) => {
-    const wg = mountOnHull(y, theta, -0.025);
-    const frameD = 0.16;
-    const border = 0.038;
-    const topBar = new THREE.Mesh(track(new THREE.BoxGeometry(w + border * 2, border, frameD)), weatheredSteelMat);
-    topBar.position.set(0, h * 0.5 + border * 0.5, 0.02);
-    const botBar = new THREE.Mesh(track(new THREE.BoxGeometry(w + border * 2.4, border * 1.15, frameD + 0.045)), weatheredSteelMat);
-    botBar.position.set(0, -h * 0.5 - border * 0.5, 0.042);
-    const leftBar = new THREE.Mesh(track(new THREE.BoxGeometry(border, h, frameD)), weatheredSteelMat);
-    leftBar.position.set(-w * 0.5 - border * 0.5, 0, 0.02);
-    const rightBar = new THREE.Mesh(track(new THREE.BoxGeometry(border, h, frameD)), weatheredSteelMat);
-    rightBar.position.set(w * 0.5 + border * 0.5, 0, 0.02);
-    // Crisp weathered-steel 2x2 cross mullions
-    const vMul = new THREE.Mesh(track(new THREE.BoxGeometry(0.022, h, 0.028)), weatheredSteelMat);
-    vMul.position.set(0, 0, 0.068);
-    const hMul = new THREE.Mesh(track(new THREE.BoxGeometry(w, 0.022, 0.028)), weatheredSteelMat);
-    hMul.position.set(0, 0, 0.068);
-    // Warm amber depth-graded cabin window glass
-    const pane = new THREE.Mesh(track(new THREE.BoxGeometry(w, h, 0.026)), windowGlowMat);
-    pane.position.set(0, 0, 0.036);
-    wg.add(topBar, botBar, leftBar, rightBar, vMul, hMul, pane);
+    const cr = Math.min(w, h) * 0.24;
+
+    // 1) Riveted outer mounting flange collar hugging the curved rocket skin
+    const flangeShape = new THREE.Shape(roundedRectPoints(w + 0.125, h + 0.125, cr + 0.045, false, 6, 6));
+    flangeShape.holes.push(new THREE.Path(roundedRectPoints(w - 0.01, h - 0.01, Math.max(0.02, cr - 0.005), true, 6, 6)));
+    const flangeGeo = new THREE.ExtrudeGeometry(flangeShape, {
+      depth: 0.022,
+      bevelEnabled: true,
+      bevelSize: 0.007,
+      bevelThickness: 0.007,
+      bevelSegments: 2,
+    });
+    flangeGeo.translate(0, 0, -0.006);
+    conformGeoToRocketHull(flangeGeo, y, theta);
+    const flangeMesh = new THREE.Mesh(track(flangeGeo), weatheredSteelMat);
+    flangeMesh.castShadow = true;
+    flangeMesh.receiveShadow = true;
+    group.add(flangeMesh);
+
+    // 2) Chamfered heavy aerospace viewport housing bezel protruding smoothly from the flange
+    const bezelShape = new THREE.Shape(roundedRectPoints(w + 0.068, h + 0.068, cr + 0.026, false, 6, 6));
+    bezelShape.holes.push(new THREE.Path(roundedRectPoints(w, h, cr, true, 6, 6)));
+    const bezelGeo = new THREE.ExtrudeGeometry(bezelShape, {
+      depth: 0.046,
+      bevelEnabled: true,
+      bevelSize: 0.010,
+      bevelThickness: 0.012,
+      bevelSegments: 3,
+    });
+    bezelGeo.translate(0, 0, 0.006);
+    conformGeoToRocketHull(bezelGeo, y, theta);
+    const bezelMesh = new THREE.Mesh(track(bezelGeo), weatheredSteelMat);
+    bezelMesh.castShadow = true;
+    bezelMesh.receiveShadow = true;
+    group.add(bezelMesh);
+
+    // 3) 12 tiny perimeter dome rivets around the mounting flange
+    addHullRivetRing(y, theta, w + 0.098, h + 0.098, cr + 0.036, 0.022, 12, 0.0082);
+
+    // 4) Curved recessed warm amber glowing glass pane nestled INSIDE the chamfered viewport reveal
+    const glassGeo = new THREE.PlaneGeometry(w + 0.014, h + 0.014, 10, 8);
+    glassGeo.translate(0, 0, 0.020);
+    conformGeoToRocketHull(glassGeo, y, theta);
+    const glassMesh = new THREE.Mesh(track(glassGeo), windowGlowMat);
+    group.add(glassMesh);
+
+    // 5) Slim recessed curved structural cross-mullions tucked inside the viewport + central cast boss
+    const vMulGeo = new THREE.BoxGeometry(0.020, h + 0.01, 0.018, 2, 8, 1);
+    addHullLocalMesh(vMulGeo, weatheredSteelMat, y, theta, 0, 0, 0.030, false);
+    const hMulGeo = new THREE.BoxGeometry(w + 0.01, 0.020, 0.018, 8, 2, 1);
+    addHullLocalMesh(hMulGeo, weatheredSteelMat, y, theta, 0, 0, 0.030, false);
+    const bossGeo = new THREE.SphereGeometry(0.018, 8, 6);
+    bossGeo.scale(1, 1, 0.55);
+    addHullLocalMesh(bossGeo, hardwareMat, y, theta, 0, 0, 0.038, false);
   };
 
-  // Upper & Middle glowing cabin windows matching crop_rocket.png positions
-  addRocketWindow(4.44, -0.05, 0.34, 0.34);
-  addRocketWindow(3.52, -0.16, 0.38, 0.38);
+  // Upper & Middle glowing curved aerospace cabin windows
+  addRocketWindow(4.46, -0.05, 0.34, 0.34);
+  addRocketWindow(3.58, -0.16, 0.38, 0.38);
 
+  /**
+   * Builds a smooth, high-segment machined brass/iron circular spacecraft porthole with 8 mounting bolts
+   * and convex glowing curved glass lens, conformed cleanly onto a door leaf or hull surface.
+   */
+  const addMachinedPorthole = (
+    yCenter: number,
+    thetaCenter: number,
+    lx: number,
+    ly: number,
+    lzBase: number,
+    innerR: number
+  ) => {
+    const outerR = innerR + 0.026;
+    const pShape = new THREE.Shape();
+    pShape.absarc(0, 0, outerR, 0, Math.PI * 2, false);
+    const pHole = new THREE.Path();
+    pHole.absarc(0, 0, innerR, 0, Math.PI * 2, true);
+    pShape.holes.push(pHole);
+    const ringGeo = new THREE.ExtrudeGeometry(pShape, {
+      depth: 0.022,
+      curveSegments: 28,
+      bevelEnabled: true,
+      bevelSize: 0.006,
+      bevelThickness: 0.007,
+      bevelSegments: 3,
+    });
+    addHullLocalMesh(ringGeo, hardwareMat, yCenter, thetaCenter, lx, ly, lzBase, true);
+
+    // 8 machined perimeter bolts on the porthole ring
+    const boltR = (innerR + outerR) * 0.5;
+    for (let b = 0; b < 8; b++) {
+      const a = (b / 8) * Math.PI * 2 + Math.PI / 8;
+      const bGeo = new THREE.SphereGeometry(0.0055, 6, 5);
+      bGeo.scale(1, 1, 0.65);
+      addHullLocalMesh(
+        bGeo,
+        weatheredSteelMat,
+        yCenter,
+        thetaCenter,
+        lx + Math.cos(a) * boltR,
+        ly + Math.sin(a) * boltR,
+        lzBase + 0.028,
+        false
+      );
+    }
+
+    // Smooth curved glowing convex lens seated inside the machined bezel
+    const lensGeo = new THREE.SphereGeometry(innerR * 1.04, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.38);
+    lensGeo.rotateX(Math.PI * 0.5);
+    lensGeo.scale(1, 1, 0.36);
+    addHullLocalMesh(lensGeo, windowGlowMat, yCenter, thetaCenter, lx, ly, lzBase + 0.004, false);
+  };
+
+  /**
+   * Builds a true retro-rocket rounded-corner bulkhead airlock hatch door conformed seamlessly to the hull:
+   *   - Riveted outer flange collar + beveled rounded-corner bulkhead coaming frame
+   *   - Curved recessed steel hatch plate with stamped upper/lower bulkhead ribs
+   *   - Heavy cylindrical barrel hinges (left) + machined dogging lever handle with escutcheon (right)
+   *   - Optional machined bolted porthole, rounded transom viewport, and curved rolled-sheet rain visor hood!
+   */
   const addHatchDoor = (
     y: number,
     theta: number,
     w: number,
     h: number,
-    opts: { transomGlow?: boolean; portholeGlow?: boolean; awning?: boolean; roundedTop?: boolean } = {}
+    opts: { transomGlow?: boolean; portholeGlow?: boolean; awning?: boolean } = {}
   ) => {
-    const dg = mountOnHull(y, theta, -0.025);
-    const border = 0.042;
-    const frameD = 0.16;
-    const fTop = new THREE.Mesh(track(new THREE.BoxGeometry(w + border * 2, border, frameD)), weatheredSteelMat);
-    fTop.position.set(0, h * 0.5 + border * 0.5, 0.02);
-    const fBot = new THREE.Mesh(track(new THREE.BoxGeometry(w + border * 2.2, border, frameD + 0.035)), weatheredSteelMat);
-    fBot.position.set(0, -h * 0.5 - border * 0.5, 0.032);
-    const fL = new THREE.Mesh(track(new THREE.BoxGeometry(border, h, frameD)), weatheredSteelMat);
-    fL.position.set(-w * 0.5 - border * 0.5, 0, 0.02);
-    const fR = new THREE.Mesh(track(new THREE.BoxGeometry(border, h, frameD)), weatheredSteelMat);
-    fR.position.set(w * 0.5 + border * 0.5, 0, 0.02);
-    const leaf = new THREE.Mesh(track(new THREE.BoxGeometry(w, h, 0.048)), hatchSteelMat);
-    leaf.position.set(0, 0, 0.03);
-    leaf.castShadow = true;
-    const handle = new THREE.Mesh(track(new THREE.BoxGeometry(0.026, 0.12, 0.036)), weatheredSteelMat);
-    handle.position.set(w * 0.32, -0.04, 0.072);
-    dg.add(fTop, fBot, fL, fR, leaf, handle);
+    const cr = Math.min(w * 0.24, 0.095);
 
+    // 1) Riveted bulkhead mounting flange wrapping cleanly around the curved hull
+    const flShape = new THREE.Shape(roundedRectPoints(w + 0.13, h + 0.13, cr + 0.05, false, 6, 6));
+    flShape.holes.push(new THREE.Path(roundedRectPoints(w - 0.01, h - 0.01, Math.max(0.02, cr - 0.005), true, 6, 6)));
+    const flGeo = new THREE.ExtrudeGeometry(flShape, {
+      depth: 0.020,
+      bevelEnabled: true,
+      bevelSize: 0.006,
+      bevelThickness: 0.006,
+      bevelSegments: 2,
+    });
+    flGeo.translate(0, 0, -0.006);
+    conformGeoToRocketHull(flGeo, y, theta);
+    const flMesh = new THREE.Mesh(track(flGeo), weatheredSteelMat);
+    flMesh.castShadow = true;
+    flMesh.receiveShadow = true;
+    group.add(flMesh);
+
+    // 2) Heavy chamfered rounded-corner bulkhead coaming frame (zero boxy sticks!)
+    const frShape = new THREE.Shape(roundedRectPoints(w + 0.072, h + 0.072, cr + 0.028, false, 6, 6));
+    frShape.holes.push(new THREE.Path(roundedRectPoints(w, h, cr, true, 6, 6)));
+    const frGeo = new THREE.ExtrudeGeometry(frShape, {
+      depth: 0.054,
+      bevelEnabled: true,
+      bevelSize: 0.010,
+      bevelThickness: 0.012,
+      bevelSegments: 3,
+    });
+    frGeo.translate(0, 0, 0.004);
+    conformGeoToRocketHull(frGeo, y, theta);
+    const frMesh = new THREE.Mesh(track(frGeo), weatheredSteelMat);
+    frMesh.castShadow = true;
+    frMesh.receiveShadow = true;
+    group.add(frMesh);
+
+    // 3) 14 perimeter rivets around the mounting flange
+    addHullRivetRing(y, theta, w + 0.102, h + 0.102, cr + 0.04, 0.020, 14, 0.0078);
+
+    // 4) Curved recessed steel hatch plate (subdivided rounded-corner leaf conformed to the hull)
+    const leafShape = new THREE.Shape(roundedRectPoints(w - 0.006, h - 0.006, Math.max(0.02, cr - 0.004), false, 6, 6));
+    const leafGeo = new THREE.ExtrudeGeometry(leafShape, {
+      depth: 0.024,
+      bevelEnabled: true,
+      bevelSize: 0.006,
+      bevelThickness: 0.006,
+      bevelSegments: 2,
+    });
+    leafGeo.translate(0, 0, 0.008);
+    conformGeoToRocketHull(leafGeo, y, theta);
+    const leafMesh = new THREE.Mesh(track(leafGeo), hatchSteelMat);
+    leafMesh.castShadow = true;
+    leafMesh.receiveShadow = true;
+    group.add(leafMesh);
+
+    // 5) Stamped recessed lower bulkhead stiffening panel (gives rich industrial relief up close!)
+    const panW = w * 0.68;
+    const panH = h * 0.30;
+    const panY = -h * 0.23;
+    const panShape = new THREE.Shape(roundedRectPoints(panW, panH, 0.028, false, 5, 4));
+    panShape.holes.push(new THREE.Path(roundedRectPoints(panW - 0.036, panH - 0.036, 0.014, true, 5, 4)));
+    const panGeo = new THREE.ExtrudeGeometry(panShape, {
+      depth: 0.010,
+      bevelEnabled: true,
+      bevelSize: 0.003,
+      bevelThickness: 0.003,
+      bevelSegments: 2,
+    });
+    addHullLocalMesh(panGeo, weatheredSteelMat, y, theta, 0, panY, 0.034, false);
+
+    // 6) Two heavy cylindrical barrel hinges on the left bulkhead edge with mounting straps
+    for (const hy of [-h * 0.27, h * 0.27]) {
+      const barrel = new THREE.CylinderGeometry(0.015, 0.015, 0.082, 10);
+      addHullLocalMesh(barrel, hardwareMat, y, theta, -w * 0.50, hy, 0.054, true);
+      const strap = new THREE.BoxGeometry(0.068, 0.028, 0.012, 3, 1, 1);
+      addHullLocalMesh(strap, weatheredSteelMat, y, theta, -w * 0.45, hy, 0.044, false);
+    }
+
+    // 7) Real spacecraft dogging lever handle (rounded escutcheon plate + spindle + curved bronze lever!)
+    const hx = w * 0.34;
+    const hy = -h * 0.04;
+    const escShape = new THREE.Shape(roundedRectPoints(0.042, 0.095, 0.016, false, 2, 4));
+    const escGeo = new THREE.ExtrudeGeometry(escShape, {
+      depth: 0.010,
+      bevelEnabled: true,
+      bevelSize: 0.003,
+      bevelThickness: 0.003,
+      bevelSegments: 2,
+    });
+    addHullLocalMesh(escGeo, weatheredSteelMat, y, theta, hx, hy, 0.036, false);
+    const spindle = new THREE.CylinderGeometry(0.010, 0.012, 0.030, 10);
+    spindle.rotateX(Math.PI * 0.5);
+    addHullLocalMesh(spindle, hardwareMat, y, theta, hx, hy, 0.055, false);
+    const leverCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(-0.010, -0.036, 0.008),
+      new THREE.Vector3(-0.028, -0.078, 0.002),
+    ]);
+    const leverGeo = new THREE.TubeGeometry(leverCurve, 10, 0.0095, 8, false);
+    addHullLocalMesh(leverGeo, hardwareMat, y, theta, hx, hy, 0.068, true);
+
+    // 8) Optional rounded-corner bolted transom viewport (lower front entry door)
     if (opts.transomGlow) {
-      const tw = w * 0.42, th = h * 0.16;
-      const tFrame = new THREE.Mesh(track(new THREE.BoxGeometry(tw + 0.036, th + 0.036, 0.028)), weatheredSteelMat);
-      tFrame.position.set(0, h * 0.24, 0.054);
-      const tPane = new THREE.Mesh(track(new THREE.BoxGeometry(tw, th, 0.022)), windowGlowMat);
-      tPane.position.set(0, h * 0.24, 0.066);
-      dg.add(tFrame, tPane);
+      const tw = w * 0.44;
+      const th = h * 0.16;
+      const ty = h * 0.22;
+      const tCr = th * 0.34;
+      const tShape = new THREE.Shape(roundedRectPoints(tw + 0.042, th + 0.042, tCr + 0.016, false, 4, 5));
+      tShape.holes.push(new THREE.Path(roundedRectPoints(tw, th, tCr, true, 4, 5)));
+      const tGeo = new THREE.ExtrudeGeometry(tShape, {
+        depth: 0.022,
+        bevelEnabled: true,
+        bevelSize: 0.005,
+        bevelThickness: 0.005,
+        bevelSegments: 2,
+      });
+      addHullLocalMesh(tGeo, hardwareMat, y, theta, 0, ty, 0.036, true);
+      const tGlass = new THREE.PlaneGeometry(tw + 0.008, th + 0.008, 6, 4);
+      addHullLocalMesh(tGlass, windowGlowMat, y, theta, 0, ty, 0.044, false);
+      addHullRivetRing(y, theta, tw + 0.028, th + 0.028, tCr + 0.010, 0.056, 6, 0.005);
     }
+
+    // 9) Optional smooth machined bolted circular porthole (upper-right door & balcony door!)
     if (opts.portholeGlow) {
-      const ring = new THREE.Mesh(track(new THREE.TorusGeometry(0.072, 0.016, 6, 14)), weatheredSteelMat);
-      ring.position.set(0, h * 0.18, 0.064);
-      const disc = new THREE.Mesh(track(new THREE.CircleGeometry(0.064, 12)), windowGlowMat);
-      disc.position.set(0, h * 0.18, 0.063);
-      dg.add(ring, disc);
+      addMachinedPorthole(y, theta, 0, h * 0.19, 0.036, Math.min(w * 0.20, 0.068));
     }
+
+    // 10) Optional curved rolled-steel rain visor hood with clean underside gusset brackets (ZERO pokethrough!)
     if (opts.awning) {
-      // Sleek, thin weathered-rust metal rain visor canopy projecting cleanly over the upper hatch door
-      const awn = new THREE.Mesh(track(new THREE.BoxGeometry(0.50, 0.028, 0.40)), deckRustMat);
-      awn.position.set(0, h * 0.56, 0.22);
-      awn.rotation.x = 0.22;
-      awn.castShadow = true;
-      dg.add(awn);
-      for (const bx of [-0.19, 0.19]) {
-        const br = new THREE.Mesh(track(new THREE.BoxGeometry(0.018, 0.018, 0.30)), weatheredSteelMat);
-        br.position.set(bx, h * 0.45, 0.14);
-        br.rotation.x = -0.44;
-        dg.add(br);
+      const hoodW = w + 0.18;
+      // Arched sheet-metal cross-section in (z = outward projection, y = vertical curve)
+      const hoodProfile = new THREE.Shape();
+      hoodProfile.moveTo(0.0, 0.055);
+      hoodProfile.quadraticCurveTo(0.18, 0.048, 0.35, -0.028);
+      hoodProfile.lineTo(0.365, -0.048); // rolled rain drip lip!
+      hoodProfile.lineTo(0.345, -0.056);
+      hoodProfile.lineTo(0.330, -0.038);
+      hoodProfile.quadraticCurveTo(0.17, 0.028, 0.0, 0.035);
+      hoodProfile.closePath();
+      const hoodGeo = new THREE.ExtrudeGeometry(hoodProfile, {
+        depth: hoodW,
+        curveSegments: 14,
+        bevelEnabled: true,
+        bevelSize: 0.004,
+        bevelThickness: 0.004,
+        bevelSegments: 2,
+      });
+      // Rotate so profile X -> +Z (outward), profile Y -> +Y (up), extrude Z -> X (width centered at 0)
+      hoodGeo.translate(0, 0, -hoodW * 0.5);
+      hoodGeo.rotateY(-Math.PI * 0.5);
+      addHullLocalMesh(hoodGeo, deckRustMat, y, theta, 0, h * 0.54, 0.005, true);
+
+      // Two clean triangular welded steel gusset brackets tucked strictly UNDERNEATH the visor hood!
+      const gusShape = new THREE.Shape();
+      gusShape.moveTo(0.02, 0.030);
+      gusShape.lineTo(0.24, -0.008);
+      gusShape.lineTo(0.02, -0.145);
+      gusShape.closePath();
+      const gusGeoBase = new THREE.ExtrudeGeometry(gusShape, {
+        depth: 0.014,
+        bevelEnabled: true,
+        bevelSize: 0.002,
+        bevelThickness: 0.002,
+        bevelSegments: 1,
+      });
+      gusGeoBase.translate(0, 0, -0.007);
+      gusGeoBase.rotateY(-Math.PI * 0.5);
+      for (const bx of [-w * 0.44, w * 0.44]) {
+        addHullLocalMesh(gusGeoBase.clone(), weatheredSteelMat, y, theta, bx, h * 0.54, 0.005, true);
       }
+      gusGeoBase.dispose();
     }
   };
 
-  // Lower front entry hatch door (glowing transom)
+  // Lower front entry bulkhead hatch door (glowing rounded transom)
   addHatchDoor(1.44, -0.18, 0.46, 0.76, { transomGlow: true });
-  // Mid-right weathered pale-steel hatch door opening onto spiral stair landing
-  addHatchDoor(2.40, 0.45, 0.46, 0.68);
-  // Upper-right hatch door with round glowing porthole & sloped rain visor
-  addHatchDoor(4.32, 0.88, 0.36, 0.62, { portholeGlow: true, awning: true });
+  // Mid-right weathered bulkhead hatch door opening onto curved mid-right landing (theta = 0.42)
+  addHatchDoor(2.40, 0.42, 0.46, 0.68);
+  // Upper-right bulkhead hatch door with machined porthole & curved sheet-metal rain visor (theta = 1.18)
+  addHatchDoor(4.32, 1.18, 0.38, 0.62, { portholeGlow: true, awning: true });
+  // Upper-left viewing balcony bulkhead door with glowing machined porthole (theta = -1.46, sill flush at y=4.02!)
+  addHatchDoor(4.34, -1.46, 0.38, 0.60, { portholeGlow: true });
 
   // =========================================================================
-  // 5. UPPER-LEFT CANTILEVERED VIEWING BALCONY (TIGHTER TO HULL, SLIM SINGLE BRACE & FINE WIRE RAILS!)
+  // 5. UPPER-LEFT VIEWING BALCONY + BOLTED NOSE SERVICE HATCH + REAL CURVED LADDER
   // =========================================================================
   {
     const balcY = 4.02;
@@ -852,276 +1179,518 @@ export function buildRocketTower(
     bg.rotation.y = balcAng;
 
     const rHull = rocketRadiusAtY(balcY);
-    const deckInner = rHull - 0.10;
-    const deckOuter = rHull + 0.68; // tighter authentic overhang matching crop_rocket.png!
-    const deckLen = deckOuter - deckInner;
-    const deckW = 0.90;
+    const deckOuter = rHull + 0.66;
+    const deckW = 0.92;
+    const hw = deckW * 0.5;
 
-    // Weathered timber/rusted-iron deck slab with slim steel rim channel
-    const deck = new THREE.Mesh(track(new THREE.BoxGeometry(deckW, 0.062, deckLen)), deckRustMat);
-    deck.position.set(0, 0, deckInner + deckLen * 0.5);
-    deck.castShadow = true;
-    deck.receiveShadow = true;
-    bg.add(deck);
+    // 1) Hull-conforming extruded balcony deck plate (inner edge follows exact circle r = rHull - 0.05!)
+    const deckShape = new THREE.Shape();
+    deckShape.moveTo(-hw, deckOuter);
+    deckShape.lineTo(hw, deckOuter);
+    const innerSteps = 12;
+    for (let i = 0; i <= innerSteps; i++) {
+      const x = hw - (i / innerSteps) * deckW;
+      const zCurve = Math.sqrt(Math.max(0.04, rHull * rHull - x * x)) - 0.045;
+      deckShape.lineTo(x, zCurve);
+    }
+    deckShape.closePath();
 
-    // Clean angled diagonal steel knee-brace struts anchored into hull
+    const deckGeo = track(
+      new THREE.ExtrudeGeometry(deckShape, {
+        depth: 0.052,
+        bevelEnabled: true,
+        bevelSize: 0.008,
+        bevelThickness: 0.008,
+        bevelSegments: 2,
+      })
+    );
+    deckGeo.rotateX(Math.PI * 0.5);
+    deckGeo.translate(0, 0.026, 0);
+    const deckMesh = new THREE.Mesh(deckGeo, deckRustMat);
+    deckMesh.castShadow = true;
+    deckMesh.receiveShadow = true;
+    bg.add(deckMesh);
+
+    // 2) Perimeter dark-steel C-channel edge trim & clean angled I-strut knee braces with hull mounting pads
+    const frontTrim = new THREE.Mesh(track(new THREE.BoxGeometry(deckW + 0.02, 0.064, 0.024)), weatheredSteelMat);
+    frontTrim.position.set(0, 0.0, deckOuter + 0.006);
+    bg.add(frontTrim);
+    for (const sx of [-hw, hw]) {
+      const zIn = Math.sqrt(Math.max(0.04, rHull * rHull - sx * sx)) - 0.02;
+      const sideLen = deckOuter - zIn;
+      const sideTrim = new THREE.Mesh(track(new THREE.BoxGeometry(0.024, 0.064, sideLen)), weatheredSteelMat);
+      sideTrim.position.set(sx, 0.0, zIn + sideLen * 0.5);
+      bg.add(sideTrim);
+    }
     for (const sx of [-0.28, 0.28]) {
-      const topP = new THREE.Vector3(sx, -0.02, deckOuter - 0.12);
-      const botP = new THREE.Vector3(sx, -0.58, rHull + 0.05);
+      const topP = new THREE.Vector3(sx, -0.02, deckOuter - 0.10);
+      const botY = -0.58;
+      const botR = rocketRadiusAtY(balcY + botY);
+      const botZ = Math.sqrt(Math.max(0.04, botR * botR - sx * sx)) - 0.02;
+      const botP = new THREE.Vector3(sx, botY, botZ);
       const dir = new THREE.Vector3().subVectors(topP, botP);
-      const brace = new THREE.Mesh(track(new THREE.BoxGeometry(0.036, dir.length(), 0.036)), weatheredSteelMat);
+      const brace = new THREE.Mesh(track(new THREE.CylinderGeometry(0.018, 0.018, dir.length(), 8)), weatheredSteelMat);
       brace.position.copy(botP).addScaledVector(dir, 0.5);
       brace.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
       brace.castShadow = true;
       bg.add(brace);
+      // Welded mounting flange pad on hull at foot of knee brace
+      const pad = new THREE.Mesh(track(new THREE.CylinderGeometry(0.044, 0.048, 0.020, 10)), hardwareMat);
+      pad.position.copy(botP).add(new THREE.Vector3(0, 0, 0.015));
+      pad.rotation.x = Math.PI * 0.5;
+      bg.add(pad);
     }
 
-    // Fine delicate tubular iron railing posts & horizontal wires around 3 exposed edges
-    const railH = 0.32;
-    const postPts: Array<[number, number]> = [
-      [-deckW * 0.47, deckInner + 0.12],
-      [-deckW * 0.47, deckOuter - 0.04],
-      [0, deckOuter - 0.04],
-      [deckW * 0.47, deckOuter - 0.04],
-      [deckW * 0.47, deckInner + 0.12],
+    // 3) Continuous welded tubular steel railing returning cleanly into the rocket hull wall on both sides!
+    const railH = 0.30;
+    const zSideIn = Math.sqrt(Math.max(0.04, rHull * rHull - (hw - 0.03) * (hw - 0.03))) - 0.02;
+    const railPath: THREE.Vector3[] = [
+      new THREE.Vector3(-hw + 0.03, railH, zSideIn),
+      new THREE.Vector3(-hw + 0.03, railH, deckOuter - 0.03),
+      new THREE.Vector3(0, railH, deckOuter - 0.03),
+      new THREE.Vector3(hw - 0.03, railH, deckOuter - 0.03),
+      new THREE.Vector3(hw - 0.03, railH, zSideIn),
     ];
-    for (let i = 0; i < postPts.length; i++) {
-      const [px, pz] = postPts[i];
-      const post = new THREE.Mesh(track(new THREE.CylinderGeometry(0.010, 0.010, railH, 5)), weatheredSteelMat);
-      post.position.set(px, railH * 0.5 + 0.025, pz);
-      bg.add(post);
-      if (i < postPts.length - 1) {
-        const [nx, nz] = postPts[i + 1];
-        const segLen = Math.hypot(nx - px, nz - pz);
-        const segAng = Math.atan2(nx - px, nz - pz);
-        for (const rh of [railH, railH * 0.50]) {
-          const rail = new THREE.Mesh(track(new THREE.BoxGeometry(0.012, 0.012, segLen)), weatheredSteelMat);
-          rail.position.set((px + nx) * 0.5, rh + 0.025, (pz + nz) * 0.5);
-          rail.rotation.y = segAng;
-          bg.add(rail);
-        }
+    for (const [rh, rad] of [[railH, 0.010], [railH * 0.5, 0.0068]] as Array<[number, number]>) {
+      for (let i = 0; i < railPath.length - 1; i++) {
+        const p0 = railPath[i].clone().setY(rh);
+        const p1 = railPath[i + 1].clone().setY(rh);
+        const seg = new THREE.Vector3().subVectors(p1, p0);
+        const tube = new THREE.Mesh(track(new THREE.CylinderGeometry(rad, rad, seg.length(), 8)), weatheredSteelMat);
+        tube.position.copy(p0).addScaledVector(seg, 0.5);
+        tube.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), seg.clone().normalize());
+        bg.add(tube);
       }
     }
-    // Small rusted exhaust vent cylinder on outer-left corner of viewing deck
-    const vent = new THREE.Mesh(track(new THREE.CylinderGeometry(0.064, 0.070, 0.24, 10)), weatheredSteelMat);
-    vent.position.set(-deckW * 0.26, 0.15, deckOuter - 0.16);
-    vent.castShadow = true;
-    bg.add(vent);
+    const stanchionPts: Array<[number, number]> = [
+      [-hw + 0.03, zSideIn + 0.10],
+      [-hw + 0.03, deckOuter - 0.03],
+      [0, deckOuter - 0.03],
+      [hw - 0.03, deckOuter - 0.03],
+      [hw - 0.03, zSideIn + 0.10],
+    ];
+    for (const [px, pz] of stanchionPts) {
+      const post = new THREE.Mesh(track(new THREE.CylinderGeometry(0.009, 0.009, railH, 8)), weatheredSteelMat);
+      post.position.set(px, railH * 0.5 + 0.02, pz);
+      bg.add(post);
+      const basePlate = new THREE.Mesh(track(new THREE.CylinderGeometry(0.022, 0.024, 0.012, 8)), hardwareMat);
+      basePlate.position.set(px, 0.032, pz);
+      bg.add(basePlate);
+    }
 
-    // Slim hull-hugging steel access ladder behind the balcony
-    const ladderPtsL: THREE.Vector3[] = [];
-    const ladderPtsR: THREE.Vector3[] = [];
-    for (let rung = 0; rung < 6; rung++) {
-      const ly = 0.12 + rung * 0.13;
-      const lr = rocketRadiusAtY(balcY + ly) + 0.045;
-      const bar = new THREE.Mesh(track(new THREE.BoxGeometry(0.20, 0.016, 0.016)), weatheredSteelMat);
-      bar.position.set(-0.20, ly, lr);
-      bg.add(bar);
-      ladderPtsL.push(new THREE.Vector3(-0.30, ly, lr));
-      ladderPtsR.push(new THREE.Vector3(-0.10, ly, lr));
+    // 4) Miniature riveted cast-iron deck ventilation chimney with base collar & conical rain cap
+    const vx = -hw + 0.18;
+    const vz = deckOuter - 0.16;
+    const ventBase = new THREE.Mesh(track(new THREE.CylinderGeometry(0.068, 0.078, 0.026, 14)), hardwareMat);
+    ventBase.position.set(vx, 0.04, vz);
+    const ventPipe = new THREE.Mesh(track(new THREE.CylinderGeometry(0.048, 0.054, 0.21, 14)), weatheredSteelMat);
+    ventPipe.position.set(vx, 0.15, vz);
+    ventPipe.castShadow = true;
+    const ventCap = new THREE.Mesh(track(new THREE.ConeGeometry(0.082, 0.052, 14)), deckRustMat);
+    ventCap.position.set(vx, 0.285, vz);
+    ventCap.castShadow = true;
+    for (let s = 0; s < 3; s++) {
+      const a = (s / 3) * Math.PI * 2;
+      const strut = new THREE.Mesh(track(new THREE.CylinderGeometry(0.005, 0.005, 0.042, 5)), hardwareMat);
+      strut.position.set(vx + Math.cos(a) * 0.036, 0.26, vz + Math.sin(a) * 0.036);
+      bg.add(strut);
     }
-    for (const pts of [ladderPtsL, ladderPtsR]) {
-      const lCurve = new THREE.CatmullRomCurve3(pts);
-      bg.add(new THREE.Mesh(track(new THREE.TubeGeometry(lCurve, 12, 0.010, 5, false)), weatheredSteelMat));
-    }
+    bg.add(ventBase, ventPipe, ventCap);
 
     group.add(bg);
+
+    // 5) REAL CIRCULAR BOLTED NOSE-CONE SERVICE HATCH (y = 5.14, theta = -1.80) + REAL CURVED ACCESS LADDER!
+    //    Ladder rises squarely from inside the balcony deck (between railing & door) cleanly up to the bolted inspection hatch!
+    const hatchY = 5.14;
+    const hatchTh = -1.80;
+    {
+      // Heavy circular bolted inspection hatch housing conformed directly to the upper ogive cone
+      const hOuter = 0.195;
+      const hInner = 0.145;
+      const hRing = new THREE.Shape();
+      hRing.absarc(0, 0, hOuter, 0, Math.PI * 2, false);
+      const hHole = new THREE.Path();
+      hHole.absarc(0, 0, hInner, 0, Math.PI * 2, true);
+      hRing.holes.push(hHole);
+      const hCollarGeo = new THREE.ExtrudeGeometry(hRing, {
+        depth: 0.036,
+        curveSegments: 24,
+        bevelEnabled: true,
+        bevelSize: 0.007,
+        bevelThickness: 0.007,
+        bevelSegments: 2,
+      });
+      addHullLocalMesh(hCollarGeo, weatheredSteelMat, hatchY, hatchTh, 0, 0, -0.004, true);
+
+      // Domed steel hatch cover lid
+      const lidGeo = new THREE.SphereGeometry(hInner * 1.04, 18, 10, 0, Math.PI * 2, 0, Math.PI * 0.35);
+      lidGeo.rotateX(Math.PI * 0.5);
+      lidGeo.scale(1, 1, 0.42);
+      addHullLocalMesh(lidGeo, hatchSteelMat, hatchY, hatchTh, 0, 0, 0.010, true);
+
+      // 10 perimeter mounting bolts around the collar
+      for (let b = 0; b < 10; b++) {
+        const a = (b / 10) * Math.PI * 2;
+        const bGeo = new THREE.SphereGeometry(0.007, 6, 5);
+        bGeo.scale(1, 1, 0.6);
+        addHullLocalMesh(
+          bGeo,
+          hardwareMat,
+          hatchY,
+          hatchTh,
+          Math.cos(a) * 0.172,
+          Math.sin(a) * 0.172,
+          0.034,
+          false
+        );
+      }
+
+      // Central bronze spoked dogging handwheel on the inspection hatch
+      const wheelRing = new THREE.TorusGeometry(0.062, 0.009, 8, 20);
+      addHullLocalMesh(wheelRing, hardwareMat, hatchY, hatchTh, 0, 0, 0.062, true);
+      const wheelHub = new THREE.CylinderGeometry(0.015, 0.015, 0.030, 8);
+      wheelHub.rotateX(Math.PI * 0.5);
+      addHullLocalMesh(wheelHub, hardwareMat, hatchY, hatchTh, 0, 0, 0.050, false);
+      for (let sp = 0; sp < 4; sp++) {
+        const spoke = new THREE.CylinderGeometry(0.0055, 0.0055, 0.116, 6);
+        spoke.rotateZ((sp * Math.PI) / 4);
+        addHullLocalMesh(spoke, hardwareMat, hatchY, hatchTh, 0, 0, 0.062, false);
+      }
+      // Side barrel hinge on the circular hatch
+      const hHinge = new THREE.CylinderGeometry(0.014, 0.014, 0.064, 8);
+      addHullLocalMesh(hHinge, hardwareMat, hatchY, hatchTh, -hOuter * 0.95, 0, 0.032, false);
+    }
+
+    // Real hull-hugging curved tubular access ladder rising squarely off the balcony deck up to the service hatch!
+    {
+      const ladderTh = hatchTh; // aligned directly underneath the bolted inspection hatch, cleanly inside the balcony rail!
+      const halfSpanArc = 0.105; // 21 cm clear rung width
+      const standoff = 0.068;
+      const yBot = balcY + 0.03;
+      const yTop = hatchY - 0.16;
+      const sampleStile = (side: -1 | 1): THREE.Vector3[] => {
+        const pts: THREE.Vector3[] = [];
+        const steps = 12;
+        for (let i = 0; i <= steps; i++) {
+          const f = i / steps;
+          const y = yBot + (yTop - yBot) * f;
+          const rHullY = rocketRadiusAtY(y);
+          const th = ladderTh + (side * halfSpanArc) / Math.max(0.3, rHullY);
+          const r = rHullY + standoff;
+          pts.push(new THREE.Vector3(Math.sin(th) * r, y, Math.cos(th) * r));
+        }
+        // Top ergonomic grab-loop curving cleanly back into the rocket hull beside the hatch!
+        const rTop = rocketRadiusAtY(yTop + 0.05);
+        const thTop = ladderTh + (side * halfSpanArc) / Math.max(0.3, rTop);
+        pts.push(new THREE.Vector3(Math.sin(thTop) * (rTop + standoff * 0.75), yTop + 0.06, Math.cos(thTop) * (rTop + standoff * 0.75)));
+        pts.push(new THREE.Vector3(Math.sin(thTop) * (rTop - 0.01), yTop + 0.07, Math.cos(thTop) * (rTop - 0.01)));
+        return pts;
+      };
+
+      for (const side of [-1, 1] as const) {
+        const pts = sampleStile(side);
+        const stileGeo = track(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 22, 0.010, 8, false));
+        const stileMesh = new THREE.Mesh(stileGeo, weatheredSteelMat);
+        stileMesh.castShadow = true;
+        group.add(stileMesh);
+
+        // Structural standoff mounting brackets bolting the stile cleanly into the hull at 3 heights
+        for (const frac of [0.12, 0.50, 0.88]) {
+          const y = yBot + (yTop - yBot) * frac;
+          const rHullY = rocketRadiusAtY(y);
+          const th = ladderTh + (side * halfSpanArc) / Math.max(0.3, rHullY);
+          const pIn = new THREE.Vector3(Math.sin(th) * (rHullY - 0.008), y, Math.cos(th) * (rHullY - 0.008));
+          const pOut = new THREE.Vector3(Math.sin(th) * (rHullY + standoff), y, Math.cos(th) * (rHullY + standoff));
+          const dv = new THREE.Vector3().subVectors(pOut, pIn);
+          const brk = new THREE.Mesh(track(new THREE.CylinderGeometry(0.007, 0.007, dv.length(), 6)), hardwareMat);
+          brk.position.copy(pIn).addScaledVector(dv, 0.5);
+          brk.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dv.clone().normalize());
+          group.add(brk);
+          const pad = new THREE.Mesh(track(new THREE.CylinderGeometry(0.018, 0.018, 0.008, 8)), hardwareMat);
+          pad.position.set(Math.sin(th) * (rHullY + 0.002), y, Math.cos(th) * (rHullY + 0.002));
+          pad.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dv.clone().normalize());
+          group.add(pad);
+        }
+      }
+
+      // 7 crisp cylindrical steel rungs cleanly spanning stile-to-stile
+      const rungCount = 7;
+      for (let i = 0; i < rungCount; i++) {
+        const f = (i + 0.6) / (rungCount + 0.4);
+        const y = yBot + (yTop - yBot) * f;
+        const rHullY = rocketRadiusAtY(y);
+        const r = rHullY + standoff;
+        const thL = ladderTh - halfSpanArc / Math.max(0.3, rHullY);
+        const thR = ladderTh + halfSpanArc / Math.max(0.3, rHullY);
+        const pL = new THREE.Vector3(Math.sin(thL) * r, y, Math.cos(thL) * r);
+        const pR = new THREE.Vector3(Math.sin(thR) * r, y, Math.cos(thR) * r);
+        const dv = new THREE.Vector3().subVectors(pR, pL);
+        const rung = new THREE.Mesh(track(new THREE.CylinderGeometry(0.0075, 0.0075, dv.length(), 8)), weatheredSteelMat);
+        rung.position.copy(pL).addScaledVector(dv, 0.5);
+        rung.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dv.clone().normalize());
+        rung.castShadow = true;
+        group.add(rung);
+      }
+    }
   }
 
   // =========================================================================
-  // 6. CONTINUOUS MONOTONIC 3D HELICAL SPIRAL STAIRCASE WITH CURVED LANDINGS
+  // 6. ZERO-OVERLAP CONTINUOUS 3D HELICAL SPIRAL STAIRCASE & SEAMLESS ARC LANDINGS
   // =========================================================================
   {
-    const railH = 0.255;
+    const railH = 0.265;
 
-    // Smoothly flared tread width: snug on left/rear flank (0.20m), generously sculptural on right flank (0.48m)
+    // Smoothly flared tread width: snug on left/rear flank (0.22m), wide & sculptural on right flank (0.48m)
     const treadWidthAt = (th: number) => {
       const rightness = Math.max(0, Math.sin(th));
-      return 0.20 + 0.28 * Math.pow(rightness, 0.72);
+      return 0.22 + 0.26 * Math.pow(rightness, 0.72);
     };
 
-    // Helper: builds a smooth curved arc balcony deck hugging the hull from thStart..thEnd at height yDeck
-    const buildArcLanding = (
-      yDeck: number,
-      thStart: number,
-      thEnd: number,
-      segs: number,
-      addFrontRail: boolean
-    ) => {
-      const rIn = rocketRadiusAtY(yDeck) - 0.04;
-      const railPts: THREE.Vector3[] = [];
-      const deckMidPts: THREE.Vector3[] = [];
+    /**
+     * Builds ONE monolithic, watertight curved ring-sector landing deck (ZERO overlapping boxes, ZERO z-fighting!)
+     * spanning strictly [thStart .. thEnd] at elevation yDeck, plus knee braces underneath.
+     */
+    const buildSeamlessArcLanding = (yDeck: number, thStart: number, thEnd: number, segs: number) => {
+      const rHull = rocketRadiusAtY(yDeck);
+      const rIn = rHull - 0.05;
+      const shape = new THREE.Shape();
+      // ExtrudeGeometry rotated +PI/2 around X maps shape (x, y) -> world (x, z),
+      // so shapeX = sin(th)*r, shapeY = cos(th)*r!
       for (let i = 0; i <= segs; i++) {
-        const f = i / segs;
-        const th = thStart + (thEnd - thStart) * f;
-        const tw = treadWidthAt(th);
-        const rOut = rocketRadiusAtY(yDeck) + 0.012 + tw;
-        const rMid = (rIn + rOut) * 0.5;
-        const arcLen = Math.abs(thEnd - thStart) / segs * rOut + 0.04;
-        if (i < segs) {
-          const thM = thStart + (thEnd - thStart) * ((i + 0.5) / segs);
-          const twM = treadWidthAt(thM);
-          const rOutM = rocketRadiusAtY(yDeck) + 0.012 + twM;
-          const rMidM = (rIn + rOutM) * 0.5;
-          const slab = new THREE.Mesh(
-            track(new THREE.BoxGeometry(arcLen, 0.046, rOutM - rIn)),
-            deckRustMat
-          );
-          slab.position.set(Math.sin(thM) * rMidM, yDeck, Math.cos(thM) * rMidM);
-          slab.rotation.y = thM;
-          slab.castShadow = true;
-          slab.receiveShadow = true;
-          group.add(slab);
-        }
-        // Angled knee braces underneath the landing deck
-        if (i === 1 || i === Math.floor(segs / 2) || i === segs - 1) {
-          const brace = new THREE.Mesh(track(new THREE.BoxGeometry(0.036, 0.34, 0.036)), weatheredSteelMat);
-          brace.position.set(Math.sin(th) * (rMid - 0.02), yDeck - 0.16, Math.cos(th) * (rMid - 0.02));
-          brace.rotation.order = 'YXZ';
-          brace.rotation.y = th;
-          brace.rotation.x = 0.62;
-          group.add(brace);
-        }
-        if (addFrontRail) {
-          railPts.push(new THREE.Vector3(Math.sin(th) * rOut, yDeck + railH, Math.cos(th) * rOut));
-          deckMidPts.push(new THREE.Vector3(Math.sin(th) * rOut, yDeck + railH * 0.5, Math.cos(th) * rOut));
-          if (i % 2 === 0 || i === segs) {
-            const post = new THREE.Mesh(
-              track(new THREE.CylinderGeometry(0.0068, 0.0068, railH + 0.02, 5)),
-              weatheredSteelMat
-            );
-            post.position.set(Math.sin(th) * rOut, yDeck + railH * 0.5, Math.cos(th) * rOut);
-            group.add(post);
-          }
-        }
+        const th = thStart + (thEnd - thStart) * (i / segs);
+        const rOut = rHull + 0.012 + treadWidthAt(th);
+        const sx = Math.sin(th) * rOut;
+        const sy = Math.cos(th) * rOut;
+        if (i === 0) shape.moveTo(sx, sy);
+        else shape.lineTo(sx, sy);
       }
-      if (addFrontRail && railPts.length >= 2) {
-        // Anchor the door-side start of the landing railing cleanly back into the hull wall
-        const thA = thStart;
-        const twA = treadWidthAt(thA);
-        const rInA = rocketRadiusAtY(yDeck) - 0.02;
-        const rOutA = rocketRadiusAtY(yDeck) + 0.012 + twA;
-        const returnLen = rOutA - rInA;
-        const rMidA = (rInA + rOutA) * 0.5;
-        for (const rh of [railH, railH * 0.5]) {
-          const retBar = new THREE.Mesh(track(new THREE.BoxGeometry(0.016, 0.016, returnLen)), weatheredSteelMat);
-          retBar.position.set(Math.sin(thA) * rMidA, yDeck + rh, Math.cos(thA) * rMidA);
-          retBar.rotation.y = thA;
-          group.add(retBar);
+      for (let i = segs; i >= 0; i--) {
+        const th = thStart + (thEnd - thStart) * (i / segs);
+        shape.lineTo(Math.sin(th) * rIn, Math.cos(th) * rIn);
+      }
+      shape.closePath();
+
+      const deckGeo = track(
+        new THREE.ExtrudeGeometry(shape, {
+          depth: 0.044,
+          bevelEnabled: true,
+          bevelSize: 0.005,
+          bevelThickness: 0.005,
+          bevelSegments: 2,
+        })
+      );
+      deckGeo.rotateX(Math.PI * 0.5);
+      deckGeo.translate(0, yDeck + 0.022, 0);
+      // Clean world-meter UVs so weathered plank/iron grain flows smoothly with zero stretching
+      {
+        const p = deckGeo.attributes.position;
+        const u = deckGeo.attributes.uv;
+        for (let i = 0; i < p.count; i++) {
+          u.setXY(i, p.getX(i) * 0.55 + 0.5, p.getZ(i) * 0.55 + 0.5);
         }
-        group.add(
-          new THREE.Mesh(
-            track(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(railPts), 24, 0.010, 6, false)),
-            weatheredSteelMat
-          )
-        );
-        group.add(
-          new THREE.Mesh(
-            track(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(deckMidPts), 20, 0.0065, 5, false)),
-            weatheredSteelMat
-          )
-        );
+        u.needsUpdate = true;
+      }
+      const deckMesh = new THREE.Mesh(deckGeo, deckRustMat);
+      deckMesh.castShadow = true;
+      deckMesh.receiveShadow = true;
+      group.add(deckMesh);
+
+      // Clean diagonal steel knee-brace struts anchored into the hull beneath the landing
+      for (const frac of [0.22, 0.78]) {
+        const th = thStart + (thEnd - thStart) * frac;
+        const tw = treadWidthAt(th);
+        const rTop = rHull + tw * 0.76;
+        const botY = yDeck - 0.36;
+        const rBot = rocketRadiusAtY(botY) - 0.015;
+        const pTop = new THREE.Vector3(Math.sin(th) * rTop, yDeck - 0.02, Math.cos(th) * rTop);
+        const pBot = new THREE.Vector3(Math.sin(th) * rBot, botY, Math.cos(th) * rBot);
+        const dv = new THREE.Vector3().subVectors(pTop, pBot);
+        const brace = new THREE.Mesh(track(new THREE.CylinderGeometry(0.015, 0.015, dv.length(), 7)), weatheredSteelMat);
+        brace.position.copy(pBot).addScaledVector(dv, 0.5);
+        brace.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dv.clone().normalize());
+        brace.castShadow = true;
+        group.add(brace);
       }
     };
 
-    // 1) Mid-right curved landing deck outside mid-right hatch door (y = 2.02, theta = 0.16..0.76)
-    //    Left edge cleanly frames the door; right edge (theta = 0.76) feeds directly into step 0!
-    buildArcLanding(2.02, 0.16, 0.76, 6, false);
+    /**
+     * Builds a single trapezoidal radial wedge tread matching exact local inner/outer arc widths!
+     */
+    const addWedgeTread = (sy: number, th0: number, th1: number, rIn: number, rOut: number) => {
+      const sh = new THREE.Shape();
+      sh.moveTo(Math.sin(th0) * rIn, Math.cos(th0) * rIn);
+      sh.lineTo(Math.sin(th0) * rOut, Math.cos(th0) * rOut);
+      sh.lineTo(Math.sin(th1) * rOut, Math.cos(th1) * rOut);
+      sh.lineTo(Math.sin(th1) * rIn, Math.cos(th1) * rIn);
+      sh.closePath();
+      const g = track(
+        new THREE.ExtrudeGeometry(sh, {
+          depth: 0.026,
+          bevelEnabled: true,
+          bevelSize: 0.003,
+          bevelThickness: 0.003,
+          bevelSegments: 1,
+        })
+      );
+      g.rotateX(Math.PI * 0.5);
+      g.translate(0, sy + 0.013, 0);
+      const m = new THREE.Mesh(g, deckRustMat);
+      m.castShadow = true;
+      m.receiveShadow = true;
+      group.add(m);
+    };
 
-    // 2) Pure monotonic 3D helical staircase (ZERO reversals, ZERO overlapping steps, ZERO flat front ring!):
-    //    - s = 0.00: theta = +0.76, y = 2.02 (flush with right edge of mid-right landing!)
-    //    - s = 0.14: theta = +1.78, y = 2.42 (lower-right curved flight rising gracefully around right flank)
-    //    - s = 0.25..0.54: rear wrap behind rocket (y = 2.54 -> 2.58, subtle rear catwalk)
-    //    - s = 0.56..1.00: crisp diagonal climb across front belly (y = 2.58 -> 2.95 below middle window ->
-    //      3.18 cleanly above mid-right door -> 3.60 sweeping wide around upper-right flank ->
-    //      4.00 arriving FLUSH at theta = +1.74 onto the curved upper-right awning door landing!)
-    const totalSteps = 84;
-    const thStart = 0.76;
-    const thEnd = Math.PI * 2 + 1.74; // strictly monotonic +7.263 rad (+416°) — NEVER reverses!
+    // STRICTLY DISJOINT ANGULAR DOMAINS — ZERO OVERLAP BETWEEN LANDINGS AND STAIRS!
+    //   1) Lower-mid landing : theta in [0.14 .. 0.70] at y = 2.02 (outside mid-right door at theta = 0.42)
+    //   2) Spiral staircase  : theta in [0.70 .. 2*PI + 0.94] rising monotonically y = 2.02 -> 4.00
+    //   3) Upper-right deck  : theta in [0.94 .. 1.54] at y = 4.00 (outside upper-right awning door at theta = 1.18)
+    const lowTh0 = 0.14;
+    const lowTh1 = 0.70;
+    const lowY = 2.02;
+
+    const upTh0 = 0.94;
+    const upTh1 = 1.54;
+    const upY = 4.00;
+
+    buildSeamlessArcLanding(lowY, lowTh0, lowTh1, 10);
+    buildSeamlessArcLanding(upY, upTh0, upTh1, 10);
+
+    const totalSteps = 86;
+    const thStart = lowTh1;
+    const thEnd = Math.PI * 2 + upTh0; // strictly monotonic +6.523 rad (+374°) — NEVER overlaps either landing!
+
+    const stairTheta = (s: number) => thStart + s * (thEnd - thStart);
+    const stairY = (s: number) => {
+      // Strictly non-decreasing elevation profile:
+      //   s = 0.00 (theta = +0.70): 2.02 (FLUSH with right edge of mid-right landing!)
+      //   s = 0.22 (theta = +2.14): 2.30 (lower-right curved flight climbing cleanly around right flank)
+      //   s = 0.54 (theta = -2.05): 2.34 (level rear walkway behind hull)
+      //   s = 0.83 (theta = -0.16): 2.86 (crisp diagonal climb across front, 100% CLEAR below middle window at 3.58!)
+      //   s = 0.92 (theta = +0.42): 3.38 (0.64m CLEAR above mid-right door top frame at 2.74!)
+      //   s = 1.00 (theta = +0.94): 4.00 (FLUSH with front-left edge of upper-right landing!)
+      if (s <= 0.22) {
+        const u = s / 0.22;
+        return lowY + 0.28 * (0.65 * u + 0.35 * smoothstep(0, 1, u));
+      }
+      if (s <= 0.54) {
+        const u = (s - 0.22) / 0.32;
+        return lowY + 0.28 + 0.04 * u;
+      }
+      const u = (s - 0.54) / 0.46;
+      return lowY + 0.32 + (upY - (lowY + 0.32)) * (0.24 * u + 0.76 * Math.pow(u, 2.05));
+    };
+
+    // Build ONE unified unbroken outer railing, mid-rail & structural outer stringer across:
+    //   [lower landing outer rim] -> [entire spiral staircase] -> [upper landing outer rim]!
     const outerRailPts: THREE.Vector3[] = [];
     const midRailPts: THREE.Vector3[] = [];
     const stringerPts: THREE.Vector3[] = [];
 
-    const stairTheta = (s: number) => thStart + s * (thEnd - thStart);
-
-    const stairY = (s: number) => {
-      // Strictly non-decreasing monotonic elevation profile:
-      //   s = 0.00 (theta=+0.76): 2.02
-      //   s = 0.22 (theta=+2.36): 2.34  (lower-right climb)
-      //   s = 0.54 (theta=-1.60): 2.38  (clean rear passage behind hull)
-      //   s = 0.74 (theta=-0.16): 2.84  (steep diagonal across front, 0.49m CLEAR below middle window!)
-      //   s = 0.82 (theta=+0.45): 3.14  (0.40m CLEAR above mid-right door top frame!)
-      //   s = 1.00 (theta=+1.74): 4.00  (arrives FLUSH onto curved upper landing!)
-      if (s <= 0.22) {
-        const u = s / 0.22;
-        return 2.02 + 0.32 * (0.65 * u + 0.35 * smoothstep(0, 1, u));
-      }
-      if (s <= 0.54) {
-        const u = (s - 0.22) / 0.32;
-        return 2.34 + 0.04 * u;
-      }
-      const u = (s - 0.54) / 0.46;
-      // Smooth continuous diagonal slope from left flank across front belly & up around right flank to y=4.00!
-      return 2.38 + 1.62 * (0.36 * u + 0.64 * Math.pow(u, 1.85));
+    const pushPost = (th: number, rOut: number, yBase: number) => {
+      const post = new THREE.Mesh(
+        track(new THREE.CylinderGeometry(0.0072, 0.0072, railH + 0.02, 6)),
+        weatheredSteelMat
+      );
+      post.position.set(Math.sin(th) * rOut, yBase + railH * 0.5, Math.cos(th) * rOut);
+      group.add(post);
     };
 
+    // Helper: horizontal return bars anchoring the two outer rail ends cleanly into the hull wall
+    const addRailWallReturn = (th: number, yBase: number) => {
+      const rIn = rocketRadiusAtY(yBase) - 0.02;
+      const rOut = rocketRadiusAtY(yBase) + 0.012 + treadWidthAt(th);
+      const len = rOut - rIn;
+      const rMid = (rIn + rOut) * 0.5;
+      for (const [rh, rad] of [[railH, 0.010], [railH * 0.5, 0.0068]] as Array<[number, number]>) {
+        const bar = new THREE.Mesh(track(new THREE.CylinderGeometry(rad, rad, len, 6)), weatheredSteelMat);
+        bar.position.set(Math.sin(th) * rMid, yBase + rh, Math.cos(th) * rMid);
+        bar.rotation.order = 'YXZ';
+        bar.rotation.y = th;
+        bar.rotation.x = Math.PI * 0.5;
+        group.add(bar);
+      }
+    };
+
+    // A) Mid-right landing rim points (lowTh0 .. lowTh1)
+    addRailWallReturn(lowTh0, lowY);
+    const lowRailSegs = 6;
+    for (let i = 0; i < lowRailSegs; i++) {
+      const th = lowTh0 + (lowTh1 - lowTh0) * (i / lowRailSegs);
+      const rOut = rocketRadiusAtY(lowY) + 0.012 + treadWidthAt(th);
+      outerRailPts.push(new THREE.Vector3(Math.sin(th) * rOut, lowY + railH, Math.cos(th) * rOut));
+      midRailPts.push(new THREE.Vector3(Math.sin(th) * rOut, lowY + railH * 0.5, Math.cos(th) * rOut));
+      stringerPts.push(new THREE.Vector3(Math.sin(th) * rOut, lowY - 0.014, Math.cos(th) * rOut));
+      if (i % 2 === 0) pushPost(th, rOut, lowY);
+    }
+
+    // B) All 86 trapezoidal spiral treads + continuous outer rail & stringer points (thStart .. thEnd)
+    const dThStep = (thEnd - thStart) / totalSteps;
     for (let i = 0; i <= totalSteps; i++) {
       const s = i / totalSteps;
       const th = stairTheta(s);
       const sy = stairY(s);
       const tw = treadWidthAt(th);
-      const rIn = rocketRadiusAtY(sy) + 0.008;
-      const rMid = rIn + tw * 0.5;
+      const rIn = rocketRadiusAtY(sy) + 0.004;
       const rOut = rIn + tw;
 
       outerRailPts.push(new THREE.Vector3(Math.sin(th) * rOut, sy + railH, Math.cos(th) * rOut));
       midRailPts.push(new THREE.Vector3(Math.sin(th) * rOut, sy + railH * 0.5, Math.cos(th) * rOut));
-      stringerPts.push(new THREE.Vector3(Math.sin(th) * rOut, sy - 0.016, Math.cos(th) * rOut));
+      stringerPts.push(new THREE.Vector3(Math.sin(th) * rOut, sy - 0.014, Math.cos(th) * rOut));
 
       if (i < totalSteps) {
-        const tread = new THREE.Mesh(track(new THREE.BoxGeometry(0.148, 0.024, tw)), deckRustMat);
-        tread.position.set(Math.sin(th) * rMid, sy, Math.cos(th) * rMid);
-        tread.rotation.y = th;
-        tread.castShadow = true;
-        tread.receiveShadow = true;
-        group.add(tread);
+        const sNext = (i + 1) / totalSteps;
+        const yTread = (sy + stairY(sNext)) * 0.5;
+        const thMid = th + dThStep * 0.5;
+        const twMid = treadWidthAt(thMid);
+        const rInMid = rocketRadiusAtY(yTread) - 0.015;
+        const rOutMid = rocketRadiusAtY(yTread) + 0.008 + twMid;
+        // Clean trapezoidal wedge tread with tiny crisp open-riser gap (0.94 of angular step)
+        addWedgeTread(yTread, th + dThStep * 0.03, th + dThStep * 0.97, rInMid, rOutMid);
 
-        if (i % 3 === 0 || i === totalSteps - 1) {
-          const post = new THREE.Mesh(
-            track(new THREE.CylinderGeometry(0.0068, 0.0068, railH + 0.02, 5)),
-            weatheredSteelMat
-          );
-          post.position.set(Math.sin(th) * rOut, sy + railH * 0.5, Math.cos(th) * rOut);
-          group.add(post);
-        }
+        if (i % 3 === 0) pushPost(th, rOut, sy);
         if (i % 5 === 0) {
-          const brk = new THREE.Mesh(track(new THREE.BoxGeometry(0.020, 0.020, tw * 0.85)), weatheredSteelMat);
-          brk.position.set(Math.sin(th) * (rIn + tw * 0.40), sy - 0.028, Math.cos(th) * (rIn + tw * 0.40));
-          brk.rotation.y = th;
+          const brkLen = twMid * 0.85;
+          const rBrk = rIn + twMid * 0.40;
+          const brk = new THREE.Mesh(track(new THREE.BoxGeometry(0.020, 0.020, brkLen)), weatheredSteelMat);
+          brk.position.set(Math.sin(thMid) * rBrk, yTread - 0.026, Math.cos(thMid) * rBrk);
+          brk.rotation.y = thMid;
           group.add(brk);
         }
       }
     }
 
-    const railCurve = new THREE.CatmullRomCurve3(outerRailPts);
-    const railTube = new THREE.Mesh(track(new THREE.TubeGeometry(railCurve, 96, 0.010, 6, false)), weatheredSteelMat);
+    // C) Upper-right landing rim points (upTh0 .. upTh1) — continuous extension of the SAME curve!
+    const upRailSegs = 6;
+    for (let i = 1; i <= upRailSegs; i++) {
+      const th = upTh0 + (upTh1 - upTh0) * (i / upRailSegs);
+      const rOut = rocketRadiusAtY(upY) + 0.012 + treadWidthAt(th);
+      outerRailPts.push(new THREE.Vector3(Math.sin(th) * rOut, upY + railH, Math.cos(th) * rOut));
+      midRailPts.push(new THREE.Vector3(Math.sin(th) * rOut, upY + railH * 0.5, Math.cos(th) * rOut));
+      stringerPts.push(new THREE.Vector3(Math.sin(th) * rOut, upY - 0.014, Math.cos(th) * rOut));
+      if (i % 2 === 0 || i === upRailSegs) pushPost(th, rOut, upY);
+    }
+    addRailWallReturn(upTh1, upY);
+
+    // Emit ONE unbroken continuous top rail, mid rail, and outer steel stringer!
+    const railTube = new THREE.Mesh(
+      track(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(outerRailPts), 120, 0.010, 7, false)),
+      weatheredSteelMat
+    );
     railTube.castShadow = true;
     group.add(railTube);
 
     const midRailTube = new THREE.Mesh(
-      track(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(midRailPts), 84, 0.0065, 5, false)),
+      track(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(midRailPts), 108, 0.0068, 6, false)),
       weatheredSteelMat
     );
     group.add(midRailTube);
 
-    const strCurve = new THREE.CatmullRomCurve3(stringerPts);
-    const strTube = new THREE.Mesh(track(new THREE.TubeGeometry(strCurve, 96, 0.018, 6, false)), weatheredSteelMat);
+    const strTube = new THREE.Mesh(
+      track(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(stringerPts), 120, 0.018, 7, false)),
+      weatheredSteelMat
+    );
     strTube.castShadow = true;
     group.add(strTube);
-
-    // 3) Upper-right curved arc landing deck wrapping cleanly from the awning door (theta = 0.64)
-    //    around to meet the top stair tread flush at theta = 1.74, y = 4.00, with continuous guardrail!
-    buildArcLanding(4.00, 0.64, 1.74, 10, true);
   }
 
   // =========================================================================
@@ -1232,14 +1801,16 @@ export function buildRocketTower(
     const jitE = new THREE.Euler();
     const jitQ = new THREE.Quaternion();
 
-    // Keep glowing window panes & hatch doors cleanly unobstructed by ivy!
+    // Keep glowing window panes, bulkhead doors & bolted nose hatch cleanly unobstructed by ivy!
     const nearWindow = (y: number, th: number): boolean => {
       const wrapD = (a: number, b: number) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
-      if (Math.abs(y - 4.42) < 0.28 && wrapD(th, -0.05) < 0.36) return true; // upper glowing window
-      if (Math.abs(y - 3.48) < 0.30 && wrapD(th, -0.15) < 0.34) return true; // mid glowing window
-      if (Math.abs(y - 1.44) < 0.46 && wrapD(th, -0.18) < 0.30) return true; // lower front door
-      if (Math.abs(y - 4.32) < 0.42 && wrapD(th, 0.88) < 0.38) return true;  // upper-right awning door!
-      if (Math.abs(y - 2.40) < 0.42 && wrapD(th, 0.45) < 0.34) return true;  // mid-right hatch door!
+      if (Math.abs(y - 4.46) < 0.30 && wrapD(th, -0.05) < 0.38) return true; // upper glowing window
+      if (Math.abs(y - 3.58) < 0.32 && wrapD(th, -0.16) < 0.36) return true; // mid glowing window
+      if (Math.abs(y - 1.44) < 0.48 && wrapD(th, -0.18) < 0.32) return true; // lower front door
+      if (Math.abs(y - 4.32) < 0.44 && wrapD(th, 1.18) < 0.40) return true;  // upper-right awning door
+      if (Math.abs(y - 2.40) < 0.44 && wrapD(th, 0.42) < 0.36) return true;  // mid-right hatch door
+      if (Math.abs(y - 4.34) < 0.44 && wrapD(th, -1.46) < 0.42) return true; // upper-left balcony door
+      if (Math.abs(y - 5.14) < 0.28 && wrapD(th, -1.80) < 0.36) return true; // nose service hatch
       return false;
     };
 
