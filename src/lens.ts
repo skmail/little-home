@@ -1,26 +1,25 @@
 import * as THREE from 'three';
 import { FullScreenQuad, Pass } from 'three/examples/jsm/postprocessing/Pass.js';
 
-// Warm Vintage 6-Bladed Hexagonal Cinema Depth-of-Field Lens (Dual Far + Near 3-Rhombus Separable Hex Bokeh):
+// Warm vintage 6-bladed hexagonal depth-of-field lens. Only the background blurs: a surface at
+// or in front of the focal plane is always sharp.
 //
-//   0. focus       Center-spot sky-rejecting median AF-C with instantaneous 1:1 dolly compensation
-//                  (zero zoom lag blur!) + spring follow-focus that holds on the orbit pivot mid-move
-//                  & rotation-motion breathing
-//                  so zooming in/out, orbiting, and panning glide seamlessly like real cinema glass.
-//   1. prefilter   Half-res Karis-weighted downsample (pre-multiplied by Unreal AO for zero brightness
-//                  pop across the focus plane) + subtle warm golden highlight patina in out-of-focus
-//                  zones + C2-continuous signed Circle of Confusion (CoC).
-//   2. hex1D (x2)  Far-field adaptive 12-tap CoC-gated 1D sweeps along 120° hex axes v0 (90°) & v1 (210°),
-//                  strictly rejecting sharp foreground edges (zero bright silhouette halo!).
-//   3. near1D (x2) Near-field 12-tap CoC-aware 1D sweeps along v0 & v1 — giving foreground flowers, grass
-//                  & rocks the EXACT same solid 432-sample hexagonal bokeh (ZERO honeycomb dot grid!).
-//   4. hexCombine  Tiles both far-field and near-field into 3 disjoint 60° rhombi (3 × 12 × 12 = 432
-//                  continuous filled samples each!) with subtle vintage 6-blade optical rim warmth.
-//   5. composite   Wide C2-smooth crossfade inside CinematicGradeShader (zero focus-plane cliff!).
-//
-// Cost: lightweight half-res separable passes, zero per-frame allocations, locked 60 FPS.
+//   0. focus       Far-biased centre-spot autofocus that rejects sky, with 1:1 dolly compensation
+//                  (no blur lag on zoom), a spring follow-focus that is fast outward and slow inward,
+//                  and a hold that keeps the focus at or behind the orbit pivot while the camera turns.
+//   1. prefilter   Half-res Karis-weighted downsample (pre-multiplied by Unreal AO, so brightness does
+//                  not jump across the focus plane), a subtle warm patina on out-of-focus highlights,
+//                  and the C2-continuous Circle of Confusion (CoC).
+//   2. hex1D (x2)  Adaptive CoC-gated 1D sweeps along the 120 degree hex axes v0 (90) and v1 (210).
+//                  They reject sharp pixels, so a sharp silhouette gets no bright halo.
+//   3. hexCombine  Tiles the sweeps into 3 disjoint 60 degree rhombi: a solid hexagonal bokeh.
+//   4. composite   Wide C2-smooth crossfade inside CinematicGradeShader (no focus-plane cliff).
 
 const HEX_AXIS_TAPS = 9;
+// Autofocus range along the view axis: from just behind the camera's near plane (0.5) to the far
+// side of the table. A surface nearer than the old 1.6 limit could never be in focus.
+const FOCUS_MIN = 0.6;
+const FOCUS_MAX = 46.0;
 
 const LENS_DEPTH_GLSL = /* glsl */ `
   uniform sampler2D tDepth;
@@ -43,31 +42,30 @@ export const LENS_COC_GLSL = /* glsl */ `
   uniform float uMaxCoc;
   uniform float uDofStrength;
   uniform float uMotionSoften;
+  const float CLOSE_FOCUS_RATIO = 0.05;
+  const float WIDE_FOCUS_RATIO = 0.95;
+  const float CLOSE_WINDOW = 2.0;
+  const float CLOSE_APERTURE = 0.35;
 
-  // Signed Circle of Confusion from pre-fetched linearized depth z (avoids redundant full-res depth reads).
+  // Circle of Confusion from pre-fetched linearized depth z (avoids redundant full-res depth reads).
+  // Only a surface behind the focal plane gets one: all that is nearer than the focus stays sharp,
+  // so a focus that lands too far only loses background blur and never blurs the subject.
   float lensCocZ(float z) {
-    // Physical cinema aperture opening as you zoom closer -> big luscious 6-sided hex bokeh!
-    float distRatio = clamp(uHeroDist / max(vFocusDist, 1.8), 0.75, 4.4);
-    float macro = pow(distRatio, 0.68);
-    float lim = uMaxCoc * uDofStrength;
+    // Defocus behind the focal plane, relative to the distance of the surface (thin lens)
+    float off = max(z - vFocusDist, 0.0) / max(z, 0.38);
 
-    // Thin-lens signed defocus relative to focal plane
-    float rawOff = (z - vFocusDist) / max(z, 0.38);
-    float aOff = abs(rawOff);
-
-    // Wide C2 Hermite focus roll-in: keeps the smart-AF subject tack-sharp, opens smoothly into rich background hex bokeh
-    // while keeping foreground (near-field) blur restrained & refined (never an unreadable Vaseline smear!)
-    float nearBoost = rawOff < 0.0 ? 0.30 : 1.0;
+    // 0 in a close view, 1 from the hero overview outward. A close view gets a deeper sharp zone
+    // and a smaller aperture: the relative defocus alone would make its background blur stronger.
+    float wide = smoothstep(CLOSE_FOCUS_RATIO, WIDE_FOCUS_RATIO, vFocusDist / uHeroDist);
     float motionWiden = 1.0 + uMotionSoften * 0.24;
-    float focusWindow = max(0.16, (uFocusRange * motionWiden) / mix(1.0, macro, 0.42));
-    // Give foreground objects a slightly wider comfortable sharp zone before gentle optical softening begins
-    float sideWindow = rawOff < 0.0 ? focusWindow * 1.25 : focusWindow;
-    float ramp = smoothstep(sideWindow * 0.22, sideWindow * 2.25, aOff);
-    float smoothOff = aOff * ramp * ramp * (3.0 - 2.0 * ramp) * nearBoost;
+    float focusWindow = uFocusRange * motionWiden * mix(CLOSE_WINDOW, 1.0, wide);
 
-    float apertureEff = uAperture * mix(1.0, 0.86, uMotionSoften);
-    float maxSide = rawOff < 0.0 ? lim * 0.44 : lim;
-    return sign(rawOff) * clamp(smoothOff * apertureEff * macro * uDofStrength, 0.0, maxSide);
+    // Wide C2 Hermite focus roll-in: keeps the subject tack-sharp, opens smoothly into background hex bokeh
+    float ramp = smoothstep(focusWindow * 0.22, focusWindow * 2.25, off);
+    float smoothOff = off * ramp * ramp * (3.0 - 2.0 * ramp);
+
+    float apertureEff = uAperture * mix(1.0, 0.86, uMotionSoften) * mix(CLOSE_APERTURE, 1.0, wide);
+    return min(smoothOff * apertureEff, uMaxCoc) * uDofStrength;
   }
 
   float lensCoc(vec2 uv) {
@@ -86,16 +84,11 @@ const VERT = /* glsl */ `
 /** Vertex shader for full-screen passes that call lensCoc(): reads scalar optical focus distance once per vertex. */
 export const LENS_VERT = /* glsl */ `
   uniform sampler2D tFocus;
-  uniform float uManualFocusDist;
   varying vec2 vUv;
   varying float vFocusDist;
   void main() {
     vUv = uv;
-    if (uManualFocusDist > 0.0) {
-      vFocusDist = uManualFocusDist;
-    } else {
-      vFocusDist = max(texture2D(tFocus, vec2(0.5)).r, 1.0);
-    }
+    vFocusDist = max(texture2D(tFocus, vec2(0.5)).r, ${FOCUS_MIN.toFixed(2)});
     gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
   }
 `;
@@ -106,6 +99,9 @@ const MAX_COC = 0.044;
 // and lands without overshoot; ~95% of a rack in 4.74/omega = ~1.35 s. Dolly/zoom is still
 // compensated 1:1 in the shader, so zooming never lags.
 const FOCUS_SPRING_OMEGA = 3.5;
+// A pull to a farther subject is faster (95% in ~0.6 s): until it lands, the subject is behind the
+// focal plane and blurred. A pull to a nearer subject blurs nothing on the way, so it stays slow.
+const FOCUS_SPRING_OMEGA_OUT = 8.0;
 // While the camera turns faster than this (rad/s), focus holds on the orbit pivot instead of
 // re-measuring the screen centre, whose depth jumps as it slides across grass, ground and sky.
 const FOCUS_HOLD_ROT_SPEED = 0.08;
@@ -121,7 +117,6 @@ export class LensBlurPass extends Pass {
     tFocus: { value: THREE.Texture };
     uCamPos: { value: THREE.Vector3 };
     uCamFwd: { value: THREE.Vector3 };
-    uManualFocusDist: { value: number };
     uHeroDist: { value: number };
     uAperture: { value: number };
     uFocusRange: { value: number };
@@ -133,12 +128,9 @@ export class LensBlurPass extends Pass {
   private readonly rtPre: THREE.WebGLRenderTarget;
   private readonly rtV0: THREE.WebGLRenderTarget;
   private readonly rtV1: THREE.WebGLRenderTarget;
-  private readonly rtNearV0: THREE.WebGLRenderTarget;
-  private readonly rtNearV1: THREE.WebGLRenderTarget;
   private readonly rtOut: THREE.WebGLRenderTarget;
   private readonly prefilter: THREE.ShaderMaterial;
   private readonly hex1D: THREE.ShaderMaterial;
-  private readonly near1D: THREE.ShaderMaterial;
   private readonly hexCombine: THREE.ShaderMaterial;
   private readonly quad = new FullScreenQuad();
   private readonly focus: THREE.ShaderMaterial;
@@ -148,15 +140,12 @@ export class LensBlurPass extends Pass {
   private readonly snapFocus: boolean;
   private readonly camera: THREE.PerspectiveCamera;
 
-  private focusTargetWorld: THREE.Vector3 | null = null;
   private orbitAnchorWorld: THREE.Vector3 | null = null;
-  private smoothedFocusDist: number;
   private readonly prevCamPos = new THREE.Vector3();
   private readonly prevCamFwd = new THREE.Vector3(0, 0, -1);
   private hasPrevCamPos = false;
   private motionSmooth = 0;
   private focusHold = 0;
-  private focusVel = 0;
   private readonly tmpVec = new THREE.Vector3();
 
   constructor(
@@ -169,7 +158,6 @@ export class LensBlurPass extends Pass {
     super();
     this.snapFocus = snapFocus;
     this.camera = camera;
-    this.smoothedFocusDist = heroDist;
     this.needsSwap = false;
 
     const focusOpts = {
@@ -188,7 +176,6 @@ export class LensBlurPass extends Pass {
       tFocus: { value: this.focusRead.texture },
       uCamPos: { value: new THREE.Vector3() },
       uCamFwd: { value: new THREE.Vector3(0, 0, -1) },
-      uManualFocusDist: { value: 0.0 },
       uHeroDist: { value: heroDist },
       uAperture: { value: 0.064 },
       uFocusRange: { value: 0.27 },
@@ -206,8 +193,6 @@ export class LensBlurPass extends Pass {
     this.rtPre = new THREE.WebGLRenderTarget(2, 2, rtOpts);
     this.rtV0 = new THREE.WebGLRenderTarget(2, 2, rtOpts);
     this.rtV1 = new THREE.WebGLRenderTarget(2, 2, rtOpts);
-    this.rtNearV0 = new THREE.WebGLRenderTarget(2, 2, rtOpts);
-    this.rtNearV1 = new THREE.WebGLRenderTarget(2, 2, rtOpts);
     this.rtOut = new THREE.WebGLRenderTarget(2, 2, rtOpts);
 
     // Pass 0: Smart Multi-Zone + Orbit-Anchored Cinema Autofocus (AF-C)
@@ -217,9 +202,6 @@ export class LensBlurPass extends Pass {
         tDepth: this.uniforms.tDepth,
         uCamNear: this.uniforms.uCamNear,
         uCamFar: this.uniforms.uCamFar,
-        uCamPos: this.uniforms.uCamPos,
-        uCamFwd: this.uniforms.uCamFwd,
-        uHeroDist: this.uniforms.uHeroDist,
         uOrbitFocusDist: { value: heroDist },
         tPrev: { value: null },
         uDt: { value: 0.016 },
@@ -234,9 +216,6 @@ export class LensBlurPass extends Pass {
         uniform float uSnap;
         uniform float uCamDeltaFwd;
         uniform float uHold;
-        uniform vec3 uCamPos;
-        uniform vec3 uCamFwd;
-        uniform float uHeroDist;
         uniform float uOrbitFocusDist;
         ${LENS_DEPTH_GLSL}
         void main() {
@@ -260,15 +239,16 @@ export class LensBlurPass extends Pass {
             vec2(-0.20, -0.02), vec2( 0.20, -0.02), vec2( 0.00, -0.16)
           );
 
-          // Max plausible diorama depth relative to the user's orbit target (filters out sky & distant far rim!)
-          float orbitD = clamp(uOrbitFocusDist, 2.0, 44.0);
-          float maxValidZ = min(46.0, orbitD + 9.5);
+          const float minValidZ = ${FOCUS_MIN.toFixed(2)};
+          // Past this is sky, not a surface the lens can hold.
+          const float maxValidZ = ${FOCUS_MAX.toFixed(1)};
+          float orbitD = clamp(uOrbitFocusDist, minValidZ, 44.0);
 
           float cz[9];
           int cCount = 0;
           for (int i = 0; i < 9; i++) {
             float zi = lensViewZ(vec2(0.5) + CENTER_OFF[i]);
-            if (zi > 0.8 && zi < maxValidZ) {
+            if (zi > minValidZ && zi < maxValidZ) {
               cz[cCount] = zi;
               cCount++;
             }
@@ -278,21 +258,22 @@ export class LensBlurPass extends Pass {
           int zCount = 0;
           for (int i = 0; i < 12; i++) {
             float zi = lensViewZ(vec2(0.5) + ZONE_OFF[i]);
-            if (zi > 0.8 && zi < maxValidZ) {
+            if (zi > minValidZ && zi < maxValidZ) {
               zz[zCount] = zi;
               zCount++;
             }
           }
 
           float rawPrevDist = texture2D(tPrev, vec2(0.5)).r;
-          float prevDist = rawPrevDist > 0.5 ? clamp(rawPrevDist - uCamDeltaFwd, 1.0, 46.0) : 0.0;
+          float prevDist = rawPrevDist > 0.5 ? clamp(rawPrevDist - uCamDeltaFwd, minValidZ, maxValidZ) : 0.0;
           float fallbackDist = prevDist > 0.5 ? mix(prevDist, orbitD, 0.35) : orbitD;
           float focusZ = fallbackDist;
 
-          // Compute median of center spot when enough samples hit real diorama geometry
+          // Far-biased (75th percentile) depth of the center spot. Nothing in front of the focal plane
+          // blurs, so the far bias keeps both a near object and the surface behind it sharp there.
           float centerMed = orbitD;
           if (cCount > 0) {
-            int wantRank = cCount / 2;
+            int wantRank = (cCount * 3) / 4;
             centerMed = cz[0];
             for (int i = 0; i < 9; i++) {
               if (i >= cCount) break;
@@ -322,11 +303,8 @@ export class LensBlurPass extends Pass {
           }
 
           if (cCount >= 5) {
-            // Center hit a solid subject! Guard against far-horizon trap where center is much farther than the visible scene.
-            float farDrift = smoothstep(3.5, 8.5, centerMed - zoneDepth);
-            float farPastOrbit = smoothstep(3.0, 7.5, centerMed - orbitD);
-            float guard = max(farDrift, farPastOrbit);
-            focusZ = mix(centerMed, mix(zoneDepth, orbitD, 0.45), guard);
+            // Center hit a surface: that surface is the subject, however far it is.
+            focusZ = centerMed;
           } else if (zCount >= 3) {
             // Center is looking over sky/horizon -> lock cleanly onto the visible diorama midground & orbit target!
             focusZ = mix(zoneDepth, orbitD, 0.40);
@@ -334,17 +312,18 @@ export class LensBlurPass extends Pass {
             focusZ = orbitD;
           }
 
-          focusZ = clamp(focusZ, 1.6, 44.0);
+          focusZ = clamp(focusZ, minValidZ, 44.0);
 
-          // Mid-move, hold on the orbit pivot (an orbit keeps its distance fixed); re-acquire the
-          // subject only as the camera settles, so the focus never hunts while turning.
-          focusZ = mix(focusZ, orbitD, uHold);
+          // Mid-move, the focus does not come nearer than the orbit pivot (an orbit keeps that
+          // distance fixed), so it never hunts onto grass that slides through the center. It still
+          // follows a center surface that is farther than the pivot: that surface must stay sharp.
+          focusZ = max(focusZ, mix(focusZ, orbitD, uHold));
 
           // Critically damped spring (state: r = distance, g = velocity).
           float nextDist = focusZ;
           float nextVel = 0.0;
           if (uSnap < 0.5 && prevDist > 0.5) {
-            float w = ${FOCUS_SPRING_OMEGA.toFixed(2)};
+            float w = focusZ > prevDist ? ${FOCUS_SPRING_OMEGA_OUT.toFixed(2)} : ${FOCUS_SPRING_OMEGA.toFixed(2)};
             float prevVel = texture2D(tPrev, vec2(0.5)).g;
             nextVel = prevVel + (w * w * (focusZ - prevDist) - 2.0 * w * prevVel) * uDt;
             nextDist = prevDist + nextVel * uDt;
@@ -393,13 +372,11 @@ export class LensBlurPass extends Pass {
             avg *= mix(vec3(0.86, 0.92, 1.05), vec3(1.0), smoothstep(0.30, 0.92, ao)) * mix(ao, 1.0, 0.14);
           }
 
-          float kMin = min(min(k0, k1), min(k2, k3));
-          float kMax = max(max(k0, k1), max(k2, k3));
-          float coc = -kMin > kMax ? kMin : 0.25 * (k0 + k1 + k2 + k3);
+          float coc = 0.25 * (k0 + k1 + k2 + k3);
 
           // Subtle vintage warm-glass patina ONLY on out-of-focus luminous highlights (zero tint on sharp pixels!)
           float peak = max(max(avg.r, avg.g), avg.b);
-          float cocPresence = smoothstep(0.0025, 0.015, abs(coc));
+          float cocPresence = smoothstep(0.0025, 0.015, coc);
           float warmOrb = smoothstep(0.62, 1.75, peak) * cocPresence;
           avg *= mix(vec3(1.0), vec3(1.16, 1.07, 0.91), warmOrb * 0.62);
 
@@ -410,7 +387,7 @@ export class LensBlurPass extends Pass {
       depthTest: false,
     });
 
-    // Pass 2A & 2B: Far-Field CoC-Gated Adaptive 1D Hexagonal Axis Sweep (runs for v0=90° and v1=210°)
+    // Pass 2A & 2B: CoC-Gated Adaptive 1D Hexagonal Axis Sweep (runs for v0=90° and v1=210°)
     this.hex1D = new THREE.ShaderMaterial({
       uniforms: {
         tSrc: { value: this.rtPre.texture },
@@ -426,7 +403,7 @@ export class LensBlurPass extends Pass {
 
         void main() {
           vec4 centre = texture2D(tSrc, vUv);
-          float farCoc = max(centre.a, 0.0);
+          float farCoc = centre.a;
           if (farCoc <= uTexel.y * 0.22) {
             gl_FragColor = centre;
             return;
@@ -447,7 +424,7 @@ export class LensBlurPass extends Pass {
             vec4 tap = texture2D(tSrc, uv);
 
             // Strict silhouette gate: sharp foreground pixels (tapFar < 0.5 px) get ZERO weight -> ZERO bright edge halo!
-            float tapFar = max(tap.a, 0.0);
+            float tapFar = tap.a;
             float sharpReject = smoothstep(uTexel.y * 0.45, uTexel.y * 2.2, tapFar);
             float w = smoothstep(0.0, margin, min(farCoc, tapFar) - dist + margin) * sharpReject;
 
@@ -469,88 +446,23 @@ export class LensBlurPass extends Pass {
       depthTest: false,
     });
 
-    // Pass 3A & 3B: Near-Field 1D Hexagonal Axis Sweep (runs for v0=90° and v1=210° -> 432-sample solid hex foreground!)
-    // Eliminates 19-tap honeycomb dot-grid completely! Outputs (rgb = smooth near foreground color, a = effective near CoC).
-    this.near1D = new THREE.ShaderMaterial({
-      uniforms: {
-        tSrc: { value: this.rtPre.texture },
-        uTexel: { value: new THREE.Vector2() },
-        uDir: { value: new THREE.Vector2(0, 1) },
-        uNearRadius: { value: 0.028 },
-      },
-      vertexShader: VERT,
-      fragmentShader: /* glsl */ `
-        uniform sampler2D tSrc;
-        uniform vec2 uTexel;
-        uniform vec2 uDir;
-        uniform float uNearRadius;
-        varying vec2 vUv;
-
-        void main() {
-          float aspectInv = uTexel.x / max(uTexel.y, 1e-5);
-          vec2 axisStep = vec2(uDir.x * aspectInv, uDir.y);
-          float margin = max(uTexel.y * 1.1, uNearRadius * 0.14);
-
-          vec3 sumCol = vec3(0.0);
-          float sumW = 0.0;
-          float covSum = 0.0;
-
-          for (int i = 0; i < ${HEX_AXIS_TAPS}; i++) {
-            float frac = (float(i) + 0.5) / float(${HEX_AXIS_TAPS});
-            float dist = frac * uNearRadius;
-            vec2 uv = clamp(vUv + axisStep * dist, vec2(0.001), vec2(0.999));
-            vec4 tap = texture2D(tSrc, uv);
-
-            float tapNear = max(-tap.a, 0.0);
-            float nearMask = smoothstep(uTexel.y * 0.65, uTexel.y * 3.0, tapNear);
-            // Scatter-normalized 1D optical coverage (1/R weighting): gives 1.0 inside any near object,
-            // 0.5 smoothly across its silhouette edge, and 0.0 past its true CoC radius -> ZERO hard cutout edge!
-            float reach = smoothstep(0.0, margin, tapNear - dist) * nearMask;
-            float scatterNorm = clamp(uNearRadius / max(tapNear, uNearRadius * 0.28), 1.0, 3.6);
-            float covTap = reach * scatterNorm;
-
-            float pk = max(max(tap.r, tap.g), tap.b);
-            float hiBoost = smoothstep(0.76, 1.95, pk);
-            float weight = covTap * (1.0 + 0.95 * hiBoost);
-
-            sumCol += tap.rgb * weight;
-            sumW += weight;
-            covSum += covTap;
-          }
-
-          vec3 col = sumW > 1e-4 ? (sumCol / sumW) : vec3(0.0);
-          // True normalized 1D coverage fraction (0..1) -> seamless translucent edge feathering in hexCombine!
-          float covFrac = clamp(covSum / float(${HEX_AXIS_TAPS}), 0.0, 1.0);
-          gl_FragColor = vec4(col, covFrac);
-        }
-      `,
-      depthWrite: false,
-      depthTest: false,
-    });
-
-    // Pass 4: Dual 3-Rhombus Solid Regular Hexagon Combine (432 samples Far-Field + 432 samples Near-Field!)
+    // Pass 3: 3-Rhombus Solid Regular Hexagon Combine
     this.hexCombine = new THREE.ShaderMaterial({
       uniforms: {
         tPre: { value: this.rtPre.texture },
         tV0: { value: this.rtV0.texture },
         tV1: { value: this.rtV1.texture },
-        tNearV0: { value: this.rtNearV0.texture },
-        tNearV1: { value: this.rtNearV1.texture },
         uTexel: { value: new THREE.Vector2() },
-        uNearRadius: { value: 0.028 },
       },
       vertexShader: VERT,
       fragmentShader: /* glsl */ `
         uniform sampler2D tPre;
         uniform sampler2D tV0;
         uniform sampler2D tV1;
-        uniform sampler2D tNearV0;
-        uniform sampler2D tNearV1;
         uniform vec2 uTexel;
-        uniform float uNearRadius;
         varying vec2 vUv;
 
-        // Far-field rhombus sweep: 12 taps along paired 60° axis -> 144 samples per rhombus (432 total)!
+        // Rhombus sweep along the paired 60° axis: taps x taps samples per rhombus
         vec4 sweepFarRhombus(sampler2D tAxis, vec2 dir, float farCoc, float aspectInv, float margin) {
           vec2 axisStep = vec2(dir.x * aspectInv, dir.y);
           vec3 sumCol = vec3(0.0);
@@ -560,7 +472,7 @@ export class LensBlurPass extends Pass {
             float dist = frac * farCoc;
             vec2 uv = clamp(vUv + axisStep * dist, vec2(0.001), vec2(0.999));
             vec4 tap = texture2D(tAxis, uv);
-            float tapFar = max(tap.a, 0.0);
+            float tapFar = tap.a;
             float sharpReject = smoothstep(uTexel.y * 0.45, uTexel.y * 2.2, tapFar);
             float w = smoothstep(0.0, margin, min(farCoc, tapFar) - dist + margin) * sharpReject;
 
@@ -575,40 +487,13 @@ export class LensBlurPass extends Pass {
           return vec4(sumCol, sumW);
         }
 
-        // Near-field rhombus sweep: uniform hexagonal aperture area coverage (ZERO binary cutout edge!)
-        vec4 sweepNearRhombus(sampler2D tAxis, vec2 dir, float aspectInv, out float covOut) {
-          vec2 axisStep = vec2(dir.x * aspectInv, dir.y);
-          vec3 sumCol = vec3(0.0);
-          float sumW = 0.0;
-          float cov = 0.0;
-          for (int i = 0; i < ${HEX_AXIS_TAPS}; i++) {
-            float frac = (float(i) + 0.5) / float(${HEX_AXIS_TAPS});
-            float dist = frac * uNearRadius;
-            vec2 uv = clamp(vUv + axisStep * dist, vec2(0.001), vec2(0.999));
-            vec4 tap = texture2D(tAxis, uv);
-            // Uniform hexagonal lens-pupil area weight -> continuous 1.0 -> 0.5 (edge) -> 0.0 optical feather!
-            float w = tap.a;
-
-            float pk = max(max(tap.r, tap.g), tap.b);
-            float hiBoost = smoothstep(0.76, 1.95, pk);
-            float weight = w * (1.0 + 0.95 * hiBoost);
-
-            sumCol += tap.rgb * weight;
-            sumW += weight;
-            cov += w;
-          }
-          covOut = cov / float(${HEX_AXIS_TAPS});
-          return vec4(sumCol, sumW);
-        }
-
         void main() {
           vec4 centre = texture2D(tPre, vUv);
           float aspectInv = uTexel.x / max(uTexel.y, 1e-5);
-          float farCoc = max(centre.a, 0.0);
+          float farCoc = centre.a;
           const vec2 V1 = vec2(-0.8660254, -0.5);
           const vec2 V2 = vec2( 0.8660254, -0.5);
 
-          // 1. Far-field 3-Rhombus Solid Regular Hexagon (432 samples)
           vec3 resolvedFar = centre.rgb;
           if (farCoc > uTexel.y * 0.22) {
             float margin = max(uTexel.y * 1.25, farCoc * 0.15);
@@ -622,51 +507,7 @@ export class LensBlurPass extends Pass {
             }
           }
 
-          // 2. Near-field 3-Rhombus Solid Regular Hexagon (432 samples, ZERO opaque silhouette halo!)
-          float cA = 0.0, cB = 0.0, cC = 0.0;
-          vec4 nA = sweepNearRhombus(tNearV0, V1, aspectInv, cA);
-          vec4 nC = sweepNearRhombus(tNearV0, V2, aspectInv, cC);
-          vec4 nB = sweepNearRhombus(tNearV1, V2, aspectInv, cB);
-          vec3 nearSum = nA.rgb + nB.rgb + nC.rgb;
-          float nearW = nA.a + nB.a + nC.a;
-          float avgCov = (cA + cB + cC) / 3.0;
-
-          // Pure continuous 2D hexagonal aperture coverage:
-          // -> 1.0 deep inside foreground, ~0.50 smoothly across the exact silhouette edge, 0.0 past CoC radius!
-          float nearAlpha = smoothstep(0.01, 0.90, avgCov * 1.18);
-          vec3 resolvedNear = nearW > 1e-4 ? (nearSum / nearW) : resolvedFar;
-
-          // Seamless inner-edge optical translucency: right inside a foreground silhouette (nearAlpha < 0.99),
-          // gather neighboring background pixels across the edge so 1px inside (52% FG + 48% BG) matches
-          // 1px outside (48% FG + 52% BG) continuously with ZERO hard cutout step and ZERO sharp ghost!
-          float selfNear = smoothstep(uTexel.y * 0.55, uTexel.y * 3.2, max(-centre.a, 0.0));
-          if (selfNear > 0.01 && nearAlpha < 0.98) {
-            vec3 bgCol = vec3(0.0);
-            float bgW = 0.0;
-            const vec2 HEX6[6] = vec2[6](
-              vec2( 1.0,  0.0), vec2( 0.5,  0.8660254), vec2(-0.5,  0.8660254),
-              vec2(-1.0,  0.0), vec2(-0.5, -0.8660254), vec2( 0.5, -0.8660254)
-            );
-            for (int r = 1; r <= 2; r++) {
-              float rad = uNearRadius * (float(r) * 0.52);
-              for (int k = 0; k < 6; k++) {
-                vec2 uvB = clamp(vUv + vec2(HEX6[k].x * aspectInv, HEX6[k].y) * rad, vec2(0.001), vec2(0.999));
-                vec4 bTap = texture2D(tPre, uvB);
-                // Only gather unoccluded background/in-focus pixels across the foreground boundary
-                float isBg = 1.0 - smoothstep(uTexel.y * 0.4, uTexel.y * 2.2, max(-bTap.a, 0.0));
-                float wB = isBg * (r == 1 ? 1.0 : 0.65);
-                bgCol += bTap.rgb * wB;
-                bgW += wB;
-              }
-            }
-            if (bgW > 1e-3) {
-              vec3 bgEdge = bgCol / bgW;
-              resolvedNear = mix(resolvedNear, mix(bgEdge, resolvedNear, nearAlpha), selfNear);
-            }
-          }
-
-          float outAlpha = clamp(max(nearAlpha, selfNear), 0.0, 1.0);
-          gl_FragColor = vec4(mix(resolvedFar, resolvedNear, outAlpha), outAlpha);
+          gl_FragColor = vec4(resolvedFar, 1.0);
         }
       `,
       depthWrite: false,
@@ -674,17 +515,12 @@ export class LensBlurPass extends Pass {
     });
   }
 
-  /** Bind a hard world-space focus target if desired (null = smart multi-zone AF-C). */
-  setFocusTarget(target: THREE.Vector3 | null): void {
-    this.focusTargetWorld = target;
-  }
-
-  /** Bind the camera's orbit target so smart AF never drifts off into sky or far horizon edges! */
+  /** Bind the camera's orbit target: the focus falls back to it when the centre sees sky, and holds at or behind it mid-turn. */
   setOrbitAnchor(anchor: THREE.Vector3 | null): void {
     this.orbitAnchorWorld = anchor;
   }
 
-  /** The blurred image: rgb = warm solid hexagonal bokeh (far & near), a = smooth near-field hex cover. */
+  /** The blurred image: warm solid hexagonal bokeh of the background. */
   get texture(): THREE.Texture {
     return this.rtOut.texture;
   }
@@ -697,12 +533,9 @@ export class LensBlurPass extends Pass {
     this.rtPre.setSize(w, h);
     this.rtV0.setSize(w, h);
     this.rtV1.setSize(w, h);
-    this.rtNearV0.setSize(w, h);
-    this.rtNearV1.setSize(w, h);
     this.rtOut.setSize(w, h);
     this.prefilter.uniforms.uSrcTexel.value.set(1 / width, 1 / height);
     this.hex1D.uniforms.uTexel.value.set(1 / w, 1 / h);
-    this.near1D.uniforms.uTexel.value.set(1 / w, 1 / h);
     this.hexCombine.uniforms.uTexel.value.set(1 / w, 1 / h);
     this.uniforms.uMaxCoc.value = Math.min(MAX_COC, 24.0 / h);
   }
@@ -749,47 +582,27 @@ export class LensBlurPass extends Pass {
     this.uniforms.uFocusRange.value = 0.27 + lowAngleFactor * 0.08;
     this.uniforms.uAperture.value = 0.064 - lowAngleFactor * 0.006;
 
-    if (this.focusTargetWorld) {
-      const rawDist = this.tmpVec
-        .subVectors(this.focusTargetWorld, this.uniforms.uCamPos.value)
+    let orbitDist = this.uniforms.uCamPos.value.length();
+    if (this.orbitAnchorWorld) {
+      const d = this.tmpVec
+        .subVectors(this.orbitAnchorWorld, this.uniforms.uCamPos.value)
         .dot(this.uniforms.uCamFwd.value);
-      const wantDist = Math.max(1.5, Math.min(48.0, rawDist));
-      if (!this.focusPrimed || this.snapFocus) {
-        this.smoothedFocusDist = wantDist;
-        this.focusVel = 0;
-      } else {
-        const w = FOCUS_SPRING_OMEGA;
-        this.focusVel += (w * w * (wantDist - this.smoothedFocusDist) - 2 * w * this.focusVel) * dt;
-        this.smoothedFocusDist += this.focusVel * dt;
-      }
-      this.focusPrimed = true;
-      this.uniforms.uManualFocusDist.value = this.smoothedFocusDist;
-    } else {
-      this.uniforms.uManualFocusDist.value = 0.0;
-      let orbitDist = this.uniforms.uCamPos.value.length();
-      if (this.orbitAnchorWorld) {
-        const d = this.tmpVec
-          .subVectors(this.orbitAnchorWorld, this.uniforms.uCamPos.value)
-          .dot(this.uniforms.uCamFwd.value);
-        if (d > 1.2) orbitDist = d;
-      }
-      this.focus.uniforms.uOrbitFocusDist.value = Math.max(1.8, Math.min(44.0, orbitDist));
-      this.focus.uniforms.tPrev.value = this.focusRead.texture;
-      this.focus.uniforms.uCamDeltaFwd.value = camDeltaFwd;
-      this.focus.uniforms.uDt.value = dt;
-      this.focus.uniforms.uHold.value = this.focusHold;
-      this.focus.uniforms.uSnap.value = this.snapFocus || !this.focusPrimed ? 1.0 : 0.0;
-      this.focusPrimed = true;
-      this.quad.material = this.focus;
-      renderer.setRenderTarget(this.focusWrite);
-      this.quad.render(renderer);
-      const swap = this.focusRead;
-      this.focusRead = this.focusWrite;
-      this.focusWrite = swap;
-      this.uniforms.tFocus.value = this.focusRead.texture;
+      if (d > 1.2) orbitDist = d;
     }
-
-    const nearRad = Math.min(this.uniforms.uMaxCoc.value * this.uniforms.uDofStrength.value * 0.44, 0.016);
+    this.focus.uniforms.uOrbitFocusDist.value = Math.max(1.8, Math.min(44.0, orbitDist));
+    this.focus.uniforms.tPrev.value = this.focusRead.texture;
+    this.focus.uniforms.uCamDeltaFwd.value = camDeltaFwd;
+    this.focus.uniforms.uDt.value = dt;
+    this.focus.uniforms.uHold.value = this.focusHold;
+    this.focus.uniforms.uSnap.value = this.snapFocus || !this.focusPrimed ? 1.0 : 0.0;
+    this.focusPrimed = true;
+    this.quad.material = this.focus;
+    renderer.setRenderTarget(this.focusWrite);
+    this.quad.render(renderer);
+    const swap = this.focusRead;
+    this.focusRead = this.focusWrite;
+    this.focusWrite = swap;
+    this.uniforms.tFocus.value = this.focusRead.texture;
 
     // Pass 1: Prefilter + warm out-of-focus highlight patina
     this.prefilter.uniforms.tDiffuse.value = readBuffer.texture;
@@ -797,7 +610,7 @@ export class LensBlurPass extends Pass {
     renderer.setRenderTarget(this.rtPre);
     this.quad.render(renderer);
 
-    // Pass 2A & 2B: Far-Field 1D Hex Axes v0 (90°) and v1 (210°)
+    // Pass 2A & 2B: 1D Hex Axes v0 (90°) and v1 (210°)
     this.hex1D.uniforms.tSrc.value = this.rtPre.texture;
     this.quad.material = this.hex1D;
     this.hex1D.uniforms.uDir.value.set(0.0, 1.0);
@@ -808,20 +621,7 @@ export class LensBlurPass extends Pass {
     renderer.setRenderTarget(this.rtV1);
     this.quad.render(renderer);
 
-    // Pass 3A & 3B: Near-Field 1D Hex Axes v0 (90°) and v1 (210°)
-    this.near1D.uniforms.tSrc.value = this.rtPre.texture;
-    this.near1D.uniforms.uNearRadius.value = nearRad;
-    this.quad.material = this.near1D;
-    this.near1D.uniforms.uDir.value.set(0.0, 1.0);
-    renderer.setRenderTarget(this.rtNearV0);
-    this.quad.render(renderer);
-
-    this.near1D.uniforms.uDir.value.set(-0.8660254, -0.5);
-    renderer.setRenderTarget(this.rtNearV1);
-    this.quad.render(renderer);
-
-    // Pass 4: Dual 3-Rhombus Solid Regular Hexagon Combine (432 Far + 432 Near!)
-    this.hexCombine.uniforms.uNearRadius.value = nearRad;
+    // Pass 3: 3-Rhombus Solid Regular Hexagon Combine
     this.quad.material = this.hexCombine;
     renderer.setRenderTarget(this.rtOut);
     this.quad.render(renderer);
@@ -831,15 +631,12 @@ export class LensBlurPass extends Pass {
     this.rtPre.dispose();
     this.rtV0.dispose();
     this.rtV1.dispose();
-    this.rtNearV0.dispose();
-    this.rtNearV1.dispose();
     this.rtOut.dispose();
     this.focusRead.dispose();
     this.focusWrite.dispose();
     this.focus.dispose();
     this.prefilter.dispose();
     this.hex1D.dispose();
-    this.near1D.dispose();
     this.hexCombine.dispose();
     this.quad.dispose();
   }
