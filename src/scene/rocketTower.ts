@@ -613,10 +613,11 @@ export function buildRocketTower(
   // 1. PROCEDURAL WEATHERED METAL, RUST & INTERIOR GLOW PBR MATERIALS
   // =========================================================================
   /**
-   * Injects infinite-resolution 3D object-space procedural micro-rust, flaky paint grain,
-   * and screen-space micro-pitted normal relief directly into the fragment shader!
-   * Strictly fwidth-filtered so distance views stay shimmer-free while close-up macro zoom
-   * reveals razor-sharp iron-oxide pitting and chipped paint texture down to single pixels.
+   * Injects infinite-resolution 3D object-space procedural chipped-paint boundaries,
+   * multi-tone pitted iron-oxide rust crust, brushed weathered enamel grain, and
+   * Mikkelsen unparametrized surface-gradient bump relief directly into the fragment shader!
+   * Strictly fwidth-filtered so orbit distance views stay cohesive and shimmer-free while
+   * close-up first-person inspection (even at 0.3m!) looks crisp and photorealistic.
    */
   const applyMicroRustDetail = (mat: THREE.MeshStandardMaterial, cacheKey: string) => {
     mat.onBeforeCompile = (shader) => {
@@ -652,42 +653,132 @@ export function buildRocketTower(
                   mix(rHash3(i + vec3(0,1,1)), rHash3(i + vec3(1,1,1)), u.x), u.y),
               u.z
             );
+          }
+          // Band-limited 3D FBM octave weight from object-space pixel footprint
+          float rBand(float freq, float pxScale) {
+            return 1.0 - smoothstep(0.16 / freq, 0.48 / freq, pxScale);
           }`
         )
         .replace(
           '#include <map_fragment>',
           `#include <map_fragment>
           float rPxScale = max(length(fwidth(vRocketObjPos)), 1e-5);
-          float rw1 = 1.0 - smoothstep(0.010, 0.032, rPxScale);
-          float rw2 = 1.0 - smoothstep(0.003, 0.011, rPxScale);
-          float rw3 = 1.0 - smoothstep(0.001, 0.004, rPxScale);
-          float rn1 = rNoise3(vRocketObjPos * 38.0);
-          float rn2 = rNoise3(vRocketObjPos * 118.0);
-          float rn3 = rNoise3(vRocketObjPos * 310.0);
-          float rMicroH = (rn1 - 0.5) * 0.50 * rw1 + (rn2 - 0.5) * 0.34 * rw2 + (rn3 - 0.5) * 0.22 * rw3;
-          // Identify rusted iron-oxide regions (R > B) vs weathered dove-grey enamel paint
-          float rWarm = clamp((diffuseColor.r - diffuseColor.b) * 4.2, 0.0, 1.0);
-          float rCrisp = rMicroH * mix(0.20, 0.62, rWarm);
-          // Crisp pitted rust mottling & subtle flaky enamel grain at infinite zoom resolution!
-          diffuseColor.rgb *= clamp(1.0 + rCrisp, 0.55, 1.42);
-          // Deepen dark oxide micro-pits and warm ochre-sienna speckles inside rust zones
-          float rPitDark = smoothstep(-0.08, -0.32, rMicroH) * rWarm;
-          float rOchreFleck = smoothstep(0.10, 0.34, rMicroH) * rWarm;
-          diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.48, 0.34, 0.26), rPitDark * 0.55);
-          diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.22, 0.94, 0.72), rOchreFleck * 0.32);`
+          float rClose = 1.0 - smoothstep(0.0055, 0.022, rPxScale);
+          float rSharpRust = 0.0;
+          float rPitField = 0.5;
+          float rPaintGrain = 0.0;
+          float rStainHalo = 0.0;
+          float rTotalH = 0.0;
+
+          if (rClose > 0.005) {
+            // Multi-scale isotropic 3D object-space noise (30mm flaking chips -> 1.1mm fine oxide grit!)
+            float rb1 = rBand(28.0, rPxScale);
+            float rb2 = rBand(78.0, rPxScale);
+            float rb3 = rBand(210.0, rPxScale);
+            float rb4 = rBand(520.0, rPxScale);
+            float rn1 = rNoise3(vRocketObjPos * 28.0);
+            float rn2 = rNoise3(vRocketObjPos * 78.0 + vec3(13.7, 5.2, 9.1));
+            float rn3 = rNoise3(vRocketObjPos * 210.0 + vec3(4.3, 19.4, 2.8));
+            float rn4 = rNoise3(vRocketObjPos * 520.0 + vec3(8.1, 3.6, 17.9));
+            // Domain-warped jagged brittle-paint fracture noise (sharp angular flakes, zero blobby puddles!)
+            float rnWarp = rNoise3(vRocketObjPos * 145.0 + vec3(rn2 * 1.9, rn3 * 1.9, rn1 * 1.4));
+            float rFbmEdge =
+              (rn1 - 0.5) * 0.34 * rb1 +
+              (rn2 - 0.5) * 0.32 * rb2 +
+              (rnWarp - 0.5) * 0.28 * rb3 +
+              (rn4 - 0.5) * 0.16 * rb4;
+            float rMicroCrust =
+              (rn2 - 0.5) * 0.36 * rb2 +
+              (rn3 - 0.5) * 0.38 * rb3 +
+              (rn4 - 0.5) * 0.32 * rb4;
+
+            // Accurate linear-space rust detector (works cleanly even in deep dark iron-oxide cores!)
+            float rLuma = max(dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114)), 0.002);
+            float rChroma = (diffuseColor.r - diffuseColor.b) / (rLuma + 0.028);
+            float rDarkRust = smoothstep(0.14, 0.035, rLuma) * smoothstep(0.10, 0.34, rChroma);
+            float rBaseRust = clamp(max(smoothstep(0.14, 0.68, rChroma), rDarkRust), 0.0, 1.0);
+
+            // Crisp brittle chipped-paint boundary + scattered micro-blister rust specks near rust zones
+            float rEdgeSignal = rBaseRust + rFbmEdge * 0.88 * rClose;
+            rSharpRust = mix(rBaseRust, smoothstep(0.41, 0.51, rEdgeSignal), rClose * 0.96);
+
+            // Organic dusty rust-stain halo bleeding slightly onto adjacent flaking paint (prevents sticker look!)
+            rStainHalo = smoothstep(0.16, 0.44, rEdgeSignal) * (1.0 - rSharpRust) * rClose;
+            // Crisp lifted chipped-paint rim + deep dark shadow undercut right under the peeling enamel edge
+            float rPeelLip = smoothstep(0.32, 0.41, rEdgeSignal) * (1.0 - smoothstep(0.41, 0.46, rEdgeSignal)) * rClose;
+            float rUndercut = smoothstep(0.45, 0.51, rEdgeSignal) * (1.0 - smoothstep(0.53, 0.68, rEdgeSignal)) * rClose;
+
+            // Rich multi-tone pitted iron-oxide palette (magnetite dark pits + warm chestnut + flaky ochre crust!)
+            rPitField = clamp(0.5 + rMicroCrust * 1.75 + (rnWarp - 0.5) * 0.42 * rb3, 0.0, 1.0);
+            vec3 rDeepOxide = vec3(0.024, 0.010, 0.006);
+            vec3 rMidRust   = vec3(0.135, 0.048, 0.018);
+            vec3 rOchreRust = vec3(0.275, 0.112, 0.036);
+            vec3 rProcRust = mix(rDeepOxide, rMidRust, smoothstep(0.16, 0.56, rPitField));
+            rProcRust = mix(rProcRust, rOchreRust, smoothstep(0.60, 0.90, rPitField) * 0.85);
+            // Blend procedural close-up rust cleanly with base texture's macro seam/rivet shading
+            float rMacroShade = clamp(rLuma / 0.075, 0.48, 1.38);
+            vec3 rDetailedRust = mix(diffuseColor.rgb, rProcRust * mix(0.78, 1.18, rMacroShade * 0.62), rClose * 0.88);
+
+            // Crisp tactile weathered-enamel grain & fine mineral speckle on painted steel (replaces soft blur!)
+            rPaintGrain =
+              (rn2 - 0.5) * 0.11 * rb2 +
+              (rn3 - 0.5) * 0.13 * rb3 +
+              (rn4 - 0.5) * 0.11 * rb4;
+            vec3 rPaintCol = diffuseColor.rgb;
+            float rReclaimedPaint = clamp(rBaseRust - rSharpRust, 0.0, 1.0) * rClose;
+            vec3 rCleanEnamel = vec3(0.24, 0.255, 0.255) * clamp(0.75 + rLuma * 2.1, 0.65, 1.25);
+            rPaintCol = mix(rPaintCol, rCleanEnamel, rReclaimedPaint * 0.82);
+            rPaintCol *= clamp(1.0 + rPaintGrain, 0.78, 1.22);
+            // Subtle warm iron-stain bleed + slightly lifted chalky primer lip along flaking edge
+            rPaintCol = mix(rPaintCol, vec3(0.16, 0.095, 0.055), rStainHalo * 0.34);
+            rPaintCol *= 1.0 + rPeelLip * 0.16;
+
+            diffuseColor.rgb = mix(rPaintCol, rDetailedRust, rSharpRust);
+            // Deepen shadowed crevice right underneath the flaking enamel rim
+            diffuseColor.rgb *= 1.0 - rUndercut * 0.45;
+
+            // Unified surface heightfield: raised flaking enamel coat > deeply pitted corroded steel!
+            float rPaintThickness = (1.0 - rSharpRust) * 0.72 + rPeelLip * 0.20;
+            float rRustRelief = (rMicroCrust * 0.85 - smoothstep(0.36, 0.08, rPitField) * 0.48) * rSharpRust;
+            float rPaintMicro = rPaintGrain * 0.48 * (1.0 - rSharpRust);
+            rTotalH = rPaintThickness + rRustRelief + rPaintMicro;
+          }`
         )
         .replace(
           '#include <roughnessmap_fragment>',
           `#include <roughnessmap_fragment>
-          roughnessFactor = clamp(roughnessFactor - rMicroH * mix(0.08, 0.18, rWarm), 0.28, 0.98);`
+          if (rClose > 0.005) {
+            float rRustRough = clamp(0.84 + (0.5 - rPitField) * 0.22, 0.68, 0.99);
+            float rPaintRough = clamp(roughnessFactor - rPaintGrain * 0.45 + rStainHalo * 0.18, 0.32, 0.92);
+            roughnessFactor = mix(roughnessFactor, mix(rPaintRough, rRustRough, rSharpRust), rClose * 0.90);
+          }`
+        )
+        .replace(
+          '#include <metalnessmap_fragment>',
+          `#include <metalnessmap_fragment>
+          if (rClose > 0.005) {
+            metalnessFactor = mix(metalnessFactor, mix(metalnessFactor, 0.04, rSharpRust), rClose * 0.85);
+          }`
         )
         .replace(
           '#include <normal_fragment_maps>',
           `#include <normal_fragment_maps>
-          // Screen-space procedural micro-pitted normal relief (crisp tactile rust pores up close, zero distance noise!)
-          float rBumpAmp = mix(0.06, 0.24, rWarm) * (rw1 * 0.45 + rw2 * 0.55);
-          vec3 rGrad = vec3(dFdx(rMicroH), dFdy(rMicroH), 0.0);
-          normal = normalize(normal - rGrad * (rBumpAmp * 26.0));`
+          // Exact Mikkelsen unparametrized surface-gradient bump relief (view-angle & scale invariant!)
+          if (rClose > 0.005) {
+            vec3 rSurfPos = -vViewPosition;
+            vec3 rSigmaX = dFdx(rSurfPos);
+            vec3 rSigmaY = dFdy(rSurfPos);
+            vec3 rR1 = cross(rSigmaY, normal);
+            vec3 rR2 = cross(normal, rSigmaX);
+            float rDet = dot(rSigmaX, rR1);
+            float rSign = rDet < 0.0 ? -1.0 : 1.0;
+            vec3 rSurfGrad = rSign * (dFdx(rTotalH) * rR1 + dFdy(rTotalH) * rR2) / max(abs(rDet), 1e-5);
+            float rBumpStrength = 0.0052 * rClose;
+            vec3 rPerturb = rSurfGrad * rBumpStrength;
+            float rPLen = length(rPerturb);
+            if (rPLen > 0.85) rPerturb *= 0.85 / rPLen;
+            normal = normalize(normal - rPerturb);
+          }`
         );
     };
     mat.customProgramCacheKey = () => cacheKey;
@@ -707,7 +798,7 @@ export function buildRocketTower(
       envMapIntensity: 0.56,
     })
   );
-  applyMicroRustDetail(hullMat, 'rocket_hull_micro_rust_v1');
+  applyMicroRustDetail(hullMat, 'rocket_hull_micro_rust_v3');
 
   const finTex = createWeatheredFinTextures(track);
   const rustFinMat = track(
@@ -722,7 +813,7 @@ export function buildRocketTower(
       envMapIntensity: 0.50,
     })
   );
-  applyMicroRustDetail(rustFinMat, 'rocket_fin_micro_rust_v1');
+  applyMicroRustDetail(rustFinMat, 'rocket_fin_micro_rust_v3');
 
   // Warm aged charcoal-bronze iron for spiral stairs, delicate handrails, window mullions & balcony struts
   const weatheredSteelMat = track(
