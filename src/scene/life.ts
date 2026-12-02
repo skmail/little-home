@@ -1004,16 +1004,27 @@ export function buildLifeAndAtmosphere(
 
   // 5 grazing & wandering sheep across upper meadow & sunlit castle pasture (natural, uncrowded!)
   // [homeX, homeZ, initYaw, scale, roamRadius]
-  const sheepSpecs: Array<[number, number, number, number, number]> = [
-    // Upper mill meadow pair (grazing peacefully beside the upper headrace leat!)
-    [0.65, -5.6, -0.5, 0.98, 0.28],
-    [-0.45, -3.5, 1.6, 0.94, 0.28],
-    // Right sunlit pasture below the castle crag
-    [5.85,  2.55,  2.3, 1.08, 0.35],
-    [6.60,  2.25, -1.1, 0.96, 0.32],
-    // Front-right meadow
-    [3.70,  5.30,  0.4, 1.04, 0.32],
-  ];
+  const sheepSpecs: Array<[number, number, number, number, number]> = isModern
+    ? [
+        // Upper meadow pair beside the continuous garden brook
+        [0.65, -5.6, -0.5, 0.98, 0.28],
+        [-0.45, -3.5, 1.6, 0.94, 0.28],
+        // Right sunlit meadow cleanly clear of the rocket stone steps & boulders!
+        [4.55,  4.15,  2.3, 1.08, 0.35],
+        [6.65,  3.85, -1.1, 0.96, 0.32],
+        // Front-right meadow
+        [3.70,  5.30,  0.4, 1.04, 0.32],
+      ]
+    : [
+        // Upper mill meadow pair (grazing peacefully beside the upper headrace leat!)
+        [0.65, -5.6, -0.5, 0.98, 0.28],
+        [-0.45, -3.5, 1.6, 0.94, 0.28],
+        // Right sunlit pasture below the castle crag
+        [5.85,  2.55,  2.3, 1.08, 0.35],
+        [6.60,  2.25, -1.1, 0.96, 0.32],
+        // Front-right meadow
+        [3.70,  5.30,  0.4, 1.04, 0.32],
+      ];
 
   // Single high-res SDF sheep build (halves startup SDF cost!) with per-instance animation attribute & fleece tint
   const sheepGeo = track(buildSculptedSheepGeometry(0.22, 0.04, 212));
