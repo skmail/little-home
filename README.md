@@ -8,6 +8,14 @@ Every mesh, PBR texture, shader, animation, sound effect, and chamber music note
 
 ![Little Home — Moonlit Night](docs/screenshot-night.png)
 
+### Modern Edition (`?scene=modern`)
+
+Cantilevered board-formed concrete green-roof residence with panoramic curved glazing, a weathered retro rocket tower with an iron chimney stove, an animated raven patrolling the roof ledges and island sky, cinematic aerial depth & 35mm halation, and optional first-person walk mode (`?scene=modern&control=first`).
+
+![Little Home Modern Edition — Daytime](docs/screenshot-modern-day.png)
+
+![Little Home Modern Edition — Moonlit Night](docs/screenshot-modern-night.png)
+
 ---
 
 ## Highlights
