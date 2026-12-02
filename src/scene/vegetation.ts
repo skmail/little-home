@@ -793,6 +793,8 @@ export function buildVegetation(
     if (isModern) {
       if (insideFootprint(x, z, LAYOUT.modernBuilding, 2.85, 2.62)) return false;
       if (insideFootprint(x, z, LAYOUT.rocket, 1.85, 1.85)) return false;
+      // Keep the rocket's curved fieldstone entry stairway cleanly free of shrubs & flowers!
+      if (x > 5.05 && x < 6.45 && z > 1.05 && z < 3.05) return false;
       if (distanceToPolyline(x, z, MODERN_BROOK).dist < 0.46) return false;
     } else {
       if (insideFootprint(x, z, LAYOUT.mainHouse, 1.2, 0.88)) return false;
