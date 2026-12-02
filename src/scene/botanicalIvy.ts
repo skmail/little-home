@@ -185,6 +185,71 @@ function appendVineTube(
   }
 }
 
+export function createBotanicalIvyLeafMaterial(
+  track: <T extends { dispose: () => void }>(obj: T) => T
+): THREE.MeshLambertMaterial {
+  const sunDir = new THREE.Vector3(...SCENE_PARAMS.lights.keyPosition).normalize();
+  const ivyLeafMat = track(new THREE.MeshLambertMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    side: THREE.DoubleSide,
+  }));
+  applyWindSway(ivyLeafMat, { amplitude: 0.014, flutter: 1.85, canopyMode: true });
+  const prevCompile = ivyLeafMat.onBeforeCompile;
+  ivyLeafMat.onBeforeCompile = (shader, renderer) => {
+    prevCompile(shader, renderer);
+    shader.uniforms.uIvySunDir = { value: sunDir };
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\nvarying vec2 vLeafUv;`)
+      .replace('#include <uv_vertex>', `#include <uv_vertex>\nvLeafUv = uv;`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>\nuniform vec3 uIvySunDir;\nvarying vec2 vLeafUv;`)
+      .replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+        {
+          // Per-pixel botanical English Ivy leaf venation with continuous fwidth AA (ZERO distance shimmer!)
+          float ax = abs(vLeafUv.x);
+          float ay = vLeafUv.y;
+          float fwU = max(fwidth(vLeafUv.x), 0.002);
+          float midribAA = 1.0 - smoothstep(0.08, 0.24, fwU);
+          float midW = max(0.085 * (1.0 - ay * 0.55), fwU * 1.1);
+          float midrib = (1.0 - smoothstep(0.0, midW, ax)) * smoothstep(0.98, 0.08, ay) * midribAA;
+          // Pinnate branching lateral veins angling outward from central midrib (pre-fract fwidth attenuated!)
+          float branchCoord = (ay - ax * 0.42) * 18.0;
+          float fwBranch = max(fwidth(branchCoord), 0.002);
+          float latAA = 1.0 - smoothstep(0.10, 0.26, fwBranch);
+          float latVein = pow(max(0.0, 1.0 - abs(fract(branchCoord) - 0.5) * 4.5), 2.5) * smoothstep(0.92, 0.15, ax) * smoothstep(0.08, 0.25, ay) * latAA;
+          // Basal palmate lobe vein reaching into each lateral lobe
+          float lobeDist = abs((ay - 0.14) - ax * 0.22);
+          float lobeW = max(0.065, fwU * 1.1);
+          float lobeVein = (1.0 - smoothstep(0.0, lobeW, lobeDist)) * smoothstep(0.95, 0.08, ax) * midribAA;
+          float veinMask = clamp(midrib * 0.95 + lobeVein * 0.72 + latVein * 0.40, 0.0, 1.0);
+          // Pale cream-lime botanical veins contrasting crisply against deep glossy dark-emerald leaf tissue!
+          vec3 veinCol = diffuseColor.rgb * vec3(1.55, 1.65, 1.25) + vec3(0.035, 0.048, 0.012);
+          diffuseColor.rgb = mix(diffuseColor.rgb, veinCol, veinMask * 0.65);
+          // Subtle darkened waxy leaf margin & shaded basal notch
+          float edgeRim = smoothstep(0.70, 1.0, max(ax, ay));
+          diffuseColor.rgb *= mix(1.0, 0.78, edgeRim * 0.55);
+        }`
+      )
+      .replace(
+        '#include <lights_fragment_end>',
+        `#include <lights_fragment_end>
+        {
+          // Restrained, natural backlit chlorophyll translucency (never blows out into neon lime!)
+          vec3 vDir = normalize(vViewPosition);
+          vec3 wSun = normalize((viewMatrix * vec4(uIvySunDir, 0.0)).xyz);
+          float sss = pow(clamp(dot(vDir, -wSun) * 0.5 + 0.5, 0.0, 1.0), 3.0) * 0.14
+                    + clamp(dot(-normal, wSun), 0.0, 1.0) * 0.08;
+          reflectedLight.directDiffuse += diffuseColor.rgb * vec3(0.65, 0.95, 0.18) * sss;
+        }`
+      );
+  };
+  ivyLeafMat.customProgramCacheKey = () => 'botanical_ivy_veined_v2';
+  return ivyLeafMat;
+}
+
 /**
  * Builds the castle's botanical English Ivy system in ONLY 2 DRAW CALLS:
  * 1. Merged gnarled 3D woody vine stems & forked tendrils hugging the stone walls
@@ -354,65 +419,7 @@ export function buildCastleBotanicalIvy(
 
   // 2. Instanced 3D miniature sculpted veined waxy English Ivy leaves (1 draw call!)
   const sprigGeo = track(createBotanicalIvySprigGeo());
-  const sunDir = new THREE.Vector3(...SCENE_PARAMS.lights.keyPosition).normalize();
-  const ivyLeafMat = track(new THREE.MeshLambertMaterial({
-    color: 0xffffff,
-    vertexColors: true,
-    side: THREE.DoubleSide,
-  }));
-  applyWindSway(ivyLeafMat, { amplitude: 0.014, flutter: 1.85, canopyMode: true });
-  const prevCompile = ivyLeafMat.onBeforeCompile;
-  ivyLeafMat.onBeforeCompile = (shader, renderer) => {
-    prevCompile(shader, renderer);
-    shader.uniforms.uIvySunDir = { value: sunDir };
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', `#include <common>\nvarying vec2 vLeafUv;`)
-      .replace('#include <uv_vertex>', `#include <uv_vertex>\nvLeafUv = uv;`);
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>\nuniform vec3 uIvySunDir;\nvarying vec2 vLeafUv;`)
-      .replace(
-        '#include <map_fragment>',
-        `#include <map_fragment>
-        {
-          // Per-pixel botanical English Ivy leaf venation with continuous fwidth AA (ZERO distance shimmer!)
-          float ax = abs(vLeafUv.x);
-          float ay = vLeafUv.y;
-          float fwU = max(fwidth(vLeafUv.x), 0.002);
-          float midribAA = 1.0 - smoothstep(0.08, 0.24, fwU);
-          float midW = max(0.085 * (1.0 - ay * 0.55), fwU * 1.1);
-          float midrib = (1.0 - smoothstep(0.0, midW, ax)) * smoothstep(0.98, 0.08, ay) * midribAA;
-          // Pinnate branching lateral veins angling outward from central midrib (pre-fract fwidth attenuated!)
-          float branchCoord = (ay - ax * 0.42) * 18.0;
-          float fwBranch = max(fwidth(branchCoord), 0.002);
-          float latAA = 1.0 - smoothstep(0.10, 0.26, fwBranch);
-          float latVein = pow(max(0.0, 1.0 - abs(fract(branchCoord) - 0.5) * 4.5), 2.5) * smoothstep(0.92, 0.15, ax) * smoothstep(0.08, 0.25, ay) * latAA;
-          // Basal palmate lobe vein reaching into each lateral lobe
-          float lobeDist = abs((ay - 0.14) - ax * 0.22);
-          float lobeW = max(0.065, fwU * 1.1);
-          float lobeVein = (1.0 - smoothstep(0.0, lobeW, lobeDist)) * smoothstep(0.95, 0.08, ax) * midribAA;
-          float veinMask = clamp(midrib * 0.95 + lobeVein * 0.72 + latVein * 0.40, 0.0, 1.0);
-          // Pale cream-lime botanical veins contrasting crisply against deep glossy dark-emerald leaf tissue!
-          vec3 veinCol = diffuseColor.rgb * vec3(1.55, 1.65, 1.25) + vec3(0.035, 0.048, 0.012);
-          diffuseColor.rgb = mix(diffuseColor.rgb, veinCol, veinMask * 0.65);
-          // Subtle darkened waxy leaf margin & shaded basal notch
-          float edgeRim = smoothstep(0.70, 1.0, max(ax, ay));
-          diffuseColor.rgb *= mix(1.0, 0.78, edgeRim * 0.55);
-        }`
-      )
-      .replace(
-        '#include <lights_fragment_end>',
-        `#include <lights_fragment_end>
-        {
-          // Restrained, natural backlit chlorophyll translucency (never blows out into neon lime!)
-          vec3 vDir = normalize(vViewPosition);
-          vec3 wSun = normalize((viewMatrix * vec4(uIvySunDir, 0.0)).xyz);
-          float sss = pow(clamp(dot(vDir, -wSun) * 0.5 + 0.5, 0.0, 1.0), 3.0) * 0.14
-                    + clamp(dot(-normal, wSun), 0.0, 1.0) * 0.08;
-          reflectedLight.directDiffuse += diffuseColor.rgb * vec3(0.65, 0.95, 0.18) * sss;
-        }`
-      );
-  };
-  ivyLeafMat.customProgramCacheKey = () => 'botanical_ivy_veined_v2';
+  const ivyLeafMat = createBotanicalIvyLeafMaterial(track);
 
   const sprigInst = new THREE.InstancedMesh(sprigGeo, ivyLeafMat, sprigs.length);
   sprigInst.name = 'castleIvySculptedLeaves';
