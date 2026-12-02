@@ -181,7 +181,24 @@ async function assembleBuiltScene(
   camera.position.set(...SCENE_PARAMS.camera.position);
   camera.lookAt(...SCENE_PARAMS.camera.target);
 
-  const L = SCENE_PARAMS.lights;
+  const L = isModern
+    ? {
+        keyColor: 0xffe2b4,
+        keyIntensity: 5.8,
+        keyPosition: [16.4, 15.4, -2.4] as [number, number, number],
+        hemiSky: 0x9ec0de,
+        hemiGround: 0x16170f,
+        hemiIntensity: 0.31,
+        fillColor: 0x9ab8d8,
+        fillIntensity: 0.44,
+        fillPosition: [-10.5, 7.2, 14.5] as [number, number, number],
+        bounceColor: 0xffd6a6,
+        bounceIntensity: 0.38,
+        bouncePosition: [9.0, 3.2, 13.5] as [number, number, number],
+        envIntensity: 0.19,
+      }
+    : SCENE_PARAMS.lights;
+  scene.environmentIntensity = L.envIntensity;
   const hemi = new THREE.HemisphereLight(L.hemiSky, L.hemiGround, L.hemiIntensity);
   scene.add(hemi);
 
@@ -346,7 +363,24 @@ function assembleBuiltSceneSync(
   camera.position.set(...SCENE_PARAMS.camera.position);
   camera.lookAt(...SCENE_PARAMS.camera.target);
 
-  const L = SCENE_PARAMS.lights;
+  const L = isModern
+    ? {
+        keyColor: 0xffe2b4,
+        keyIntensity: 5.8,
+        keyPosition: [16.4, 15.4, -2.4] as [number, number, number],
+        hemiSky: 0x9ec0de,
+        hemiGround: 0x16170f,
+        hemiIntensity: 0.31,
+        fillColor: 0x9ab8d8,
+        fillIntensity: 0.44,
+        fillPosition: [-10.5, 7.2, 14.5] as [number, number, number],
+        bounceColor: 0xffd6a6,
+        bounceIntensity: 0.38,
+        bouncePosition: [9.0, 3.2, 13.5] as [number, number, number],
+        envIntensity: 0.19,
+      }
+    : SCENE_PARAMS.lights;
+  scene.environmentIntensity = L.envIntensity;
   const hemi = new THREE.HemisphereLight(L.hemiSky, L.hemiGround, L.hemiIntensity);
   scene.add(hemi);
 
@@ -501,7 +535,23 @@ function createLightingController(parts: {
     disposables,
     isModern,
   } = parts;
-  const L = SCENE_PARAMS.lights;
+  const L = isModern
+    ? {
+        keyColor: 0xffe2b4,
+        keyIntensity: 5.8,
+        keyPosition: [16.4, 15.4, -2.4] as [number, number, number],
+        hemiSky: 0x9ec0de,
+        hemiGround: 0x16170f,
+        hemiIntensity: 0.31,
+        fillColor: 0x9ab8d8,
+        fillIntensity: 0.44,
+        fillPosition: [-10.5, 7.2, 14.5] as [number, number, number],
+        bounceColor: 0xffd6a6,
+        bounceIntensity: 0.38,
+        bouncePosition: [9.0, 3.2, 13.5] as [number, number, number],
+        envIntensity: 0.19,
+      }
+    : SCENE_PARAMS.lights;
 
   // =========================================================================
   // CINEMA EASED DAY <-> SUNSET <-> MOONLIT NIGHT LIGHTING CONTROLLER

@@ -44,16 +44,16 @@ function heightToNormalCanvas(heights: Float32Array, size: number, strength: num
 }
 
 /**
- * Generates high-detail 1024x1024 architectural board-formed concrete PBR maps:
- *   - Albedo: warm limestone-grey cast concrete with timber formwork plank grain, recessed vertical butt seams,
- *     conical tie-rod holes with subtle weathering halos, mineral aggregate pores & rainwater drip patina.
- *   - NormalMap: true tangent-space Sobel normal map (crisp board seams, wood imprint, tie holes, aggregate pitting).
- *   - RoughnessMap: matte rough micro-pitting vs smoother troweled/form-pressed mineral streaks.
+ * Generates silky-smooth fair-faced architectural cast concrete PBR maps matched to reference_modern.jpg:
+ *   - Albedo: pale warm alabaster/limestone architectural concrete (#d8d4cb .. #e6e2da) with soft silky
+ *     mineral clouding, whisper-faint formwork panel seams & delicate subtle tie-rod dimples (ZERO harsh grit!)
+ *   - NormalMap: gentle low-amplitude tangent-space relief so concrete reads smooth, architectural & clean.
+ *   - RoughnessMap: soft satin-matte architectural cast finish (0.72..0.82).
  */
 function createBoardConcreteTextures(
   track: <T extends { dispose: () => void }>(obj: T) => T
 ): { map: THREE.CanvasTexture; normalMap: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture } {
-  const size = 512; // crisp tiled at uvScale=0.68 -> ~750px/m effective architectural resolution with <80ms gen time!
+  const size = 512;
   const colCanvas = document.createElement('canvas');
   colCanvas.width = size;
   colCanvas.height = size;
@@ -68,18 +68,17 @@ function createBoardConcreteTextures(
 
   const heights = new Float32Array(size * size);
 
-  const plankCount = 8;
-  const plankH = size / plankCount;
+  // Broad architectural cast-in-place panel courses (4 large smooth panels, NOT busy wood planks!)
+  const panelCount = 4;
+  const panelH = size / panelCount;
 
   for (let y = 0; y < size; y++) {
-    const plankIdx = Math.floor(y / plankH);
-    const localY = (y % plankH) / plankH;
+    const panelIdx = Math.floor(y / panelH);
+    const localY = (y % panelH) / panelH;
     const seamDist = Math.min(localY, 1 - localY);
-    const hSeam = 1.0 - smoothstep(0.0, 0.028, seamDist);
-    // Subtle per-plank offset and tone shift
-    const plankHash = (((Math.sin(plankIdx * 12.9898 + 4.1) * 43758.5453) % 1) + 1) % 1;
-    const plankShift = (plankIdx % 2) * 0.5 + (plankHash - 0.5) * 0.14;
-    const plankRelief = (plankHash - 0.5) * 0.055;
+    const hSeam = 1.0 - smoothstep(0.0, 0.012, seamDist);
+    const panelHash = (((Math.sin(panelIdx * 12.9898 + 4.1) * 43758.5453) % 1) + 1) % 1;
+    const panelShift = (panelIdx % 2) * 0.5;
 
     for (let x = 0; x < size; x++) {
       const u = x / size;
@@ -89,60 +88,41 @@ function createBoardConcreteTextures(
       const cu = Math.cos(au), su = Math.sin(au);
       const cv = Math.cos(av), sv = Math.sin(av);
 
-      // Multi-scale tile-seamless architectural cast concrete noise
-      const macro = fbm2D(cu * 1.4 + cv * 0.6 + 3.1, su * 1.4 + sv * 0.6 - 1.9, 3, 41);
-      const mid = fbm2D(cu * 4.2 - sv * 2.0 + 7.2, su * 4.2 + cv * 2.0 + 2.4, 3, 73);
-      // Horizontal wood formwork grain imprinted into the cast concrete!
-      const woodGrain = fbm2D(cu * 1.8 + plankIdx * 2.7, localY * 5.5 + plankIdx * 4.1 + su * 0.5, 2, 193);
-      // Vertical mineral rainwater weathering streaks
-      const rainStreak = fbm2D(cu * 8.5 + 1.3, sv * 1.1 + 5.7, 2, 137);
-      // Fine aggregate speckle & tiny air-bubble bugholes
-      const fine = fbm2D(cu * 15.0 + cv * 7.0, su * 15.0 + sv * 7.0, 2, 109);
-      const bugHole = smoothstep(0.83, 0.91, fine);
+      // Soft silky troweled architectural concrete clouding (low contrast, painterly mineral blend)
+      const macro = fbm2D(cu * 1.2 + cv * 0.6 + 3.1, su * 1.2 + sv * 0.6 - 1.9, 3, 41);
+      const mid = fbm2D(cu * 3.2 - sv * 1.6 + 7.2, su * 3.2 + cv * 1.6 + 2.4, 3, 73);
+      const fine = fbm2D(cu * 11.0 + cv * 5.0, su * 11.0 + sv * 5.0, 2, 109);
+      const rainWash = fbm2D(cu * 5.5 + 1.3, sv * 0.9 + 5.7, 2, 137);
 
-      // Vertical staggered board butt-joint seams
-      const buttPhase = ((u * 2.0 + plankShift) % 1.0 + 1.0) % 1.0;
-      const vSeam = 1.0 - smoothstep(0.0, 0.011, Math.min(buttPhase, 1.0 - buttPhase));
+      // Whisper-subtle vertical panel joint
+      const buttPhase = ((u * 2.0 + panelShift) % 1.0 + 1.0) % 1.0;
+      const vSeam = 1.0 - smoothstep(0.0, 0.006, Math.min(buttPhase, 1.0 - buttPhase));
 
-      // Recessed architectural cone tie-rod holes (2 per board course) with subtle damp halo
-      const tieU = (((u * 2.0 + (plankIdx % 2) * 0.5 + 0.25) % 1.0) + 1.0) % 1.0 - 0.5;
+      // Delicate subtle architectural tie-rod dimples (small & understated)
+      const tieU = (((u * 2.0 + (panelIdx % 2) * 0.5 + 0.25) % 1.0) + 1.0) % 1.0 - 0.5;
       const tieV = localY - 0.5;
-      const tieR = Math.hypot(tieU * 2.0, tieV * 0.55);
-      const tieHole = 1.0 - smoothstep(0.016, 0.036, tieR);
-      const tieHalo = (1.0 - smoothstep(0.030, 0.095, tieR)) * (1.0 - tieHole);
+      const tieR = Math.hypot(tieU * 2.0, tieV * 0.95);
+      const tieHole = 1.0 - smoothstep(0.010, 0.024, tieR);
 
-      const seamMask = Math.max(hSeam, vSeam * 0.72);
-      // Warm architectural exposed concrete (#a8a092 .. #c6beb0)
-      let shade = 0.69 + (macro - 0.5) * 0.16 + (mid - 0.5) * 0.085 + (woodGrain - 0.5) * 0.055;
-      shade += (plankHash - 0.5) * 0.055;
-      shade -= (rainStreak - 0.45) * 0.05;
-      shade -= seamMask * 0.16;
-      shade -= tieHole * 0.28 + tieHalo * 0.05;
-      shade -= bugHole * 0.15;
+      const seamMask = Math.max(hSeam, vSeam * 0.65);
+      // Smooth architectural fair-faced warm-grey concrete (#c9c4bb .. #dbd6ce) with rich velvety midtones!
+      let shade = 0.77 + (macro - 0.5) * 0.12 + (mid - 0.5) * 0.05 + (fine - 0.5) * 0.025;
+      shade += (panelHash - 0.5) * 0.024;
+      shade -= (rainWash - 0.5) * 0.036;
+      shade -= seamMask * 0.055;
+      shade -= tieHole * 0.10;
 
-      // Subtle cool-mineral vs warm-limestone mottling
-      const warmShift = (macro - 0.5) * 0.04;
-      const r = Math.max(0, Math.min(255, Math.round(shade * (238 + warmShift * 40))));
-      const g = Math.max(0, Math.min(255, Math.round(shade * (229 + warmShift * 20))));
-      const b = Math.max(0, Math.min(255, Math.round(shade * (214 - warmShift * 25))));
+      const warmShift = (macro - 0.5) * 0.025;
+      const r = Math.max(0, Math.min(255, Math.round(shade * (244 + warmShift * 26))));
+      const g = Math.max(0, Math.min(255, Math.round(shade * (238 + warmShift * 14))));
+      const b = Math.max(0, Math.min(255, Math.round(shade * (226 - warmShift * 16))));
 
-      const hVal =
-        0.58 +
-        plankRelief +
-        (mid - 0.5) * 0.14 +
-        (woodGrain - 0.5) * 0.10 +
-        (fine - 0.5) * 0.09 -
-        seamMask * 0.34 -
-        tieHole * 0.48 -
-        bugHole * 0.26;
+      const hVal = 0.56 + (mid - 0.5) * 0.06 + (fine - 0.5) * 0.04 - seamMask * 0.16 - tieHole * 0.22;
       heights[y * size + x] = Math.max(0, Math.min(1, hVal));
 
       const rough = Math.max(
         0,
-        Math.min(
-          255,
-          Math.round((0.80 + (macro - 0.5) * 0.12 + (fine - 0.5) * 0.08 + seamMask * 0.12 + bugHole * 0.14) * 255)
-        )
+        Math.min(255, Math.round((0.74 + (macro - 0.5) * 0.08 + (fine - 0.5) * 0.05 + seamMask * 0.08) * 255))
       );
 
       const idx = (y * size + x) * 4;
@@ -160,7 +140,7 @@ function createBoardConcreteTextures(
 
   cCtx.putImageData(cImg, 0, 0);
   rCtx.putImageData(rImg, 0, 0);
-  const normCanvas = heightToNormalCanvas(heights, size, 2.8);
+  const normCanvas = heightToNormalCanvas(heights, size, 1.35);
 
   const prep = (canvas: HTMLCanvasElement, srgb: boolean) => {
     const tex = track(new THREE.CanvasTexture(canvas));
@@ -401,28 +381,28 @@ export function buildModernBuilding(
   const concTex = createBoardConcreteTextures(track);
   const concreteMat = track(
     new THREE.MeshStandardMaterial({
-      color: 0xdcd4c7,
+      color: 0xd0cbc2,
       map: concTex.map,
       normalMap: concTex.normalMap,
-      normalScale: new THREE.Vector2(0.82, 0.82),
+      normalScale: new THREE.Vector2(0.30, 0.30),
       roughnessMap: concTex.roughnessMap,
-      roughness: 0.96,
-      metalness: 0.03,
-      envMapIntensity: 0.44,
+      roughness: 0.90,
+      metalness: 0.02,
+      envMapIntensity: 0.46,
     })
   );
 
-  // Deeper weathered architectural concrete for foundation piers, diagonal struts & culvert arch
+  // Softly shaded architectural concrete for lower foundation piers, diagonal struts & culvert arch
   const darkConcreteMat = track(
     new THREE.MeshStandardMaterial({
-      color: 0x999286,
+      color: 0xa29c92,
       map: concTex.map,
       normalMap: concTex.normalMap,
-      normalScale: new THREE.Vector2(0.95, 0.95),
+      normalScale: new THREE.Vector2(0.36, 0.36),
       roughnessMap: concTex.roughnessMap,
-      roughness: 0.98,
-      metalness: 0.03,
-      envMapIntensity: 0.36,
+      roughness: 0.92,
+      metalness: 0.02,
+      envMapIntensity: 0.38,
     })
   );
 
@@ -470,33 +450,33 @@ export function buildModernBuilding(
     })
   );
 
-  // Warm illuminated architectural honey-oak plank flooring (normalMap + roughnessMap + cozy warm radiance!)
+  // Warm illuminated architectural honey-oak plank flooring (luminous golden-honey warmth matching reference!)
   const interiorWoodMat = track(
     new THREE.MeshStandardMaterial({
-      color: 0xf4c884,
+      color: 0xfad292,
       map: oakTex.map,
       normalMap: oakTex.normalMap,
-      normalScale: new THREE.Vector2(0.55, 0.55),
+      normalScale: new THREE.Vector2(0.42, 0.42),
       roughnessMap: oakTex.roughnessMap,
-      roughness: 0.66,
-      emissive: new THREE.Color(0xeb9e3e),
+      roughness: 0.60,
+      emissive: new THREE.Color(0xf6b252),
       emissiveMap: oakTex.map,
-      emissiveIntensity: 0.72,
+      emissiveIntensity: 1.05,
       metalness: 0.04,
-      envMapIntensity: 0.35,
+      envMapIntensity: 0.38,
     })
   );
 
-  // Warm architectural interior plaster walls with indirect ceiling-cove wash gradient!
+  // Warm architectural interior plaster walls with creamy sunlit cove glow!
   const wallTex = createInteriorWallTexture(track);
   const interiorWallMat = track(
     new THREE.MeshStandardMaterial({
-      color: 0xffe4b8,
+      color: 0xffebc6,
       map: wallTex,
-      emissive: new THREE.Color(0xf0a64c),
+      emissive: new THREE.Color(0xf8be68),
       emissiveMap: wallTex,
-      emissiveIntensity: 0.78,
-      roughness: 0.82,
+      emissiveIntensity: 1.08,
+      roughness: 0.80,
       metalness: 0.02,
     })
   );
@@ -632,17 +612,11 @@ export function buildModernBuilding(
   ) => {
     const soilY = copingTopY - 0.095;
     addBox(x0, slabBotY, z0, x1, soilY - 0.01, z1, concreteMat);
-    // 4 concrete parapet walls
-    addBox(x0, soilY - 0.01, z0, x1, copingTopY - 0.018, z0 + lipT, concreteMat);
-    addBox(x0, soilY - 0.01, z1 - lipT, x1, copingTopY - 0.018, z1, concreteMat);
-    addBox(x0, soilY - 0.01, z0 + lipT, x0 + lipT, copingTopY - 0.018, z1 - lipT, concreteMat);
-    addBox(x1 - lipT, soilY - 0.01, z0 + lipT, x1, copingTopY - 0.018, z1 - lipT, concreteMat);
-    // Crisp dark anodized aluminum coping cap drip-edge flashing along all 4 parapet rims!
-    const capO = 0.008;
-    addBox(x0 - capO, copingTopY - 0.018, z0 - capO, x1 + capO, copingTopY + 0.004, z0 + lipT + 0.006, steelMat);
-    addBox(x0 - capO, copingTopY - 0.018, z1 - lipT - 0.006, x1 + capO, copingTopY + 0.004, z1 + capO, steelMat);
-    addBox(x0 - capO, copingTopY - 0.018, z0 + lipT + 0.006, x0 + lipT + 0.006, copingTopY + 0.004, z1 - lipT - 0.006, steelMat);
-    addBox(x1 - lipT - 0.006, copingTopY - 0.018, z0 + lipT + 0.006, x1 + capO, copingTopY + 0.004, z1 - lipT - 0.006, steelMat);
+    // 4 clean pale fair-faced architectural concrete parapet walls right to the crisp top coping edge!
+    addBox(x0, soilY - 0.01, z0, x1, copingTopY, z0 + lipT, concreteMat);
+    addBox(x0, soilY - 0.01, z1 - lipT, x1, copingTopY, z1, concreteMat);
+    addBox(x0, soilY - 0.01, z0 + lipT, x0 + lipT, copingTopY, z1 - lipT, concreteMat);
+    addBox(x1 - lipT, soilY - 0.01, z0 + lipT, x1, copingTopY, z1 - lipT, concreteMat);
     // Recessed dark soil bed
     addBox(x0 + lipT + 0.004, soilY - 0.01, z0 + lipT + 0.004, x1 - lipT - 0.004, soilY + 0.025, z1 - lipT - 0.004, roofSoilMat, false, true);
     greenBeds.push({
@@ -783,9 +757,8 @@ export function buildModernBuilding(
   // 2. LOWER-LEFT GROUND FLOOR VOLUME + FOUNDATION PLINTH + CORRUGATED CULVERT ARCH
   // =========================================================================
   addBox(-1.95, -0.85, -1.45, 0.25, 0.20, 0.84, darkConcreteMat);
-  // Thick cantilevered lower-floor concrete floor slab + subtle metal drip edge
+  // Thick cantilevered lower-floor concrete floor slab
   addBox(-2.12, 0.16, -1.64, 0.38, 0.34, 1.00, concreteMat);
-  addBox(-2.13, 0.145, -1.65, 0.39, 0.165, 1.01, steelMat);
   // Signature thick vertical concrete structural corner pier at front-center corner (-X / +Z)
   addBox(-2.12, 0.34, 0.62, -1.72, 1.38, 1.00, concreteMat);
   addBox(-2.08, -0.75, 0.64, -1.74, 0.16, 0.96, darkConcreteMat);
@@ -889,7 +862,6 @@ export function buildModernBuilding(
   );
   // Concrete planter box ledge along front-right edge of level 2
   addBox(-1.58, 1.56, 0.94, 0.25, 1.76, 1.18, concreteMat);
-  addBox(-1.585, 1.752, 0.935, 0.255, 1.772, 1.185, steelMat); // thin planter rim flashing
   addBox(-1.50, 1.70, 0.98, 0.18, 1.78, 1.14, roofSoilMat, false, true);
   // Dark anodized fascia band + subtle underside linear soffit wash
   addBox(-2.36, 2.46, -2.00, 0.62, 2.60, 1.22, steelMat);
@@ -1140,8 +1112,8 @@ export function buildModernBuilding(
     group,
     setNight: (nightE: number) => {
       nightAmt = nightE;
-      interiorWoodMat.emissiveIntensity = 0.72 + nightE * 1.45;
-      interiorWallMat.emissiveIntensity = 0.78 + nightE * 1.35;
+      interiorWoodMat.emissiveIntensity = 1.05 + nightE * 1.25;
+      interiorWallMat.emissiveIntensity = 1.08 + nightE * 1.18;
       lowerInteriorMat.emissiveIntensity = 0.18 + nightE * 0.72;
       downlightMat.emissiveIntensity = 2.1 + nightE * 3.0;
       livingLight.intensity = 0.55 + nightE * 3.8;
