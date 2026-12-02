@@ -1054,9 +1054,14 @@ export function createFirstPersonController(
 
     const torsoY = feetPos.y + (crouch ? 0.22 : 0.30);
     WIND_UNIFORMS.uPlayerActive.value = 1.0;
-    WIND_UNIFORMS.uPlayerPos.value.set(feetPos.x, torsoY, feetPos.z);
-    const trailLerp = 1 - Math.exp(-safeDt * 4.2);
-    WIND_UNIFORMS.uPlayerTrailPos.value.lerp(WIND_UNIFORMS.uPlayerPos.value, trailLerp);
+    // Exponentially damp both primary and trailing wake positions (2-pole spring feel, zero micro-jitter!)
+    const primaryLerp = 1 - Math.exp(-safeDt * 14.0);
+    const pNow = WIND_UNIFORMS.uPlayerPos.value;
+    pNow.x += (feetPos.x - pNow.x) * primaryLerp;
+    pNow.y += (torsoY - pNow.y) * primaryLerp;
+    pNow.z += (feetPos.z - pNow.z) * primaryLerp;
+    const trailLerp = 1 - Math.exp(-safeDt * 3.2);
+    WIND_UNIFORMS.uPlayerTrailPos.value.lerp(pNow, trailLerp);
     WIND_UNIFORMS.uPlayerVel.value.set(smoothVel.x, horizSpeed, smoothVel.z);
 
     foliageSensor.sample(feetPos.x, torsoY, feetPos.z, foliageContact);
