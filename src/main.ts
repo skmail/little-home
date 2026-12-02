@@ -155,7 +155,12 @@ const renderPass = new WaterBackdropRenderPass(built.scene, built.camera);
 composer.addPass(renderPass);
 
 // Unreal Engine–style half/quarter-res depth lighting pass (dual-radius GTAO + bilateral denoise + 1-bounce SSGI)
-const unrealDepthPass = new UnrealDepthLightingPass(built.camera, SCENE_PARAMS.lights.keyPosition);
+const initSunPos: [number, number, number] = [
+  built.keyLight.position.x,
+  built.keyLight.position.y,
+  built.keyLight.position.z,
+];
+const unrealDepthPass = new UnrealDepthLightingPass(built.camera, initSunPos);
 composer.addPass(unrealDepthPass);
 
 // Depth-of-field lens (see lens.ts): three half-res passes make the bokeh blur; the grade pass
@@ -181,6 +186,7 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
     uExposure: { value: SCENE_PARAMS.tone.exposure },
     uVignette: { value: isCapture ? 0.0 : isFirstPerson ? 0.08 : 0.14 },
     uLiveOptics: { value: isCapture ? 0.0 : 1.0 },
+    uModernLook: { value: sceneVariant === 'modern' ? 1.0 : 0.0 },
     uDofScale: { value: isFirstPerson ? 0.0 : 1.0 },
     uTime: { value: 0.0 },
     uNight: { value: 0.0 },
@@ -203,6 +209,7 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
     uniform float uExposure;
     uniform float uVignette;
     uniform float uLiveOptics;
+    uniform float uModernLook;
     uniform float uDofScale;
     uniform float uTime;
     uniform float uNight;
@@ -326,41 +333,43 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
       float contactMask = (1.0 - smoothstep(8.75, 9.85, rXZ)) * (1.0 - smoothstep(uCamFar * 0.85, uCamFar * 0.95, viewZ));
 
       // 0. Zero-Fetch Focus-Gated FidelityFX CAS Micro-Sharpening (reuses FXAA's 4 pre-fetched neighbors -> 0 extra taps!)
-      float focusSharpMask = (1.0 - smoothstep(uTexelSize.y * 0.35, uTexelSize.y * 2.0, abs(pixelCoc))) * dioramaMask * uLiveOptics;
+      float focusSharpMask = (1.0 - smoothstep(uTexelSize.y * 0.35, uTexelSize.y * 2.0, abs(pixelCoc))) * dioramaMask * max(uLiveOptics, uModernLook * 0.85);
       if (focusSharpMask > 0.02) {
         vec3 mn = min(col, min(min(rgbNW, rgbNE), min(rgbSW, rgbSE)));
         vec3 mx = max(col, max(max(rgbNW, rgbNE), max(rgbSW, rgbSE)));
         vec3 amp = sqrt(clamp(min(mn, max(vec3(0.0), 2.0 - mx)) / max(mx, vec3(1e-4)), 0.0, 1.0));
-        vec3 wCas = amp * (-0.135);
-        vec3 casCol = clamp((col + (rgbNW + rgbNE + rgbSW + rgbSE) * wCas) / max(vec3(1.0) + 4.0 * wCas, vec3(0.25)), mn * 0.85, mx * 1.15);
-        col = mix(col, casCol, focusSharpMask * 0.72);
+        vec3 wCas = amp * mix(-0.135, -0.175, uModernLook);
+        vec3 casCol = clamp((col + (rgbNW + rgbNE + rgbSW + rgbSE) * wCas) / max(vec3(1.0) + 4.0 * wCas, vec3(0.25)), mn * 0.84, mx * 1.16);
+        col = mix(col, casCol, focusSharpMask * mix(0.72, 0.82, uModernLook));
       }
 
       // 1. Colored Multi-Bounce GTAO + Razor-Crisp Screen-Space Contact Shadows (Micro-Shadows)
       vec3 aoSample = texture2D(tUnrealAO, vUv).rgb;
       float rawAO = aoSample.r;
       float rawCS = aoSample.b;
-      float aoStrength = mix(0.50, 0.92, dioramaMask) * contactMask;
-      float ao = mix(1.0, rawAO, aoStrength);
+      // Modern ultra-real mode deepens structural overhangs, cantilevers, foliage cavities & footing contacts!
+      float aoBase = mix(rawAO, pow(clamp(rawAO, 0.0, 1.0), 1.18), uModernLook);
+      float aoStrength = mix(0.50, mix(0.92, 0.98, uModernLook), dioramaMask) * contactMask;
+      float ao = mix(1.0, aoBase, aoStrength);
       vec3 albedoProxy = clamp(col / (col + 0.48), 0.04, 0.92);
       vec3 mbAO = unrealMultiBounceAO(ao, albedoProxy);
-      vec3 cavityTint = mix(vec3(0.84, 0.91, 1.08), vec3(1.0), smoothstep(0.28, 0.92, ao));
+      vec3 cavityTint = mix(mix(vec3(0.84, 0.91, 1.08), vec3(0.76, 0.86, 1.10), uModernLook), vec3(1.0), smoothstep(0.26, 0.92, ao));
 
-      // Strong crisp micro-shadows deepen grass tufts, ferns, stones, barrels, sheep hooves & wheel paddles!
+      // Strong crisp micro-shadows deepen grass tufts, ferns, stones, architectural reveals & overhangs!
       // Smoothly fade across twilight crossover (uNight ~ 0.5) so Contact Shadows never flip sides abruptly!
       float twilightFade = smoothstep(0.03, 0.16, abs(uNight - 0.5));
-      float csStrength = 0.62 * contactMask * (1.0 - uNight * 0.25) * twilightFade;
+      float csStrength = mix(0.62, 0.74, uModernLook) * contactMask * (1.0 - uNight * 0.25) * twilightFade;
       float contactShad = mix(1.0, rawCS, csStrength);
-      vec3 contactTint = mix(vec3(0.84, 0.91, 1.07), vec3(1.0), contactShad);
+      vec3 contactTint = mix(mix(vec3(0.84, 0.91, 1.07), vec3(0.78, 0.88, 1.09), uModernLook), vec3(1.0), contactShad);
       col *= mbAO * cavityTint * contactShad * contactTint;
 
-      // 2. Shadow-Safe 1-Bounce SSGI Color Bleed (strictly guarded in Day so dark shadows stay rich; cozy warm bounce at Night!)
+      // 2. Shadow-Safe 1-Bounce SSGI Color Bleed + Local Photographic Micro-Contrast Relief (Modern)
       vec3 gi = texture2D(tUnrealGI, vUv).rgb;
       float shadowGuard = smoothstep(0.45, 0.92, ao) * smoothstep(0.55, 0.95, contactShad);
-      float giGain = mix(0.055 * shadowGuard, 0.36, uNight);
+      float giGain = mix(mix(0.055, 0.085, uModernLook) * shadowGuard, 0.36, uNight);
       col += gi * albedoProxy * (giGain * dioramaMask + 0.04 * uNight * (contactMask - dioramaMask));
 
-      // 3. Depth-Layered ExponentialHeightFog & Directional Sun In-Scattering
+      // 3. Depth-Layered Aerial Perspective, Valley Mist & Directional Golden-Hour Sun In-Scattering
       float depthNear = max(vFocusBand.z - 6.8, 1.0);
       float depthSpan = smoothstep(depthNear, depthNear + 18.5, viewZ);
       float heightFog = exp(-max(worldPos.y - 0.35, 0.0) * 0.50);
@@ -373,10 +382,37 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
       col = mix(col, fogCol, fogAmt);
       col += vec3(0.92, 0.62, 0.30) * sunAlign * depthSpan * heightFog * 0.052 * (1.0 - uNight * 0.85) * dioramaMask;
 
+      // Modern ultra-realistic 3-plane atmospheric depth (foreground crisp <-> midground canyon mist <-> cool Rayleigh far trees!)
+      if (uModernLook > 0.5) {
+        // A) Far-plane Rayleigh aerial perspective: softly lifts & cools distant back-edge pines/hills relative to foreground!
+        float farDepth = smoothstep(vFocusBand.z - 1.5, vFocusBand.z + 11.5, viewZ);
+        float rearBias = smoothstep(1.5, -7.2, worldPos.z);
+        float aerialAmt = clamp(farDepth * 0.14 + farDepth * rearBias * 0.09, 0.0, 0.24) * dioramaMask;
+        vec3 aerialCol = mix(
+          mix(vec3(0.46, 0.57, 0.72), vec3(0.86, 0.74, 0.58), clamp(sunSide * 0.55 + sunAlign * 0.45, 0.0, 1.0)),
+          vec3(0.06, 0.10, 0.20),
+          uNight
+        );
+        col = mix(col, aerialCol, aerialAmt * mix(1.0, 0.65, uNight));
+
+        // B) Sunlit low-altitude river-valley mist hugging the waterfalls & gorge (adds palpable humid air volume!)
+        float valleyMask = exp(-max(worldPos.y - 0.15, 0.0) * 1.05) * smoothstep(depthNear - 1.5, depthNear + 12.0, viewZ);
+        float riverZone = exp(-pow((worldPos.x - 1.4) * 0.28, 2.0)) * dioramaMask;
+        vec3 valleyMistCol = mix(
+          mix(vec3(0.56, 0.69, 0.78), vec3(1.05, 0.82, 0.54), clamp(sunSide * 0.72 + sunAlign * 0.4, 0.0, 1.0)),
+          vec3(0.08, 0.14, 0.26),
+          uNight
+        );
+        float valleyAmt = valleyMask * (0.045 + 0.075 * riverZone);
+        col = mix(col, valleyMistCol, valleyAmt);
+        // Subtle Mie golden sun-shaft glow through the river valley air
+        col += vec3(1.0, 0.72, 0.38) * valleyMask * (0.04 + 0.06 * riverZone) * (0.35 + 0.65 * sunSide) * (1.0 - uNight * 0.90);
+      }
+
       // 4. Silky Cinema Hexagonal DoF Composite + CoC-Coupled Radial Lateral Chromatic Aberration (outer bokeh only!)
       vec2 d = vUv - 0.5;
       float radDist = length(d);
-      float caShift = smoothstep(0.18, 0.72, radDist) * smoothstep(0.0, 0.018, abs(pixelCoc)) * 0.0042 * uLiveOptics;
+      float caShift = smoothstep(0.18, 0.72, radDist) * smoothstep(0.0, 0.018, abs(pixelCoc)) * 0.0042 * max(uLiveOptics, uModernLook * 0.65);
       vec2 caOff = d * caShift;
       vec4 dofC = texture2D(tDof, vUv);
       vec3 dofRgb = dofC.rgb;
@@ -390,19 +426,54 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
       float dofMix = clamp(farMix + dofC.a - farMix * dofC.a, 0.0, 1.0) * uDofScale;
       col = mix(col, dofRgb, dofMix);
 
-      // 5. Deep Velvety Filmic Shadow/Highlight Color Separation & Toe Contrast (full strength in Day; AgX Night handles its own look!)
+      // 4b. Zero-Extra-Pass Physical Optical Highlight Bloom & Kodak 35mm Warm Halation (Modern ultra-real!)
+      // Reuses the already-computed half-res dofC + quarter-res gi buffers -> silky cinema lens optics at ~0.1ms!
+      if (uModernLook > 0.5) {
+        vec3 dofWide = 0.5 * (
+          texture2D(tDof, clamp(vUv + vec2(uTexelSize.x * 5.5, uTexelSize.y * 3.5), vec2(0.001), vec2(0.999))).rgb +
+          texture2D(tDof, clamp(vUv - vec2(uTexelSize.x * 5.5, uTexelSize.y * 3.5), vec2(0.001), vec2(0.999))).rgb
+        );
+        vec3 tightHi = max(dofC.rgb - vec3(mix(0.86, 0.52, uNight)), vec3(0.0));
+        vec3 wideHi  = max(dofWide  - vec3(mix(0.82, 0.48, uNight)), vec3(0.0));
+        vec3 giHi    = max(gi       - vec3(mix(0.75, 0.40, uNight)), vec3(0.0));
+        // Soft creamy optical lens veil on bright sunlit water foam, concrete highlights & glowing windows
+        vec3 veil = (tightHi * 0.11 + wideHi * 0.09 + giHi * 0.08) * mix(1.0, 1.45, uNight);
+        // Subtle 35mm film-emulsion red-amber halation along ultra-bright specular/emissive edges
+        float hiPeak = max(wideHi.r, max(wideHi.g, wideHi.b));
+        vec3 halation = vec3(1.0, 0.44, 0.15) * (hiPeak * 0.065) * mix(1.0, 1.35, uNight);
+        col += (veil + halation) * dioramaMask;
+
+        // Subtle warm directional golden-hour lens flare wash entering gently from upper-right key light
+        float flareCorner = smoothstep(0.12, 1.18, vUv.x * 0.65 + vUv.y * 0.60);
+        col += vec3(1.0, 0.78, 0.46) * (flareCorner * flareCorner) * 0.028 * (1.0 - uNight * 0.92) * dioramaMask;
+      }
+
+      // 5. Deep Velvety Filmic Shadow/Highlight Color Separation, Local Clarity & Kodak 2383 Print Grade
       float lum = dot(col, lumaW);
       float shadowW = 1.0 - smoothstep(0.02, 0.24, lum);
       float highW = smoothstep(0.32, 1.15, lum);
-      vec3 splitTone = mix(vec3(1.0), vec3(0.92, 0.96, 1.07), shadowW * 0.58);
-      splitTone *= mix(vec3(1.0), vec3(1.04, 1.01, 0.96), highW * 0.45);
+      vec3 splitTone = mix(vec3(1.0), mix(vec3(0.92, 0.96, 1.07), vec3(0.86, 0.93, 1.10), uModernLook), shadowW * mix(0.58, 0.72, uModernLook));
+      splitTone *= mix(vec3(1.0), mix(vec3(1.04, 1.01, 0.96), vec3(1.06, 1.01, 0.93), uModernLook), highW * mix(0.45, 0.56, uModernLook));
       vec3 graded = col * splitTone;
-      float toe = mix(0.87, 1.06, smoothstep(0.03, 0.42, lum));
+      float toe = mix(mix(0.87, 0.82, uModernLook), mix(1.06, 1.08, uModernLook), smoothstep(0.025, 0.44, lum));
       graded *= toe;
+
+      // Modern photographic local depth clarity + natural chlorophyll richness (tames overly yellow-olive CG greens!)
+      if (uModernLook > 0.5) {
+        float localAvgLum = max(dot(gi, lumaW), 0.02);
+        float microRel = clamp((lum - localAvgLum) / (localAvgLum + 0.16), -0.35, 0.35);
+        // Boost tactile depth relief cleanly on in-focus hero geometry, gently backing off in blurred bokeh
+        graded *= 1.0 + microRel * 0.11 * (1.0 - dofMix * 0.75);
+        // Subtle 2383 print green-channel refinement: deepens yellow-olive leaves toward realistic natural pine/meadow emerald
+        float greenDom = clamp((graded.g - max(graded.r, graded.b)) * 2.2, 0.0, 1.0);
+        graded *= mix(vec3(1.0), vec3(0.955, 1.005, 1.045), greenDom * 0.32);
+      }
+
       col = mix(col, graded, dioramaMask * (1.0 - uNight * 0.85));
 
-      // 6. Optical Vignette in linear space
-      col *= clamp(1.0 - dot(d, d) * uVignette * 2.2, 0.78, 1.0);
+      // 6. Optical Vignette in linear space (subtle natural 35mm cinema lens falloff on modern even in captures!)
+      float vigStrength = max(uVignette, uModernLook * 0.11);
+      col *= clamp(1.0 - dot(d, d) * vigStrength * 2.2, 0.76, 1.0);
 
       // 7. Custom Dual-Stock Cinema Tonemapper (Deep-Toe Filmic Day <-> AgX Vision3 Night) + Exact sRGB OETF!
       vec3 srgb = customFilmicCinemaToSRGB(col, uNight, dioramaMask);
