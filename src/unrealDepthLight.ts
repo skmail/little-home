@@ -11,7 +11,8 @@ import { FullScreenQuad, Pass } from 'three/examples/jsm/postprocessing/Pass.js'
 //   3. Quarter-resolution 1-Bounce Screen-Space Indirect Diffuse Bounce (SSGI + bilateral blur):
 //      - Bounces sunlit meadow greens onto cottage stone/sheep, porcelain rim fill onto banks,
 //        and warm cottage/hearth glow onto courtyard stones at night!
-//   4. Quarter-resolution soft-knee HDR highlight halation (extract + separable 9-tap Gaussian).
+//
+// No bloom pass: a lamp is a bright surface, and no light bleeds past its edge.
 //
 // Total GPU cost: ~1.35 ms on half/quarter targets (keeps 60 FPS locked).
 
@@ -27,7 +28,6 @@ export class UnrealDepthLightingPass extends Pass {
   readonly uniforms: {
     tUnrealAO: { value: THREE.Texture };
     tUnrealGI: { value: THREE.Texture };
-    tUnrealBloom: { value: THREE.Texture };
     uCamRight: { value: THREE.Vector3 };
     uCamUp: { value: THREE.Vector3 };
     uTanHalfFov: { value: number };
@@ -40,14 +40,10 @@ export class UnrealDepthLightingPass extends Pass {
   private readonly aoBlurRT: THREE.WebGLRenderTarget;
   private readonly giRawRT: THREE.WebGLRenderTarget;
   private readonly giBlurRT: THREE.WebGLRenderTarget;
-  private readonly bloomRT0: THREE.WebGLRenderTarget;
-  private readonly bloomRT1: THREE.WebGLRenderTarget;
   private readonly aoMat: THREE.ShaderMaterial;
   private readonly blurMat: THREE.ShaderMaterial;
   private readonly giMat: THREE.ShaderMaterial;
   private readonly giBlurMat: THREE.ShaderMaterial;
-  private readonly bloomExtractMat: THREE.ShaderMaterial;
-  private readonly bloomBlurMat: THREE.ShaderMaterial;
   private readonly quad = new FullScreenQuad();
   private readonly sunDirView = new THREE.Vector3();
 
@@ -67,15 +63,12 @@ export class UnrealDepthLightingPass extends Pass {
     this.aoBlurRT = new THREE.WebGLRenderTarget(2, 2, rtOpts);
     this.giRawRT = new THREE.WebGLRenderTarget(2, 2, rtOpts);
     this.giBlurRT = new THREE.WebGLRenderTarget(2, 2, rtOpts);
-    this.bloomRT0 = new THREE.WebGLRenderTarget(2, 2, rtOpts);
-    this.bloomRT1 = new THREE.WebGLRenderTarget(2, 2, rtOpts);
 
     const sunDir = new THREE.Vector3(sunPosition[0], sunPosition[1], sunPosition[2]).normalize();
 
     this.uniforms = {
       tUnrealAO: { value: this.aoBlurRT.texture },
       tUnrealGI: { value: this.giBlurRT.texture },
-      tUnrealBloom: { value: this.bloomRT0.texture },
       uCamRight: { value: new THREE.Vector3(1, 0, 0) },
       uCamUp: { value: new THREE.Vector3(0, 1, 0) },
       uTanHalfFov: { value: Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5)) },
@@ -417,68 +410,6 @@ export class UnrealDepthLightingPass extends Pass {
       depthWrite: false,
       depthTest: false,
     });
-
-    // Pass 5: Quarter-res HDR soft-knee highlight extraction
-    this.bloomExtractMat = new THREE.ShaderMaterial({
-      uniforms: {
-        tDiffuse: { value: null },
-        uTexelSize: { value: new THREE.Vector2(1 / 256, 1 / 144) },
-      },
-      vertexShader: FULLSCREEN_VERT,
-      fragmentShader: /* glsl */ `
-        uniform sampler2D tDiffuse;
-        uniform vec2 uTexelSize;
-        varying vec2 vUv;
-
-        void main() {
-          vec2 h = uTexelSize * 0.35;
-          vec3 c = 0.25 * (
-            texture2D(tDiffuse, vUv + vec2(-h.x, -h.y)).rgb +
-            texture2D(tDiffuse, vUv + vec2( h.x, -h.y)).rgb +
-            texture2D(tDiffuse, vUv + vec2(-h.x,  h.y)).rgb +
-            texture2D(tDiffuse, vUv + vec2( h.x,  h.y)).rgb
-          );
-          c = min(c, vec3(5.0));
-          float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
-          const float threshold = 0.92;
-          const float knee = 0.48;
-          float soft = clamp(lum - threshold + knee, 0.0, 2.0 * knee);
-          soft = (soft * soft) / (4.0 * knee + 1e-5);
-          float contrib = max(soft, lum - threshold) / max(lum, 1e-4);
-
-          float warmRatio = clamp((c.r - c.b) / max(lum, 0.08) - 0.55, 0.0, 1.0);
-          float lanternBoost = smoothstep(0.42, 0.95, lum) * warmRatio * 0.55;
-
-          vec3 bloom = c * clamp(contrib + lanternBoost, 0.0, 1.6);
-          gl_FragColor = vec4(bloom, 1.0);
-        }
-      `,
-      depthWrite: false,
-      depthTest: false,
-    });
-
-    // Pass 6: Quarter-res separable 9-tap Gaussian blur
-    this.bloomBlurMat = new THREE.ShaderMaterial({
-      uniforms: {
-        tDiffuse: { value: null },
-        uStep: { value: new THREE.Vector2(1 / 256, 0) },
-      },
-      vertexShader: FULLSCREEN_VERT,
-      fragmentShader: /* glsl */ `
-        uniform sampler2D tDiffuse;
-        uniform vec2 uStep;
-        varying vec2 vUv;
-
-        void main() {
-          vec3 sum = texture2D(tDiffuse, vUv).rgb * 0.227027;
-          sum += (texture2D(tDiffuse, vUv + uStep * 1.384615).rgb + texture2D(tDiffuse, vUv - uStep * 1.384615).rgb) * 0.316216;
-          sum += (texture2D(tDiffuse, vUv + uStep * 3.230769).rgb + texture2D(tDiffuse, vUv - uStep * 3.230769).rgb) * 0.070270;
-          gl_FragColor = vec4(sum, 1.0);
-        }
-      `,
-      depthWrite: false,
-      depthTest: false,
-    });
   }
 
   /** Sync world-space key light direction (Day Sun <-> Sunset <-> Moon) so Contact Shadows & fog track smoothly! */
@@ -499,14 +430,11 @@ export class UnrealDepthLightingPass extends Pass {
     this.aoBlurRT.setSize(hw, hh);
     this.giRawRT.setSize(qw, qh);
     this.giBlurRT.setSize(qw, qh);
-    this.bloomRT0.setSize(qw, qh);
-    this.bloomRT1.setSize(qw, qh);
 
     this.aoMat.uniforms.uTexelSize.value.set(1 / hw, 1 / hh);
     this.blurMat.uniforms.uTexelSize.value.set(1 / hw, 1 / hh);
     this.giMat.uniforms.uTexelSize.value.set(1 / qw, 1 / qh);
     this.giBlurMat.uniforms.uTexelSize.value.set(1 / qw, 1 / qh);
-    this.bloomExtractMat.uniforms.uTexelSize.value.set(1 / qw, 1 / qh);
   }
 
   override render(
@@ -548,26 +476,6 @@ export class UnrealDepthLightingPass extends Pass {
     this.quad.material = this.giBlurMat;
     renderer.setRenderTarget(this.giBlurRT);
     this.quad.render(renderer);
-
-    // 5. Quarter-res soft-knee highlight extract
-    this.bloomExtractMat.uniforms.tDiffuse.value = readBuffer.texture;
-    this.quad.material = this.bloomExtractMat;
-    renderer.setRenderTarget(this.bloomRT0);
-    this.quad.render(renderer);
-
-    // 6. Quarter-res separable Gaussian blur H -> V
-    const qw = Math.max(2, this.bloomRT0.width);
-    const qh = Math.max(2, this.bloomRT0.height);
-    this.bloomBlurMat.uniforms.tDiffuse.value = this.bloomRT0.texture;
-    this.bloomBlurMat.uniforms.uStep.value.set(1.25 / qw, 0);
-    this.quad.material = this.bloomBlurMat;
-    renderer.setRenderTarget(this.bloomRT1);
-    this.quad.render(renderer);
-
-    this.bloomBlurMat.uniforms.tDiffuse.value = this.bloomRT1.texture;
-    this.bloomBlurMat.uniforms.uStep.value.set(0, 1.25 / qh);
-    renderer.setRenderTarget(this.bloomRT0);
-    this.quad.render(renderer);
   }
 
   override dispose(): void {
@@ -575,14 +483,10 @@ export class UnrealDepthLightingPass extends Pass {
     this.aoBlurRT.dispose();
     this.giRawRT.dispose();
     this.giBlurRT.dispose();
-    this.bloomRT0.dispose();
-    this.bloomRT1.dispose();
     this.aoMat.dispose();
     this.blurMat.dispose();
     this.giMat.dispose();
     this.giBlurMat.dispose();
-    this.bloomExtractMat.dispose();
-    this.bloomBlurMat.dispose();
     this.quad.dispose();
   }
 }

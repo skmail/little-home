@@ -147,7 +147,7 @@ async function boot(): Promise<void> {
 const renderPass = new WaterBackdropRenderPass(built.scene, built.camera);
 composer.addPass(renderPass);
 
-// Unreal Engine–style half/quarter-res depth lighting pass (dual-radius GTAO + bilateral denoise + soft-knee HDR bloom)
+// Unreal Engine–style half/quarter-res depth lighting pass (dual-radius GTAO + bilateral denoise + 1-bounce SSGI)
 const unrealDepthPass = new UnrealDepthLightingPass(built.camera, SCENE_PARAMS.lights.keyPosition);
 composer.addPass(unrealDepthPass);
 
@@ -185,7 +185,6 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
     uniform sampler2D tDof;
     uniform sampler2D tUnrealAO;
     uniform sampler2D tUnrealGI;
-    uniform sampler2D tUnrealBloom;
     uniform vec3 uCamPos;
     uniform vec3 uCamFwd;
     uniform vec3 uCamRight;
@@ -382,12 +381,7 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
       float dofMix = clamp(farMix + dofC.a - farMix * dofC.a, 0.0, 1.0);
       col = mix(col, dofRgb, dofMix);
 
-      // 5. Soft HDR Highlight Halation
-      vec3 bloom = texture2D(tUnrealBloom, vUv).rgb;
-      float nightBloomGain = mix(0.16, 0.32, uNight);
-      col += bloom * (nightBloomGain * dioramaMask + 0.025 * (1.0 - dioramaMask));
-
-      // 6. Deep Velvety Filmic Shadow/Highlight Color Separation & Toe Contrast (full strength in Day; AgX Night handles its own look!)
+      // 5. Deep Velvety Filmic Shadow/Highlight Color Separation & Toe Contrast (full strength in Day; AgX Night handles its own look!)
       float lum = dot(col, lumaW);
       float shadowW = 1.0 - smoothstep(0.02, 0.24, lum);
       float highW = smoothstep(0.32, 1.15, lum);
@@ -398,13 +392,13 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
       graded *= toe;
       col = mix(col, graded, dioramaMask * (1.0 - uNight * 0.85));
 
-      // 7. Optical Vignette in linear space
+      // 6. Optical Vignette in linear space
       col *= clamp(1.0 - dot(d, d) * uVignette * 2.2, 0.78, 1.0);
 
-      // 8. Custom Dual-Stock Cinema Tonemapper (Deep-Toe Filmic Day <-> AgX Vision3 Night) + Exact sRGB OETF!
+      // 7. Custom Dual-Stock Cinema Tonemapper (Deep-Toe Filmic Day <-> AgX Vision3 Night) + Exact sRGB OETF!
       vec3 srgb = customFilmicCinemaToSRGB(col, uNight, dioramaMask);
 
-      // 9. Post-Tonemap Silver-Halide Film Grain + Sub-LSB Triangular Anti-Banding Dither
+      // 8. Post-Tonemap Silver-Halide Film Grain + Sub-LSB Triangular Anti-Banding Dither
       float g1 = filmGrainHash(gl_FragCoord.xy + vec2(fract(uTime * 1.37) * 97.3, fract(uTime * 0.83) * 61.7));
       float g2 = filmGrainHash(gl_FragCoord.xy * 0.73 - vec2(fract(uTime * 1.11) * 43.1, fract(uTime * 1.63) * 89.2));
       float triNoise = g1 + g2 - 1.0;
