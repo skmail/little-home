@@ -213,14 +213,14 @@ function createWeatherStreakTexture(track: <T extends { dispose: () => void }>(o
       }
     }
   };
-  for (let n = 0; n < 44; n++) {
+  for (let n = 0; n < 62; n++) {
     // Mostly short, narrow runs; a few long ones. Runs come in loose groups, with clean wall between.
     const len = (0.08 + 0.92 * Math.pow(rng(), 2.6)) * maxLen;
     const halfW = 0.9 + Math.pow(rng(), 2.6) * 6.5;
     const x0 = (Math.floor(rng() * 9) / 9 + (rng() - 0.5) * 0.085) * W;
     paintRun(x0, len, halfW, 0.30 + 0.60 * rng(), n);
   }
-  for (let n = 0; n < 10; n++) {
+  for (let n = 0; n < 14; n++) {
     paintRun(rng() * W, (0.55 + 0.45 * rng()) * maxLen, 16 + rng() * 22, 0.16 + 0.14 * rng(), 200 + n);
   }
 
@@ -261,7 +261,11 @@ function createWeatherStreakTexture(track: <T extends { dispose: () => void }>(o
  *   - `aAge.w` is a random offset per piece, so two edges never show the same runs,
  *   - dust settles on flat tops, and the pale body has faded unevenly,
  *   - some tie-rod holes weep a short rust stain.
- * Cost per fragment: 4 texture fetches and two octaves of 3D value noise.
+ * Faces that rain runs do not reach have their own causes:
+ *   - the pour joints of a tall face leak: short dark runs below a joint, and pale lime bloom in places,
+ *   - grime gathers at the foot of a tall piece that stands on a slab (`aAge.z - aAge.x` = height above its base),
+ *   - puddles on flat tops dry to a darker patch with a tide line, and grit collects there.
+ * Cost per fragment: 5 texture fetches and two octaves of 3D value noise.
  * `streakAmt` / `splashAmt` scale the two main stains (0 = none, 1 = full).
  */
 function applyConcreteWeathering(
@@ -335,17 +339,22 @@ function applyConcreteWeathering(
           float sv = drip * 1.4286;
           // One tile would repeat every 1.25 units and on every edge. Two layers at unrelated scales,
           // each shown only where the other layer's wash column is strong, never line up again; and
-          // each cast piece (vAge.w) starts at its own place in the tile.
+          // each cast piece (vAge.w) starts at its own place in the tile. The 0.30-0.50 gate shows a
+          // layer on 79 % of the wall, so the clean stretches are short.
           float po = vAge.w;
-          vec3 sa = texture2D(uAgeTex, vec2(vAgePos.z * 0.8 + po, sv)).rgb * bw.x
-                  + texture2D(uAgeTex, vec2(vAgePos.x * 0.8 + po + 0.37, sv)).rgb * bw.y;
+          // A flat top has no drip distance: there the first fetch reads the mask in the ground plane
+          // (same texel size on both axes), so tops get real grain at no extra fetch.
+          float topSel = step(0.70, ageN.y);
+          vec2 bwS = mix(bw, vec2(1.0, 0.0), topSel);
+          vec3 sa = texture2D(uAgeTex, vec2(vAgePos.z * 0.8 + po, mix(sv, vAgePos.x * 1.6, topSel))).rgb * bwS.x
+                  + texture2D(uAgeTex, vec2(vAgePos.x * 0.8 + po + 0.37, sv)).rgb * bwS.y;
           vec3 sb = texture2D(uAgeTex, vec2(vAgePos.z * 0.57 - po * 1.7 + 0.61, sv * 0.83)).rgb * bw.x
                   + texture2D(uAgeTex, vec2(vAgePos.x * 0.57 - po * 1.7 + 0.13, sv * 0.83)).rgb * bw.y;
-          float runA = sa.r * smoothstep(0.38, 0.58, sb.g) * (1.0 - smoothstep(0.60, 0.70, drip));
-          float runB = sb.r * smoothstep(0.38, 0.58, sa.g) * (1.0 - smoothstep(0.74, 0.84, drip));
+          float runA = sa.r * smoothstep(0.30, 0.50, sb.g) * (1.0 - smoothstep(0.60, 0.70, drip));
+          float runB = sb.r * smoothstep(0.30, 0.50, sa.g) * (1.0 - smoothstep(0.74, 0.84, drip));
           vec3 st = vec3(max(runA, runB), clamp((sa.g + sb.g) * 0.7 - 0.2, 0.0, 1.0), sa.b);
-          // The grain erodes every stain edge into specks; on flat tops the sample has no grain.
-          float grain = mix(0.5, smoothstep(0.32, 0.68, st.b), wall);
+          // The grain erodes every stain edge into specks; on the faces between wall and top it is flat.
+          float grain = mix(0.5, smoothstep(0.32, 0.68, st.b), max(wall, topSel));
 
           // Some stretches of wall stay clean.
           float run = st.r * (0.40 + 0.80 * blotch);
@@ -354,18 +363,51 @@ function applyConcreteWeathering(
           // Wide, faint washes run most of the way down a tall face only.
           float wash = smoothstep(0.42, 0.74, st.g) * (1.0 - smoothstep(0.1, 1.9, drip))
                      * (0.35 + 0.65 * blotch) * smoothstep(0.45, 1.1, vAge.z);
-          float streakRaw = run * 0.90 + lip * 0.60 + wash * 0.40;
+          // Pour joints of a tall face leak. The mask restarts at each joint (v = distance below it),
+          // each joint row starts at its own place, and about a third of the rows stay dry.
+          // textureGrad with the gradients of the unbroken coordinate: fract() would give a mip seam.
+          float tall = smoothstep(0.45, 1.1, vAge.z);
+          float jRun = 0.0;
+          float lime = 0.0;
+          #ifdef USE_MAP
+          {
+            float jq = (1.0 - vMapUv.y) * 4.0;
+            float dj = fract(jq) * 0.368;
+            float jRow = floor(jq);
+            vec2 jCont = vec2(vMapUv.x * 0.94, jq * 0.5257);
+            vec3 sj = textureGrad(uAgeTex, vec2(jCont.x + jRow * 0.618 + po, dj * 1.4286), dFdx(jCont), dFdy(jCont)).rgb;
+            float jWet = step(0.35, fract(sin(jRow * 91.7 + po * 37.0) * 43758.5453));
+            jRun = sj.r * jWet * tall * smoothstep(0.004, 0.012, dj) * (1.0 - smoothstep(0.24, 0.34, dj))
+                 * (0.30 + 0.90 * blotch);
+            // Where the wash column is strong the leak carries lime: the run dries pale, not dark.
+            lime = jRun * smoothstep(0.56, 0.70, sj.g);
+            jRun -= lime;
+          }
+          #endif
+          float streakRaw = run * 0.90 + lip * 0.60 + wash * 0.40 + jRun * 0.75;
           float streak = wall * smoothstep(0.05, 0.75, streakRaw * (0.35 + 1.3 * grain));
+          lime = wall * smoothstep(0.05, 0.60, lime * (0.35 + 1.3 * grain));
+
+          // Grime at the foot of a tall piece that stands on a slab: dust and splash-back gather in the
+          // corner. Near the ground the soil splash below does this, so the foot band stays out of it.
+          float footRaw = (1.0 - clamp((vAge.z - vAge.x) / (0.03 + 0.07 * blotch), 0.0, 1.0))
+                        * tall * smoothstep(0.30, 0.55, vAge.y);
+          float foot = wall * smoothstep(0.18, 0.80, footRaw * (0.40 + 1.2 * grain) + footRaw * footRaw * 0.35);
 
           // Rain throws soil up the first 20-70 cm of wall: dense at the ground line, specks above.
           float splashRaw = 1.0 - clamp(vAge.y / (0.07 + 0.16 * blotch), 0.0, 1.0);
           float splash = smoothstep(0.18, 0.80, splashRaw * (0.40 + 1.2 * grain) + splashRaw * splashRaw * 0.35);
           splash *= mix(0.5, 1.0, wall);
           float pool = top * smoothstep(0.42, 0.75, blotch);
+          // Puddles on a flat top dry to a darker patch with a broken tide line; grit collects in specks.
+          float tide = (1.0 - smoothstep(0.0, 0.028, abs(blotch - 0.54))) * (0.35 + 0.95 * grain);
+          pool += top * (smoothstep(0.50, 0.58, blotch) * 0.45 + tide * 0.90 + smoothstep(0.66, 0.84, st.b) * 0.50);
 
           vec3 body = diffuseColor.rgb * mix(vec3(1.0), vec3(0.84, 0.81, 0.76), smoothstep(0.25, 0.80, blotch));
           // Soot from the rain is near neutral; the soil at the base is browner and lighter.
-          body = mix(body, body * vec3(0.40, 0.375, 0.34), clamp(streak * uAgeAmt.x + pool * 0.35, 0.0, 1.0));
+          body = mix(body, body * vec3(0.40, 0.375, 0.34), clamp((streak + foot * 0.75) * uAgeAmt.x + pool * 0.35, 0.0, 1.0));
+          // Lime bloom is the concrete's own tone, lighter; the cap keeps it under white.
+          body = mix(body, min(body * 1.20 + 0.02, vec3(0.90)), lime * 0.55 * uAgeAmt.x);
           body = mix(body, body * vec3(0.52, 0.46, 0.38), clamp(splash * uAgeAmt.y, 0.0, 1.0));
 
           #ifdef USE_MAP
@@ -390,7 +432,7 @@ function applyConcreteWeathering(
         }`
       );
   };
-  mat.customProgramCacheKey = () => 'concrete_weathered_v3';
+  mat.customProgramCacheKey = () => 'concrete_weathered_v5';
 }
 
 /**
@@ -1460,45 +1502,48 @@ export function buildModernBuilding(
     l2Col.receiveShadow = true;
     group.add(l2Col);
   }
-  // Exterior architectural fair-faced concrete rear shear wall (smoothly rounded west-rear corner) + right cheek wall
+  // Exterior architectural fair-faced concrete rear shear wall (ends cleanly at west-rear curve tangent x = -1.916) + right cheek wall
   addOrganicSlab(
-    makeRoundedRectPts(-2.16, -1.96, 0.618, -1.804, [0.14, 0.04, 0.04, 0.04], 6),
+    makeRoundedRectPts(-1.916, -1.96, 0.618, -1.804, [0.04, 0.04, 0.04, 0.04], 6),
     1.564,
     2.474,
     concreteMat,
     { bevelSize: 0.010, bevelThick: 0.010 }
   );
   addBox(0.444, 1.564, -1.800, 0.618, 2.474, -0.264, darkConcreteMat);
-  // Sculptural curved oiled-walnut vertical brise-soleil louver screen wrapping the rounded west-rear corner of Level 2!
+  // Sculptural curved oiled-walnut brise-soleil louver screen concentric with the floor/roof arc (-1.92, -1.50),
+  // cleanly spanning from the concrete shear wall tangent (-1.92, -1.88) to the west balustrade start (-2.30, -1.50)!
   {
     const l2LouverPts: Pt2[] = [];
+    const aStart = Math.PI * 1.03;
+    const aEnd = Math.PI * 1.45;
     for (let i = 0; i <= 10; i++) {
-      const a = Math.PI + (Math.PI * 0.5) * (i / 10);
-      l2LouverPts.push([-1.84 + Math.cos(a) * 0.42, -1.52 + Math.sin(a) * 0.42]);
+      const a = aStart + (aEnd - aStart) * (i / 10);
+      l2LouverPts.push([-1.92 + Math.cos(a) * 0.38, -1.50 + Math.sin(a) * 0.38]);
     }
-    addCurvedTimberLouvers(l2LouverPts, 1.566, 2.472, 11, 0.024, 0.068);
+    addCurvedTimberLouvers(l2LouverPts, 1.566, 2.472, 9, 0.024, 0.056);
   }
-  // Clean open minimalist warm oak interior floor & ceiling curved concentrically inside the panoramic glass prow!
+  // Clean open minimalist warm oak interior floor & ceiling curved concentrically inside BOTH west-rear & front-left glass arcs!
   addOrganicSlab(
-    makeRoundedRectPts(-1.990, -1.794, 0.436, 0.850, [0.06, 0.04, 0.04, 0.51], 10),
+    makeRoundedRectPts(-2.030, -1.794, 0.436, 0.850, [0.29, 0.04, 0.04, 0.51], 10),
     1.564,
     1.592,
     interiorWoodMat,
     { bevelSize: 0, bevelThick: 0, castShadow: false, receiveShadow: true }
   );
-  addBox(-1.990, 1.596, -1.794, 0.314, 2.416, -1.66, interiorWallMat, false, true);
+  addBox(-1.740, 1.596, -1.794, 0.314, 2.416, -1.66, interiorWallMat, false, true);
   addWallWithOpenDoorFrameX(0.320, 1.596, -1.656, 0.436, 2.416, 0.72, interiorWallMat, 0.28, 0.50, 0.75, {
     dirX: -1,
   });
   addOrganicSlab(
-    makeRoundedRectPts(-1.990, -1.794, 0.436, 0.850, [0.06, 0.04, 0.04, 0.51], 10),
+    makeRoundedRectPts(-2.030, -1.794, 0.436, 0.850, [0.29, 0.04, 0.04, 0.51], 10),
     2.420,
     2.468,
     interiorWallMat,
     { bevelSize: 0, bevelThick: 0, castShadow: false, receiveShadow: false }
   );
   // Architectural vertical acoustic oak slat accent panel along rear feature wall
-  addAcousticSlatsZ(-1.82, -0.58, 1.602, 2.410, -1.654, 16);
+  addAcousticSlatsZ(-1.68, -0.58, 1.602, 2.410, -1.654, 15);
   // Subtle slim round interior steel structural post inside room for architectural depth
   {
     const inPost = new THREE.Mesh(track(new THREE.CylinderGeometry(0.036, 0.036, 0.820, 12)), steelMat);
@@ -1512,17 +1557,19 @@ export function buildModernBuilding(
     dl.position.set(lx, 2.410, lz);
     group.add(dl);
   }
-  addBox(-1.94, 2.404, -1.63, 0.26, 2.416, -1.58, downlightMat, false, false);
+  addBox(-1.70, 2.404, -1.63, 0.26, 2.416, -1.58, downlightMat, false, false);
 
-  // Sweeping curved panoramic glazing + operable multi-track sliding patio doors opening onto wrap-around terrace!
-  addSlidingCurtainWallX(-1.66, 0.32, 1.562, 2.476, -2.04, 2, { mullionW: 0.028, doorBay: 1, doorSlide: -0.14 });
+  // Sweeping curved panoramic glazing: rear-west corner glass arc cleanly seals behind the curved louvers,
+  // joining the west sliding patio wall (-2.04, -1.50..0.32), front-left glass prow, and front sliding doors!
+  addCurvedGlassArc(-1.74, -1.50, 0.30, Math.PI, Math.PI * 1.5, 1.562, 2.476, 3);
+  addSlidingCurtainWallX(-1.50, 0.32, 1.562, 2.476, -2.04, 2, { mullionW: 0.028, doorBay: 1, doorSlide: -0.14 });
   addCurvedGlassArc(-1.46, 0.32, 0.58, Math.PI * 0.5, Math.PI, 1.562, 2.476, 3);
   addSlidingCurtainWallZ(-1.46, 0.34, 1.562, 2.476, 0.90, 2, { mullionW: 0.028, doorBay: 0, doorSlide: 0.14 });
 
-  // Continuous curved smoked-glass balcony balustrade following the sweeping Level-2 terrace prow!
+  // Continuous curved smoked-glass balcony balustrade seamlessly meeting the west louver screen at (-2.30, -1.50)!
   {
     const l2RailPts: Pt2[] = [
-      [-2.30, -1.42],
+      [-2.30, -1.50],
       [-2.30, -0.45],
       [-2.30, 0.56],
     ];
@@ -1548,16 +1595,16 @@ export function buildModernBuilding(
     roofSoilMat,
     { bevelSize: 0, bevelThick: 0, castShadow: false, receiveShadow: true }
   );
-  // Sweeping curved dark anodized shadow-fascia ribbon cleanly below Level-2 green-roof parapet
+  // Sweeping curved dark anodized shadow-fascia ribbon concentric with (-1.92, -1.50) below Level-2 green-roof parapet
   addOrganicSlab(
-    makeRoundedRectPts(-2.40, -1.98, 0.62, 1.26, [0.47, 0.06, 0.06, 0.70], 12),
+    makeRoundedRectPts(-2.40, -1.98, 0.62, 1.26, [0.48, 0.06, 0.06, 0.70], 12),
     2.48,
     2.58,
     steelMat,
     { bevelSize: 0.012, bevelThick: 0.012 }
   );
-  // One-piece curved beveled Level-2 green-roof parapet ribbon!
-  addOrganicGreenRoof(-2.37, -1.96, 0.60, 1.24, [0.46, 0.06, 0.06, 0.68], 2.584, 2.84, 0.15, 1.15);
+  // One-piece curved beveled Level-2 green-roof parapet ribbon concentric with floor & fascia!
+  addOrganicGreenRoof(-2.38, -1.96, 0.60, 1.24, [0.46, 0.06, 0.06, 0.68], 2.584, 2.84, 0.15, 1.15);
 
   // =========================================================================
   // 4. CENTRAL RECESSED ENTRY CORE + SCULPTED CURVED REAR CONCRETE CORE + REAL 3D STAIR HALL
