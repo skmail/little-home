@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { SCENE_PARAMS } from './params';
+import { SCENE_PARAMS, type SceneVariant } from './params';
 import { createProceduralTextures, type ProceduralTextureSet } from './textures';
 import { createProceduralTexturesAsync } from './textureLoader';
 import { buildPlateAndTable } from './plateAndTable';
@@ -114,6 +114,7 @@ export interface BuildSceneOptions {
   onProgress?: (pct: number, label: string) => void;
   yieldFrames?: boolean;
   maxAnisotropy?: number;
+  variant?: SceneVariant;
 }
 
 function nextPaintFrame(): Promise<void> {
@@ -125,7 +126,7 @@ export async function buildSceneAsync(
   renderer: THREE.WebGLRenderer,
   opts: BuildSceneOptions = {}
 ): Promise<BuiltScene> {
-  const { onProgress, yieldFrames = true, maxAnisotropy = 8 } = opts;
+  const { onProgress, yieldFrames = true, maxAnisotropy = 8, variant = 'classic' } = opts;
   const maybeYield = async () => {
     if (yieldFrames) await nextPaintFrame();
   };
@@ -139,13 +140,17 @@ export async function buildSceneAsync(
   onProgress?.(56, 'Lighting stoneware studio…');
   await maybeYield();
 
-  return assembleBuiltScene(aspect, renderer, textures, onProgress, maybeYield);
+  return assembleBuiltScene(aspect, renderer, textures, onProgress, maybeYield, variant);
 }
 
-export function buildScene(aspect: number, renderer: THREE.WebGLRenderer): BuiltScene {
+export function buildScene(
+  aspect: number,
+  renderer: THREE.WebGLRenderer,
+  variant: SceneVariant = 'classic'
+): BuiltScene {
   const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
   const textures = createProceduralTextures(maxAniso);
-  return assembleBuiltSceneSync(aspect, renderer, textures);
+  return assembleBuiltSceneSync(aspect, renderer, textures, variant);
 }
 
 async function assembleBuiltScene(
@@ -153,8 +158,10 @@ async function assembleBuiltScene(
   renderer: THREE.WebGLRenderer,
   textures: ProceduralTextureSet,
   onProgress?: (pct: number, label: string) => void,
-  maybeYield: () => Promise<void> = async () => {}
+  maybeYield: () => Promise<void> = async () => {},
+  variant: SceneVariant = 'classic'
 ): Promise<BuiltScene> {
+  const isModern = variant === 'modern';
   const disposables: Array<{ dispose: () => void }> = [];
   const track = <T extends { dispose: () => void }>(obj: T): T => {
     disposables.push(obj);
@@ -202,21 +209,21 @@ async function assembleBuiltScene(
   warmBounce.position.set(...L.bouncePosition);
   scene.add(warmBounce);
 
-  const villageLantern = new THREE.PointLight(0xffa042, 0.08, 2.6, 2.0);
+  const villageLantern = new THREE.PointLight(0xffa042, isModern ? 0.0 : 0.08, 2.6, 2.0);
   villageLantern.position.set(-3.22, 1.84, 0.42);
-  scene.add(villageLantern);
+  if (!isModern) scene.add(villageLantern);
 
-  const castleBrazier = new THREE.PointLight(0xff8c30, 1.25, 1.95, 2.0);
+  const castleBrazier = new THREE.PointLight(0xff8c30, isModern ? 0.0 : 1.25, 1.95, 2.0);
   castleBrazier.position.set(6.32, 3.05, -1.02);
-  scene.add(castleBrazier);
+  if (!isModern) scene.add(castleBrazier);
 
   const frontLantern = new THREE.PointLight(0xff9c40, 0.0, 4.4, 2.0);
   frontLantern.position.set(-3.82, 1.88, 2.76);
-  scene.add(frontLantern);
+  if (!isModern) scene.add(frontLantern);
 
   const millLantern = new THREE.PointLight(0xff983b, 0.0, 4.4, 2.0);
   millLantern.position.set(-1.56, 1.82, 0.34);
-  scene.add(millLantern);
+  if (!isModern) scene.add(millLantern);
 
   onProgress?.(60, 'Shaping porcelain plate & hills…');
   await maybeYield();
@@ -226,7 +233,7 @@ async function assembleBuiltScene(
   buildTerrain(scene, textures, track);
   const groundObjects = scene.children.slice(groundStart);
 
-  onProgress?.(68, 'Carving river, bridge & village…');
+  onProgress?.(68, isModern ? 'Carving river, bridge & modern structures…' : 'Carving river, bridge & village…');
   await maybeYield();
 
   const water = createWaterMaterial(SCENE_PARAMS.island.radius - 0.02);
@@ -234,7 +241,7 @@ async function assembleBuiltScene(
   track(water.material);
   const particles = createParticleField();
   const river = buildRiver(scene, textures, track, water, particles);
-  const arch = buildArchitecture(scene, textures, track, water, particles);
+  const arch = buildArchitecture(scene, textures, track, water, particles, variant);
   particles.addMotes(180, SCENE_PARAMS.island.radius - 0.8, getTerrainHeight);
   particles.addLeaves(16, -7.0, -0.5, -7.0, -1.5, getTerrainHeight);
   particles.addFireflies(
@@ -251,9 +258,9 @@ async function assembleBuiltScene(
   onProgress?.(76, 'Planting forest, ferns & wildflowers…');
   await maybeYield();
 
-  buildVegetation(scene, textures, track);
+  buildVegetation(scene, textures, track, variant);
 
-  onProgress?.(84, 'Sculpting sheep, birds & cottage life…');
+  onProgress?.(84, isModern ? 'Sculpting sheep, birds & atmosphere…' : 'Sculpting sheep, birds & cottage life…');
   await maybeYield();
 
   const life = buildLifeAndAtmosphere(
@@ -262,9 +269,13 @@ async function assembleBuiltScene(
     arch.chimney1Top,
     arch.chimney2Top,
     arch.getBridgeDeckY,
-    track
+    track,
+    variant,
+    arch.smokePlumes
   );
-  const farmyard = buildFarmyardAnimals(scene, track);
+  const farmyard = isModern
+    ? { update: () => {}, setNight: () => {}, attachWalkGrid: () => {} }
+    : buildFarmyardAnimals(scene, track);
 
   onProgress?.(92, 'Mapping meadows & warming shaders…');
   await maybeYield();
@@ -306,14 +317,17 @@ async function assembleBuiltScene(
     life,
     farmyard,
     disposables,
+    isModern,
   });
 }
 
 function assembleBuiltSceneSync(
   aspect: number,
   renderer: THREE.WebGLRenderer,
-  textures: ProceduralTextureSet
+  textures: ProceduralTextureSet,
+  variant: SceneVariant = 'classic'
 ): BuiltScene {
+  const isModern = variant === 'modern';
   const disposables: Array<{ dispose: () => void }> = [];
   const track = <T extends { dispose: () => void }>(obj: T): T => {
     disposables.push(obj);
@@ -360,21 +374,21 @@ function assembleBuiltSceneSync(
   warmBounce.position.set(...L.bouncePosition);
   scene.add(warmBounce);
 
-  const villageLantern = new THREE.PointLight(0xffa042, 0.08, 2.6, 2.0);
+  const villageLantern = new THREE.PointLight(0xffa042, isModern ? 0.0 : 0.08, 2.6, 2.0);
   villageLantern.position.set(-3.22, 1.84, 0.42);
-  scene.add(villageLantern);
+  if (!isModern) scene.add(villageLantern);
 
-  const castleBrazier = new THREE.PointLight(0xff8c30, 1.25, 1.95, 2.0);
+  const castleBrazier = new THREE.PointLight(0xff8c30, isModern ? 0.0 : 1.25, 1.95, 2.0);
   castleBrazier.position.set(6.32, 3.05, -1.02);
-  scene.add(castleBrazier);
+  if (!isModern) scene.add(castleBrazier);
 
   const frontLantern = new THREE.PointLight(0xff9c40, 0.0, 4.4, 2.0);
   frontLantern.position.set(-3.82, 1.88, 2.76);
-  scene.add(frontLantern);
+  if (!isModern) scene.add(frontLantern);
 
   const millLantern = new THREE.PointLight(0xff983b, 0.0, 4.4, 2.0);
   millLantern.position.set(-1.56, 1.82, 0.34);
-  scene.add(millLantern);
+  if (!isModern) scene.add(millLantern);
 
   const groundStart = scene.children.length;
   const plateTable = buildPlateAndTable(scene, textures, track);
@@ -386,7 +400,7 @@ function assembleBuiltSceneSync(
   track(water.material);
   const particles = createParticleField();
   const river = buildRiver(scene, textures, track, water, particles);
-  const arch = buildArchitecture(scene, textures, track, water, particles);
+  const arch = buildArchitecture(scene, textures, track, water, particles, variant);
   particles.addMotes(180, SCENE_PARAMS.island.radius - 0.8, getTerrainHeight);
   particles.addLeaves(16, -7.0, -0.5, -7.0, -1.5, getTerrainHeight);
   particles.addFireflies(
@@ -399,16 +413,20 @@ function assembleBuiltSceneSync(
     getTerrainHeight
   );
   particles.build(scene, track);
-  buildVegetation(scene, textures, track);
+  buildVegetation(scene, textures, track, variant);
   const life = buildLifeAndAtmosphere(
     scene,
     textures,
     arch.chimney1Top,
     arch.chimney2Top,
     arch.getBridgeDeckY,
-    track
+    track,
+    variant,
+    arch.smokePlumes
   );
-  const farmyard = buildFarmyardAnimals(scene, track);
+  const farmyard = isModern
+    ? { update: () => {}, setNight: () => {}, attachWalkGrid: () => {} }
+    : buildFarmyardAnimals(scene, track);
 
   const walkGrid = buildWalkGrid(renderer, scene, {
     terrainMeshes: groundObjects,
@@ -437,6 +455,7 @@ function assembleBuiltSceneSync(
     life,
     farmyard,
     disposables,
+    isModern,
   });
 }
 
@@ -459,6 +478,7 @@ function createLightingController(parts: {
   life: ReturnType<typeof buildLifeAndAtmosphere>;
   farmyard: ReturnType<typeof buildFarmyardAnimals>;
   disposables: Array<{ dispose: () => void }>;
+  isModern: boolean;
 }): BuiltScene {
   const {
     scene,
@@ -479,6 +499,7 @@ function createLightingController(parts: {
     life,
     farmyard,
     disposables,
+    isModern,
   } = parts;
   const L = SCENE_PARAMS.lights;
 
@@ -566,14 +587,16 @@ function createLightingController(parts: {
     const f2 = Math.sin(time * 2.6 + 1.4) * 0.036 + Math.cos(time * 4.3) * 0.018;
     const f3 = Math.sin(time * 1.9 + 2.6) * 0.026 + Math.cos(time * 3.3) * 0.014;
 
-    villageLantern.intensity = (0.08 + warmEase * 3.85) * (1.0 + f1);
-    villageLantern.distance = 2.6 + warmEase * 3.4;
+    if (!isModern) {
+      villageLantern.intensity = (0.08 + warmEase * 3.85) * (1.0 + f1);
+      villageLantern.distance = 2.6 + warmEase * 3.4;
 
-    castleBrazier.intensity = (1.25 + warmEase * 3.65) * (1.0 + f2);
-    castleBrazier.distance = 1.95 + warmEase * 3.6;
+      castleBrazier.intensity = (1.25 + warmEase * 3.65) * (1.0 + f2);
+      castleBrazier.distance = 1.95 + warmEase * 3.6;
 
-    frontLantern.intensity = warmEase * 2.35 * (1.0 + f3);
-    millLantern.intensity = warmEase * 1.85 * (1.0 + f1);
+      frontLantern.intensity = warmEase * 2.35 * (1.0 + f3);
+      millLantern.intensity = warmEase * 1.85 * (1.0 + f1);
+    }
 
     // 5. Windows, Water Optics, Forest Moonbeams & Fireflies
     water.setLighting(e, key.position);

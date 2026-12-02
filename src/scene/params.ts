@@ -1,3 +1,12 @@
+export type SceneVariant = 'classic' | 'modern';
+
+export function getSceneVariant(): SceneVariant {
+  if (typeof window === 'undefined') return 'classic';
+  return new URLSearchParams(window.location.search).get('scene') === 'modern'
+    ? 'modern'
+    : 'classic';
+}
+
 export const SCENE_PARAMS = {
   // Intimate storybook village, bridge & cove default hero framing
   camera: {

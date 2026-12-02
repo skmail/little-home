@@ -2,10 +2,26 @@ import { chromium } from 'playwright-core';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const OUT_PATH = process.argv[2] || 'renders/latest.png';
-const MEASURE_FRAMES = Number(process.argv[3] || 45);
+const rawArgs = process.argv.slice(2);
+const posArgs = [];
+const flags = {};
+for (const a of rawArgs) {
+  if (a.startsWith('--')) {
+    const eq = a.indexOf('=');
+    if (eq > 0) flags[a.slice(2, eq)] = a.slice(eq + 1);
+    else flags[a.slice(2)] = true;
+  } else {
+    posArgs.push(a);
+  }
+}
+
+const OUT_PATH = posArgs[0] || 'renders/latest.png';
+const MEASURE_FRAMES = Number(posArgs[1] || 45);
 // Optional viewport, e.g. 2752x1536 to measure at the full reference resolution.
-const [VW, VH] = (process.argv[4] || '1024x571').split('x').map(Number);
+const [VW, VH] = (posArgs[2] || '1024x571').split('x').map(Number);
+const EXTRA_QUERY = flags.query ? `&${flags.query}` : '';
+const CAM_OVERRIDE = flags.cam ? flags.cam.split(',').map(Number) : null;
+const NIGHT_VAL = flags.night !== undefined ? Number(flags.night) : null;
 fs.mkdirSync(path.dirname(OUT_PATH), { recursive: true });
 
 const distDir = path.resolve('dist');
@@ -70,8 +86,14 @@ try {
     if (msg.type() === 'error') errors.push(msg.text());
   });
 
-  await page.goto('http://local.app/?capture=1', { waitUntil: 'load' });
+  await page.goto(`http://local.app/?capture=1${EXTRA_QUERY}`, { waitUntil: 'load' });
   await page.waitForFunction(() => window.__SCENE_READY__ === true, { timeout: 15000 });
+  if (NIGHT_VAL !== null && Number.isFinite(NIGHT_VAL)) {
+    await page.evaluate((n) => window.__SET_NIGHT__?.(n), NIGHT_VAL);
+  }
+  if (CAM_OVERRIDE && CAM_OVERRIDE.length >= 6) {
+    await page.evaluate((c) => window.__SET_CAMERA__?.(c[0], c[1], c[2], c[3], c[4], c[5], c[6]), CAM_OVERRIDE);
+  }
   await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
 
   await page.screenshot({ path: OUT_PATH, type: 'png' });

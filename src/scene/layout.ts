@@ -11,6 +11,8 @@ export const LAYOUT = {
   crag: { x: 6.3, z: -0.85 },
   eddy: { x: -1.65, z: 5.45 },
   yard: { x: -1.7, z: 0.6 },
+  modernBuilding: { x: -3.2, z: -0.35, rotY: 0.62 },
+  rocket: { x: 6.55, z: -0.35, rotY: -0.32, baseY: 1.76 },
 } as const;
 
 // Mill headrace leat: branches cleanly off the calm upper river pool WELL ABOVE the upper waterfall lip (z ~ -5.95)

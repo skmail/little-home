@@ -15,11 +15,24 @@ import {
 } from './masonrySculpt';
 import { buildCastleBotanicalIvy } from './botanicalIvy';
 import type { ProceduralTextureSet } from './textures';
+import type { SceneVariant } from './params';
+
+export interface SmokePlumeConfig {
+  origin: THREE.Vector3;
+  count: number;
+  maxH: number;
+  driftX: number;
+  driftZ: number;
+  baseRadius: number;
+  maxOpacity: number;
+  seedBase: number;
+}
 
 export interface ArchitectureRefs {
   waterwheel: THREE.Object3D;
   chimney1Top: THREE.Vector3;
   chimney2Top: THREE.Vector3;
+  smokePlumes?: SmokePlumeConfig[];
   update: (time: number, dt: number) => void;
   setNight: (nightE: number) => void;
   getBridgeDeckY: (wx: number, wz: number) => number | null;
@@ -165,8 +178,10 @@ export function buildArchitecture(
   textures: ProceduralTextureSet,
   track: <T extends { dispose: () => void }>(obj: T) => T,
   water: WaterMaterial,
-  particles: ParticleField
+  particles: ParticleField,
+  variant: SceneVariant = 'classic'
 ): ArchitectureRefs {
+  const isModern = variant === 'modern';
   // Substance-grade procedural fractured fieldstone masonry + ancient cracked flagstone tops!
   const stoneMat = applyTriplanarPBR(
     track(new THREE.MeshStandardMaterial({
@@ -1050,10 +1065,35 @@ export function buildArchitecture(
     }
   }
 
+  const dummy = new THREE.Object3D();
+  const pondWaterY = getTailraceWaterY(0.0);
+  const streamRockMat = applyTriplanarPBR(
+    track(new THREE.MeshStandardMaterial({
+      color: 0xbcb8ae,
+      roughness: 0.84,
+      metalness: 0.02,
+      envMapIntensity: 0.42,
+    })),
+    { procMode: 'rock', scale: 2.2, bumpStrength: 0.92, topMoss: 0.34, mossSlope: 0.56, wetY: pondWaterY + 0.14, microGrain: 0.34 }
+  );
+  const millWaterMat = water.material;
+
+  let mainHouse: THREE.Group | null = null;
+  let frontHouse: THREE.Group | null = null;
+  let mill: THREE.Group | null = null;
+  let wheelGroup: THREE.Group = new THREE.Group();
+  let flumeWater: THREE.Mesh | null = null;
+  let pourMesh: THREE.Mesh | null = null;
+  let chimney1Top = new THREE.Vector3();
+  let chimney2Top = new THREE.Vector3();
+  let wheelCenterW: THREE.Vector3 | null = null;
+  const wmW = 1.70;
+
+  if (!isModern) {
   // =========================================================================
   // 1. MAIN TWO-STORY STONE COTTAGE
   // =========================================================================
-  const mainHouse = new THREE.Group();
+  mainHouse = new THREE.Group();
   const mhX = LAYOUT.mainHouse.x, mhZ = LAYOUT.mainHouse.z;
   const mhY = getTerrainHeight(mhX, mhZ) - 0.12;
   mainHouse.position.set(mhX, mhY, mhZ);
@@ -1106,12 +1146,12 @@ export function buildArchitecture(
 
   scene.add(mainHouse);
   mainHouse.updateMatrixWorld(true);
-  const chimney1Top = new THREE.Vector3(-mhW * 0.5 - 0.02, 2.25, 0.0).applyMatrix4(mainHouse.matrixWorld);
+  chimney1Top = new THREE.Vector3(-mhW * 0.5 - 0.02, 2.25, 0.0).applyMatrix4(mainHouse.matrixWorld);
 
   // =========================================================================
   // 2. FRONT-LEFT SMALLER COTTAGE (continuous stone gable + mitered timber bargeboards + ivy!)
   // =========================================================================
-  const frontHouse = new THREE.Group();
+  frontHouse = new THREE.Group();
   const fhX = LAYOUT.cottage.x, fhZ = LAYOUT.cottage.z;
   const fhY = getTerrainHeight(fhX, fhZ) - 0.10;
   frontHouse.position.set(fhX, fhY, fhZ);
@@ -1156,7 +1196,7 @@ export function buildArchitecture(
 
   scene.add(frontHouse);
   frontHouse.updateMatrixWorld(true);
-  const chimney2Top = new THREE.Vector3(-fhW * 0.36, 1.66, -0.14).applyMatrix4(frontHouse.matrixWorld);
+  chimney2Top = new THREE.Vector3(-fhW * 0.36, 1.66, -0.14).applyMatrix4(frontHouse.matrixWorld);
 
   // Instanced wooden fence posts & rails (1 draw call for all fence pieces!)
   const fencePts: Array<[number, number]> = [
@@ -1170,7 +1210,6 @@ export function buildArchitecture(
     [0.2, -0.75],
     [0.45, -1.5],
   ];
-  const dummy = new THREE.Object3D();
   const fenceMatrices: THREE.Matrix4[] = [];
 
   for (let i = 0; i < fencePts.length; i++) {
@@ -1205,13 +1244,13 @@ export function buildArchitecture(
   // =========================================================================
   // 3. WATERMILL + DETAILED SPOKED WOODEN WATERWHEEL
   // =========================================================================
-  const mill = new THREE.Group();
+  mill = new THREE.Group();
   const wmX = LAYOUT.mill.x, wmZ = LAYOUT.mill.z;
   const wmY = getTerrainHeight(wmX, wmZ) - 0.12;
   mill.position.set(wmX, wmY, wmZ);
   mill.rotation.y = LAYOUT.mill.rotY;
 
-  const wmW = 1.70, wmH = 0.94, wmD = 1.22;
+  const wmH = 0.94, wmD = 1.22;
   const wmBody = new THREE.Mesh(track(new THREE.BoxGeometry(wmW, wmH, wmD)), stoneMat);
   wmBody.position.y = wmH * 0.5;
   wmBody.castShadow = true;
@@ -1228,7 +1267,7 @@ export function buildArchitecture(
   addCornerQuoins(mill, wmW, wmH, wmD, 303);
 
   // Waterwheel on right (+X) gable wall (cleanly aligned with overshot flume, clear of roof bargeboard!)
-  const wheelGroup = new THREE.Group();
+  wheelGroup = new THREE.Group();
   wheelGroup.name = 'millWaterwheel';
   wheelGroup.position.set(wmW * 0.5 + 0.195, 0.52, 0.06);
   const wheelR = 0.52;
@@ -1331,18 +1370,6 @@ export function buildArchitecture(
   chuteBearer.position.set(flumeX, chuteEndY - 0.065, chuteZFront - 0.12);
   chuteBearer.castShadow = true;
 
-  // Natural mossy stream granite material shared by millpond/headrace/tailrace boulders & chute culvert cheeks
-  const pondWaterY = getTailraceWaterY(0.0);
-  const streamRockMat = applyTriplanarPBR(
-    track(new THREE.MeshStandardMaterial({
-      color: 0xbcb8ae,
-      roughness: 0.84,
-      metalness: 0.02,
-      envMapIntensity: 0.42,
-    })),
-    { procMode: 'rock', scale: 2.2, bumpStrength: 0.92, topMoss: 0.34, mossSlope: 0.56, wetY: pondWaterY + 0.14, microGrain: 0.34 }
-  );
-
   // Two low dark wet mossy granite culvert boulders embedding the wooden chute mouth naturally into the grassy bank!
   const culvertStoneGeo = track(createFracturedRockGeo(0.14, 809, 2, 0.36));
   const culvertL = new THREE.Mesh(culvertStoneGeo, streamRockMat);
@@ -1357,9 +1384,6 @@ export function buildArchitecture(
   culvertR.receiveShadow = true;
 
   mill.add(chuteFloor, chuteWallL, chuteWallR, chutePostL, chutePostR, chuteTopBar, chuteBearer, culvertL, culvertR);
-
-  // The mill water is the river's water: same material, so the colour and foam always match.
-  const millWaterMat = water.material;
 
   // Flowing rushing water inside the low timber breastshot chute (built in mill-local space so normals point +Y!)
   const flumeWaterGeo = track(new THREE.PlaneGeometry(0.194, chuteLen + 0.04, 4, 16));
@@ -1392,7 +1416,7 @@ export function buildArchitecture(
     }
     fDepth.needsUpdate = true;
   }
-  const flumeWater = new THREE.Mesh(flumeWaterGeo, millWaterMat);
+  flumeWater = new THREE.Mesh(flumeWaterGeo, millWaterMat);
   flumeWater.name = 'millChuteWater';
   flumeWater.position.set(flumeX, 0.0, 0.0);
   flumeWater.renderOrder = 1;
@@ -1428,7 +1452,7 @@ export function buildArchitecture(
     }
     pDepth.needsUpdate = true;
   }
-  const pourMesh = new THREE.Mesh(pourGeo, millWaterMat);
+  pourMesh = new THREE.Mesh(pourGeo, millWaterMat);
   pourMesh.name = 'millracePourCurtain';
   pourMesh.position.set(flumeX, 0.0, 0.0);
   pourMesh.renderOrder = 1;
@@ -1455,6 +1479,8 @@ export function buildArchitecture(
     particles.addSplash(riseFrt.x, riseFrt.y, riseFrt.z, 0.18, 28, 0.36, out.x * 0.5, out.z * 0.5);
     particles.addMist(pitMid.x + out.x * 0.15, pitMid.y + 0.02, pitMid.z + out.z * 0.15, 0.24, 5, out.x, out.z);
   }
+  wheelCenterW = mill.localToWorld(new THREE.Vector3(wmW * 0.5 + 0.195, 0.52, 0.06));
+  } // end if (!isModern) village cottages & watermill
 
   // Unified seamless MILLPOND BASIN (under the spinning waterwheel) -> TAILRACE STREAM -> RIVER!
   // Built as ONE continuous subdivided water mesh so pond & stream fuse with ZERO seam and ZERO z-fighting!
@@ -1472,7 +1498,6 @@ export function buildArchitecture(
   const ts = new THREE.Vector3();
   const tailStoneGeo = track(createFracturedRockGeo(0.11, 653, 3, 0.62));
   const tailStoneMats: THREE.Matrix4[] = [];
-  const wheelCenterW = mill.localToWorld(new THREE.Vector3(wmW * 0.5 + 0.195, 0.52, 0.06));
 
   for (let i = 0; i <= tailSegs; i++) {
     const f = i / tailSegs;
@@ -1530,10 +1555,12 @@ export function buildArchitecture(
     const hrCheck = distanceToPolyline(rx, rz, HEADRACE);
     if (hrCheck.dist < HEADRACE_HALF_WIDTH * 1.35) continue;
     // Keep strictly clear of the spinning wooden waterwheel & mill stone wall!
-    const locP = mill.worldToLocal(new THREE.Vector3(rx, 0, rz));
-    if (locP.x < wmW * 0.5 + 0.06) continue; // inside mill wall
-    if (Math.abs(locP.x - (wmW * 0.5 + 0.195)) < 0.24 && Math.abs(locP.z - 0.06) < 0.62) continue; // wheel clearance!
-    if (Math.hypot(rx - wheelCenterW.x, rz - wheelCenterW.z) < 0.54) continue;
+    if (mill && wheelCenterW) {
+      const locP = mill.worldToLocal(new THREE.Vector3(rx, 0, rz));
+      if (locP.x < wmW * 0.5 + 0.06) continue; // inside mill wall
+      if (Math.abs(locP.x - (wmW * 0.5 + 0.195)) < 0.24 && Math.abs(locP.z - 0.06) < 0.62) continue; // wheel clearance!
+      if (Math.hypot(rx - wheelCenterW.x, rz - wheelCenterW.z) < 0.54) continue;
+    }
     const ry = getTerrainHeight(rx, rz);
     dummy.position.set(rx, ry - 0.02, rz);
     dummy.rotation.set(0.12 * Math.sin(k * 2.1), ang + k * 0.9, 0.10 * Math.cos(k * 1.7));
@@ -1552,7 +1579,7 @@ export function buildArchitecture(
   addWaterAttributes(tailGeo, {
     turb: (along) => {
       const f = along / 3.2;
-      const wheelChurn = 0.20 * Math.exp(-Math.pow((f - 0.10) / 0.14, 2));
+      const wheelChurn = isModern ? 0 : 0.20 * Math.exp(-Math.pow((f - 0.10) / 0.14, 2));
       const streamFlow = 0.11 * (1 - smoothstep(0.55, 0.85, f));
       return wheelChurn + streamFlow;
     },
@@ -1721,6 +1748,8 @@ export function buildArchitecture(
   tailStonesInst.instanceMatrix.needsUpdate = true;
   scene.add(tailStonesInst);
 
+  let villageGlow: THREE.PointLight | null = null;
+  if (!isModern) {
   // True bulged coopered wooden barrels (LatheGeometry curved stave belly + recessed top lid + 3 forged iron hoops!)
   const barrelProfile = [
     new THREE.Vector2(0.001, -0.115),
@@ -1853,9 +1882,10 @@ export function buildArchitecture(
   scene.add(logInst);
 
   // Subtle warm village courtyard hearth spill (strictly off/whisper-soft in Day so rocking-chair villager never glows; cozy at night!)
-  const villageGlow = new THREE.PointLight(0xffa442, 0.04, 3.0, 2);
+  villageGlow = new THREE.PointLight(0xffa442, 0.04, 3.0, 2);
   villageGlow.position.set(-2.15, 1.88, 0.95);
   scene.add(villageGlow);
+  } // end if (!isModern) village props & yard
 
   // =========================================================================
   // 4. CONTINUOUS SCULPTED 3D STONE-ARCH BRIDGE (watertight displaced masonry — ZERO brick gaps or black voids!)
@@ -1992,12 +2022,15 @@ export function buildArchitecture(
 
   scene.add(bridge);
 
+  let castleRef: THREE.Group | null = null;
+  if (!isModern) {
   // =========================================================================
   // 5. CONTINUOUS SCULPTED 3D STONE RUINED CASTLE + OPEN COBBLED COURTYARD + MOSSY CRAG
   // =========================================================================
   // Watertight displaced stone masonry walls, hollow arched gateway, open sky-lit mossy flagstone keep
   // & courtyard floors with fallen stone rubble (ZERO brown filler boxes, ZERO brick gaps!)
   const castle = new THREE.Group();
+  castleRef = castle;
   castle.name = 'castle';
   const cX = LAYOUT.castle.x, cZ = LAYOUT.castle.z;
   const cBaseY = LAYOUT.castle.baseY;
@@ -2766,53 +2799,65 @@ export function buildArchitecture(
   castle.add(stepRockInst);
 
   scene.add(castle);
+  } // end if (!isModern) castle
 
   // Static draw-call batching: collapse repeated static building/bridge/castle/wheel parts by material (>50% fewer draw calls!)
-  mergeStaticMeshesByMaterial(mainHouse, track);
-  mergeStaticMeshesByMaterial(frontHouse, track);
-  mergeStaticMeshesByMaterial(wheelGroup, track);
-  mergeStaticMeshesByMaterial(mill, track, new Set([wheelGroup, flumeWater, pourMesh]));
   mergeStaticMeshesByMaterial(bridge, track);
-  mergeStaticMeshesByMaterial(castle, track);
+  if (!isModern) {
+    if (mainHouse) mergeStaticMeshesByMaterial(mainHouse, track);
+    if (frontHouse) mergeStaticMeshesByMaterial(frontHouse, track);
+    mergeStaticMeshesByMaterial(wheelGroup, track);
+    if (mill) {
+      const millExcl = new Set<THREE.Object3D>([wheelGroup]);
+      if (flumeWater) millExcl.add(flumeWater);
+      if (pourMesh) millExcl.add(pourMesh);
+      mergeStaticMeshesByMaterial(mill, track, millExcl);
+    }
+    if (castleRef) mergeStaticMeshesByMaterial(castleRef, track);
 
-  // Flush batched handcrafted cottage windows, doors, stone surrounds/quoins, sill moss & iron hardware!
-  const wfInst = new THREE.InstancedMesh(unitBoxGeo, frameWoodMat, woodFrameMats.length);
-  wfInst.name = 'cottageWoodTrim';
-  wfInst.castShadow = true;
-  wfInst.receiveShadow = true;
-  woodFrameMats.forEach((m, i) => wfInst.setMatrixAt(i, m));
-  wfInst.instanceMatrix.needsUpdate = true;
+    // Flush batched handcrafted cottage windows, doors, stone surrounds/quoins, sill moss & iron hardware!
+    const wfInst = new THREE.InstancedMesh(unitBoxGeo, frameWoodMat, woodFrameMats.length);
+    wfInst.name = 'cottageWoodTrim';
+    wfInst.castShadow = true;
+    wfInst.receiveShadow = true;
+    woodFrameMats.forEach((m, i) => wfInst.setMatrixAt(i, m));
+    wfInst.instanceMatrix.needsUpdate = true;
 
-  const gpInst = new THREE.InstancedMesh(unitBoxGeo, windowGlowMat, glowPaneMats.length);
-  gpInst.name = 'cottageWindowGlass';
-  glowPaneMats.forEach((m, i) => gpInst.setMatrixAt(i, m));
-  gpInst.instanceMatrix.needsUpdate = true;
+    const gpInst = new THREE.InstancedMesh(unitBoxGeo, windowGlowMat, glowPaneMats.length);
+    gpInst.name = 'cottageWindowGlass';
+    glowPaneMats.forEach((m, i) => gpInst.setMatrixAt(i, m));
+    gpInst.instanceMatrix.needsUpdate = true;
 
-  const sfInst = new THREE.InstancedMesh(chippedStoneGeo, trimStoneMat, stoneTrimMats.length);
-  sfInst.name = 'cottageStoneTrimAndQuoins';
-  sfInst.castShadow = true;
-  sfInst.receiveShadow = true;
-  stoneTrimMats.forEach((m, i) => sfInst.setMatrixAt(i, m));
-  sfInst.instanceMatrix.needsUpdate = true;
+    const sfInst = new THREE.InstancedMesh(chippedStoneGeo, trimStoneMat, stoneTrimMats.length);
+    sfInst.name = 'cottageStoneTrimAndQuoins';
+    sfInst.castShadow = true;
+    sfInst.receiveShadow = true;
+    stoneTrimMats.forEach((m, i) => sfInst.setMatrixAt(i, m));
+    sfInst.instanceMatrix.needsUpdate = true;
 
-  const irInst = new THREE.InstancedMesh(unitBoxGeo, ironMat, ironMats.length);
-  irInst.name = 'cottageIronHardware';
-  ironMats.forEach((m, i) => irInst.setMatrixAt(i, m));
-  irInst.instanceMatrix.needsUpdate = true;
+    const irInst = new THREE.InstancedMesh(unitBoxGeo, ironMat, ironMats.length);
+    irInst.name = 'cottageIronHardware';
+    ironMats.forEach((m, i) => irInst.setMatrixAt(i, m));
+    irInst.instanceMatrix.needsUpdate = true;
 
-  const sillMossInst = new THREE.InstancedMesh(roofFlockGeo, roofFlockMat, sillMossMats.length);
-  sillMossInst.name = 'windowSillMoss';
-  sillMossInst.receiveShadow = true;
-  const smCol = new THREE.Color();
-  sillMossMats.forEach((m, i) => {
-    sillMossInst.setMatrixAt(i, m);
-    smCol.setHSL(0.24 + (i % 3) * 0.02, 0.52, 0.22 + (i % 2) * 0.06);
-    sillMossInst.setColorAt(i, smCol);
-  });
-  sillMossInst.instanceMatrix.needsUpdate = true;
-  if (sillMossInst.instanceColor) sillMossInst.instanceColor.needsUpdate = true;
+    const sillMossInst = new THREE.InstancedMesh(roofFlockGeo, roofFlockMat, sillMossMats.length);
+    sillMossInst.name = 'windowSillMoss';
+    sillMossInst.receiveShadow = true;
+    const smCol = new THREE.Color();
+    sillMossMats.forEach((m, i) => {
+      sillMossInst.setMatrixAt(i, m);
+      smCol.setHSL(0.24 + (i % 3) * 0.02, 0.52, 0.22 + (i % 2) * 0.06);
+      sillMossInst.setColorAt(i, smCol);
+    });
+    sillMossInst.instanceMatrix.needsUpdate = true;
+    if (sillMossInst.instanceColor) sillMossInst.instanceColor.needsUpdate = true;
 
-  scene.add(wfInst, gpInst, sfInst, irInst, sillMossInst);
+    scene.add(wfInst, gpInst, sfInst, irInst, sillMossInst);
+  }
+
+  const smokePlumes: SmokePlumeConfig[] = [];
+  const modernUpdaters: Array<(time: number, dt: number) => void> = [];
+  const modernNightHandlers: Array<(nightE: number) => void> = [];
 
   // Helper: exact world Y of arched bridge cobblestone deck for wandering hikers crossing the bridge!
   const brCos = Math.cos(0.32);
@@ -2836,17 +2881,24 @@ export function buildArchitecture(
     waterwheel: wheelGroup,
     chimney1Top,
     chimney2Top,
+    smokePlumes: isModern ? smokePlumes : undefined,
     getBridgeDeckY,
     setNight: (nightE: number) => {
       nightAmt = nightE;
       windowGlowUniforms.uNight.value = nightE;
+      for (const fn of modernNightHandlers) fn(nightE);
     },
     update: (time: number, dt: number) => {
-      wheelGroup.rotation.x -= dt * 1.15;
-      windowGlowUniforms.uTime.value = time;
-      const baseGlow = 0.04 + nightAmt * 2.35;
-      villageGlow.intensity = baseGlow * (1.0 + Math.sin(time * 2.2) * 0.025 + Math.cos(time * 3.5) * 0.012);
-      villageGlow.distance = 3.2 + nightAmt * 2.4;
+      if (!isModern) {
+        wheelGroup.rotation.x -= dt * 1.15;
+        windowGlowUniforms.uTime.value = time;
+        if (villageGlow) {
+          const baseGlow = 0.04 + nightAmt * 2.35;
+          villageGlow.intensity = baseGlow * (1.0 + Math.sin(time * 2.2) * 0.025 + Math.cos(time * 3.5) * 0.012);
+          villageGlow.distance = 3.2 + nightAmt * 2.4;
+        }
+      }
+      for (const fn of modernUpdaters) fn(time, dt);
     },
   };
 }

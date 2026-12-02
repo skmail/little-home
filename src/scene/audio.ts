@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { LAYOUT } from './layout';
+import type { SceneVariant } from './params';
 import { WIND_UNIFORMS } from './wind';
 import {
   float32ToMonoAudioBuffer,
@@ -84,7 +85,8 @@ function hydrateAcousticBuffers(ctx: AudioContext, raw: PrebakedAudioRaw): Acous
   };
 }
 
-export function createSpatialAudio(): SpatialAudioSystem {
+export function createSpatialAudio(variant: SceneVariant = 'classic'): SpatialAudioSystem {
+  const isModern = variant === 'modern';
   // Calm-diorama mix (measured with scratch/audio_mix_probe.mjs): effects sit under the music.
   const SFX_MASTER_MAX_GAIN = 0.45;
   // Beds swell in first on the first touch; events are held back until the swell is under way.
@@ -1123,14 +1125,14 @@ export function createSpatialAudio(): SpatialAudioSystem {
     }
 
     // 6. Rhythmic waterwheel liquid paddle dips & occasional mellow oak creaks
-    if (millSpatial && buffers && time >= nextWheelSplash) {
+    if (!isModern && millSpatial && buffers && time >= nextWheelSplash) {
       wheelTickCount++;
       triggerWheelPulse(ctx, millSpatial.clarityLP, buffers.crackleNoise, wheelTickCount % 3 === 0);
       nextWheelSplash = time + 0.94 + nextRand() * 0.20;
     }
 
     // 7. Cozy intermittent cottage hearth fire crackles
-    if (hearthSpatial && buffers && time >= nextHearthCrackle) {
+    if (!isModern && hearthSpatial && buffers && time >= nextHearthCrackle) {
       triggerHearthCrackle(ctx, hearthSpatial.clarityLP, buffers.crackleNoise);
       nextHearthCrackle = time + 0.22 + nextRand() * 0.68;
     }

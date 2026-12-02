@@ -13,6 +13,8 @@ import {
 } from './sdfSculpt';
 import type { ProceduralTextureSet } from './textures';
 import type { WalkGrid } from './walkGrid';
+import type { SceneVariant } from './params';
+import type { SmokePlumeConfig } from './architecture';
 
 export interface LifeSystem {
   update: (time: number, dt: number) => void;
@@ -962,8 +964,11 @@ export function buildLifeAndAtmosphere(
   chimney1Top: THREE.Vector3,
   chimney2Top: THREE.Vector3,
   _getBridgeDeckY: (wx: number, wz: number) => number | null,
-  track: <T extends { dispose: () => void }>(obj: T) => T
+  track: <T extends { dispose: () => void }>(obj: T) => T,
+  variant: SceneVariant = 'classic',
+  customSmokePlumes?: SmokePlumeConfig[]
 ): LifeSystem {
+  const isModern = variant === 'modern';
   // =========================================================================
   // 1. INSTANCED CONTINUOUS SDF-SCULPTED ANIMATED WOOLLY SHEEP FLOCK
   //    Single shared SDF mesh + per-instance GPU animation attribute (aSheepAnim)
@@ -1363,37 +1368,39 @@ export function buildLifeAndAtmosphere(
   // =========================================================================
   // 2. HANDCRAFTED STORYBOOK GRANDFATHER IN WINDSOR ROCKING CHAIR!
   // =========================================================================
-  const rockerRoot = new THREE.Group();
-  rockerRoot.name = 'villagerRockingChair';
-  const rcX = -2.6, rcZ = 0.3;
-  const rcY = getTerrainHeight(rcX, rcZ) + 0.005;
-  rockerRoot.position.set(rcX, rcY, rcZ);
-  rockerRoot.rotation.y = 0.78; // facing warmly out toward the bridge, river & sunlit meadow!
-
-  const rockerPivot = new THREE.Group();
-  const chair = buildRockingChair(textures, track);
-  rockerPivot.add(chair);
-
-  const villagerRig = buildSeatedGrandfather(textures, track);
-  rockerPivot.add(villagerRig.group);
-
-  rockerRoot.add(rockerPivot);
-  scene.add(rockerRoot);
-
   let lifeNightAmt = 0;
+  let updateRockingChair = (_time: number) => {};
+  if (!isModern) {
+    const rockerRoot = new THREE.Group();
+    rockerRoot.name = 'villagerRockingChair';
+    const rcX = -2.6, rcZ = 0.3;
+    const rcY = getTerrainHeight(rcX, rcZ) + 0.005;
+    rockerRoot.position.set(rcX, rcY, rcZ);
+    rockerRoot.rotation.y = 0.78; // facing warmly out toward the bridge, river & sunlit meadow!
 
-  function updateRockingChair(time: number) {
-    // Natural soothing rocking motion with subtle roll-forward shift along the curved rockers!
-    const rock = Math.sin(time * 1.48) * 0.095 + Math.sin(time * 0.50) * 0.020;
-    rockerPivot.rotation.x = rock;
-    rockerPivot.position.z = rock * 0.062;
+    const rockerPivot = new THREE.Group();
+    const chair = buildRockingChair(textures, track);
+    rockerPivot.add(chair);
 
-    // Gentle living grandfather gaze (glancing slowly between the stone bridge and the watermill!) + subtle nod
-    villagerRig.headGroup.rotation.y = Math.sin(time * 0.42) * 0.22 + Math.sin(time * 0.19 + 1.1) * 0.08;
-    villagerRig.headGroup.rotation.x = 0.04 + Math.sin(time * 1.48 - 0.55) * 0.035;
+    const villagerRig = buildSeatedGrandfather(textures, track);
+    rockerPivot.add(villagerRig.group);
 
-    // Cozy warm pipe ember glow (subtle in day, extra warm at dusk & night!)
-    villagerRig.pipeEmberMat.emissiveIntensity = (0.95 + lifeNightAmt * 2.4) + Math.sin(time * 3.8) * 0.40;
+    rockerRoot.add(rockerPivot);
+    scene.add(rockerRoot);
+
+    updateRockingChair = (time: number) => {
+      // Natural soothing rocking motion with subtle roll-forward shift along the curved rockers!
+      const rock = Math.sin(time * 1.48) * 0.095 + Math.sin(time * 0.50) * 0.020;
+      rockerPivot.rotation.x = rock;
+      rockerPivot.position.z = rock * 0.062;
+
+      // Gentle living grandfather gaze (glancing slowly between the stone bridge and the watermill!) + subtle nod
+      villagerRig.headGroup.rotation.y = Math.sin(time * 0.42) * 0.22 + Math.sin(time * 0.19 + 1.1) * 0.08;
+      villagerRig.headGroup.rotation.x = 0.04 + Math.sin(time * 1.48 - 0.55) * 0.035;
+
+      // Cozy warm pipe ember glow (subtle in day, extra warm at dusk & night!)
+      villagerRig.pipeEmberMat.emissiveIntensity = (0.95 + lifeNightAmt * 2.4) + Math.sin(time * 3.8) * 0.40;
+    };
   }
 
   // =========================================================================
@@ -1446,10 +1453,16 @@ export function buildLifeAndAtmosphere(
     }
   };
 
-  // Main cottage hearth chimney (tall, airy billowing woodsmoke curling warmly on the breeze!)
-  addPlume(chimney1Top, 112, 3.85, 1.38, -0.22, 0.21, 0.165, 101);
-  // Front smaller cottage chimney (softer, delicate curling hearth wisp!)
-  addPlume(chimney2Top, 74, 2.50, 0.72, -0.15, 0.16, 0.145, 409);
+  if (customSmokePlumes) {
+    for (const sp of customSmokePlumes) {
+      addPlume(sp.origin, sp.count, sp.maxH, sp.driftX, sp.driftZ, sp.baseRadius, sp.maxOpacity, sp.seedBase);
+    }
+  } else if (!isModern) {
+    // Main cottage hearth chimney (tall, airy billowing woodsmoke curling warmly on the breeze!)
+    addPlume(chimney1Top, 112, 3.85, 1.38, -0.22, 0.21, 0.165, 101);
+    // Front smaller cottage chimney (softer, delicate curling hearth wisp!)
+    addPlume(chimney2Top, 74, 2.50, 0.72, -0.15, 0.16, 0.145, 409);
+  }
 
   const puffCount = puffs.length;
   const baseQuad = track(new THREE.PlaneGeometry(1, 1));
@@ -1697,11 +1710,13 @@ export function buildLifeAndAtmosphere(
     `,
   }));
 
-  const smokeMesh = new THREE.Mesh(smokeGeo, smokeMat);
-  smokeMesh.name = 'chimneySmoke';
-  smokeMesh.frustumCulled = false;
-  smokeMesh.renderOrder = 6;
-  scene.add(smokeMesh);
+  if (puffCount > 0) {
+    const smokeMesh = new THREE.Mesh(smokeGeo, smokeMat);
+    smokeMesh.name = 'chimneySmoke';
+    smokeMesh.frustumCulled = false;
+    smokeMesh.renderOrder = 6;
+    scene.add(smokeMesh);
+  }
 
   // =========================================================================
   // 4. VOLUMETRIC GOLDEN LIGHT SHAFTS CROSSING THROUGH THE FOREST TREES TOWARD THE HOUSE (1 draw call!)

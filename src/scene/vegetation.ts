@@ -5,6 +5,7 @@ import { createSoilMaterial, getIslandRadiusAtAngle, getPathMask, getRiverSample
 import { createCrossedLeafGeo } from './architecture';
 import { applyWindSway } from './wind';
 import type { ProceduralTextureSet } from './textures';
+import type { SceneVariant } from './params';
 
 // One conifer tier: a drooping bough disc with radial UVs. Three rings give the boughs a real
 // profile (they fall away from the trunk, then the tips turn up), and the normals lean outward so the
@@ -591,8 +592,10 @@ function createBotanicalFlowerGeos(): { stemGeo: THREE.BufferGeometry; blossomGe
 export function buildVegetation(
   scene: THREE.Scene,
   textures: ProceduralTextureSet,
-  track: <T extends { dispose: () => void }>(obj: T) => T
+  track: <T extends { dispose: () => void }>(obj: T) => T,
+  variant: SceneVariant = 'classic'
 ): void {
+  const isModern = variant === 'modern';
   const rng = mulberry32(90210);
   const dummy = new THREE.Object3D();
 
@@ -712,6 +715,10 @@ export function buildVegetation(
     [-1.15, -4.25, 0.78, 0.82, 1.15, 0.22, 0.30, false],
     [-0.15, -4.95, 0.75, 0.74, 1.08, 0.23, 0.29, false],
   ];
+  if (isModern) {
+    // Leafy framing tree standing on the crag shoulder just behind-right of the rocket tower
+    decSpecs.push([7.85, -1.55, 0.92, 0.82, 1.24, 0.22, 0.30, true]);
+  }
 
   const leafSprigGeo = track(createCrossedLeafGeo(0.42));
   const leafSprigMat = applyWindSway(
@@ -783,19 +790,27 @@ export function buildVegetation(
     if (riv.dist < riv.halfWidth * 1.08 || riv.inEddy > 0.06) return false;
     if (Math.hypot(x - LAYOUT.eddy.x, z - LAYOUT.eddy.z) < 1.08) return false;
     if (insideFootprint(x, z, LAYOUT.bridge, 2.05, 0.78)) return false;
-    if (insideFootprint(x, z, LAYOUT.mainHouse, 1.2, 0.88)) return false;
-    if (insideFootprint(x, z, LAYOUT.cottage, 0.95, 0.75)) return false;
-    if (insideFootprint(x, z, LAYOUT.mill, 1.5, 0.8)) return false;
-    if (Math.hypot(x - MILL_POND.x, z - MILL_POND.z) < MILL_POND.r * 0.96) return false;
-    if (distanceToPolyline(x, z, TAILRACE).dist < 0.42) return false;
-    if (distanceToPolyline(x, z, HEADRACE).dist < 0.46) return false;
-    if (Math.hypot(x + 2.6, z - 0.3) < 0.62) return false; // keep rocking-chair doorstep clear of clipping ferns!
+    if (isModern) {
+      if (insideFootprint(x, z, LAYOUT.modernBuilding, 2.85, 2.25)) return false;
+      if (insideFootprint(x, z, LAYOUT.rocket, 1.85, 1.85)) return false;
+      if (Math.hypot(x - MILL_POND.x, z - MILL_POND.z) < MILL_POND.r * 0.96) return false;
+      if (distanceToPolyline(x, z, TAILRACE).dist < 0.42) return false;
+      if (distanceToPolyline(x, z, HEADRACE).dist < 0.46) return false;
+    } else {
+      if (insideFootprint(x, z, LAYOUT.mainHouse, 1.2, 0.88)) return false;
+      if (insideFootprint(x, z, LAYOUT.cottage, 0.95, 0.75)) return false;
+      if (insideFootprint(x, z, LAYOUT.mill, 1.5, 0.8)) return false;
+      if (Math.hypot(x - MILL_POND.x, z - MILL_POND.z) < MILL_POND.r * 0.96) return false;
+      if (distanceToPolyline(x, z, TAILRACE).dist < 0.42) return false;
+      if (distanceToPolyline(x, z, HEADRACE).dist < 0.46) return false;
+      if (Math.hypot(x + 2.6, z - 0.3) < 0.62) return false; // keep rocking-chair doorstep clear of clipping ferns!
+    }
     // Keep tall shrubs, ferns & tall wildflowers out of the sheep pastures so sheep stand cleanly on short grass!
     if (Math.hypot(x - 3.7, z - 5.3) < 0.82) return false;
     if (Math.hypot(x - 6.2, z - 2.4) < 0.96) return false;
     if (Math.hypot(x - 0.65, z + 5.6) < 0.64) return false;
     if (Math.hypot(x + 0.45, z + 3.5) < 0.64) return false;
-    if (insideFootprint(x, z, LAYOUT.castle, 1.75, 1.65)) return false;
+    if (!isModern && insideFootprint(x, z, LAYOUT.castle, 1.75, 1.65)) return false;
     if (!allowNearPath && getPathMask(x, z) > 0.45) return false;
     return true;
   }

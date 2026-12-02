@@ -11,7 +11,7 @@ import { LENS_COC_GLSL, LENS_VERT, LensBlurPass } from './lens';
 import { UnrealDepthLightingPass } from './unrealDepthLight';
 import { WaterBackdropRenderPass } from './waterPass';
 import { HybridShadowSystem, installHybridPCSSShadowChunk } from './scene/hybridShadows';
-import { SCENE_PARAMS } from './scene/params';
+import { getSceneVariant, SCENE_PARAMS } from './scene/params';
 import { updateProceduralFavicon } from './favicon';
 
 // Install our custom 1-tap early-out Contact-Hardening PCSS shadow shader chunk BEFORE materials compile!
@@ -27,6 +27,7 @@ declare global {
     __LENS__?: Record<string, { value: unknown }>;
     __LENS_BAND__?: () => [number, number];
     __RENDER_FRAME__?: () => void;
+    __SET_CAMERA__?: (px: number, py: number, pz: number, tx: number, ty: number, tz: number, fov?: number) => void;
     __SET_NIGHT__?: (e: number) => void;
     __GEN_TIME_MS__?: number;
     __CPU_FRAME_MS__?: number[];
@@ -43,6 +44,7 @@ declare global {
 const isCapture = new URLSearchParams(window.location.search).has('capture');
 // ?probe keeps the live controls and lens, and gives a harness the same hooks as capture mode.
 const isProbe = new URLSearchParams(window.location.search).has('probe');
+const sceneVariant = getSceneVariant();
 const isTouchDevice =
   (typeof navigator !== 'undefined' &&
     navigator.maxTouchPoints > 1 &&
@@ -115,6 +117,7 @@ async function boot(): Promise<void> {
     onProgress: (pct, label) => setLoaderProgress(pct * 0.94, label),
     yieldFrames: !isCapture,
     maxAnisotropy: maxAniso,
+    variant: sceneVariant,
   });
 
   setLoaderProgress(96, 'Warming optics & shadows…');
@@ -612,7 +615,7 @@ if (!isCapture) {
   // Procedural 3D spatialized nature soundscape + warm felt-piano & violin chamber music
   // Pre-open the suspended AudioContext + HRTF/Convolver graphs during loading so the user's
   // very first click/touch to grab the camera only calls ctx.resume() (0.05 ms -> ZERO freeze!).
-  spatialAudio = createSpatialAudio();
+  spatialAudio = createSpatialAudio(sceneVariant);
   cozyMusic = createCozyMusic();
   await spatialAudio.prepare();
   await cozyMusic.prepare(spatialAudio.getContext() ?? undefined);
@@ -783,7 +786,27 @@ if (isCapture || isProbe) {
   window.__RENDERER__ = renderer;
   window.__LENS__ = lensPass.uniforms;
   window.__LENS_BAND__ = () => lensPass.readBand(renderer);
-  window.__SET_NIGHT__ = built.setNightBlend;
+  window.__SET_NIGHT__ = (e: number) => {
+    built.setNightBlend(e);
+    gradePass.uniforms.uNight.value = built.getNightBlend();
+    hybridShadows.update(renderer, true);
+  };
+  window.__SET_CAMERA__ = (px, py, pz, tx, ty, tz, fov) => {
+    built.camera.position.set(px, py, pz);
+    if (typeof fov === 'number' && Number.isFinite(fov)) {
+      built.camera.fov = fov;
+      built.camera.updateProjectionMatrix();
+    }
+    built.camera.lookAt(tx, ty, tz);
+    built.camera.updateMatrixWorld(true);
+    if (controls) {
+      controls.target.set(tx, ty, tz);
+      controls.update();
+    }
+    lensPass.setOrbitAnchor(new THREE.Vector3(tx, ty, tz));
+    renderer.info.reset();
+    composer.render();
+  };
   window.__RENDER_FRAME__ = () => {
     renderer.info.reset();
     composer.render();
