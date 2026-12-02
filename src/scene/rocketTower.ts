@@ -1711,47 +1711,6 @@ export function buildRocketTower(
   addBulkheadSconce(2.60, 0.12);  // beside mid-right stairwell door
 
   // =========================================================================
-  // 4b. COMPACT RIVETED IRON THRESHOLD SILL STOOP AT LOWER FRONT ENTRY DOOR (y = 0.56)
-  //     Meets the solid terraced fieldstone garden steps flush at the base of the rocket!
-  // =========================================================================
-  {
-    const entryAng = -0.18;
-    const porchY = 0.56;
-    const rHullP = rocketRadiusAtY(porchY);
-    const porchW = 0.64;
-    const porchOuterZ = rHullP + 0.24;
-    const eg = new THREE.Group();
-    eg.rotation.y = entryAng;
-
-    const pShape = new THREE.Shape();
-    pShape.moveTo(-porchW * 0.5, porchOuterZ);
-    pShape.lineTo(porchW * 0.5, porchOuterZ);
-    for (let i = 0; i <= 8; i++) {
-      const x = porchW * 0.5 - (i / 8) * porchW;
-      const zCurve = Math.sqrt(Math.max(0.04, rHullP * rHullP - x * x)) - 0.04;
-      pShape.lineTo(x, zCurve);
-    }
-    pShape.closePath();
-    const pDeckGeo = track(
-      new THREE.ExtrudeGeometry(pShape, {
-        depth: 0.044,
-        bevelEnabled: true,
-        bevelSize: 0.005,
-        bevelThickness: 0.005,
-        bevelSegments: 2,
-      })
-    );
-    pDeckGeo.rotateX(Math.PI * 0.5);
-    pDeckGeo.translate(0, porchY + 0.022, 0);
-    const pDeck = new THREE.Mesh(pDeckGeo, deckRustMat);
-    pDeck.castShadow = true;
-    pDeck.receiveShadow = true;
-    eg.add(pDeck);
-
-    group.add(eg);
-  }
-
-  // =========================================================================
   // 5. UPPER-LEFT VIEWING BALCONY + BOLTED NOSE SERVICE HATCH + REAL CURVED LADDER
   // =========================================================================
   {
@@ -2391,7 +2350,7 @@ export function buildRocketTower(
   };
 
   const stepCount = 7;
-  const topStepY = baseY + 0.52; // meets the lower front door threshold stoop (y = 0.56) cleanly!
+  const topStepY = baseY + 0.565; // meets the bottom of the lower front bulkhead door frame flush!
   const botStepY = getTerrainHeight(5.46, 2.86) + 0.035;
   // Split steps: index 2, 3, 5 are naturally cracked/split into two uneven fitted weathered stone halves!
   const splitRatios: Record<number, number> = { 2: 0.58, 3: 0.42, 5: 0.54 };
