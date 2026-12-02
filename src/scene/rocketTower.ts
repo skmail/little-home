@@ -929,63 +929,140 @@ export function buildRocketTower(
   }
 
   // =========================================================================
-  // 6. TIGHT HULL-HUGGING EXTERNAL HELICAL SPIRAL STAIRCASE (ZERO PROTRUDING LEFT LOOP!)
+  // 6. CONTINUOUS MONOTONIC 3D HELICAL SPIRAL STAIRCASE WITH CURVED LANDINGS
   // =========================================================================
   {
-    // Mid-right landing deck outside the mid-right hatch door (y = 2.02, theta = 0.45)
-    const landY = 2.02;
-    const landAng = 0.45;
-    const rLand = rocketRadiusAtY(landY);
-    const landGroup = new THREE.Group();
-    landGroup.position.set(0, landY, 0);
-    landGroup.rotation.y = landAng;
-    const landDeck = new THREE.Mesh(track(new THREE.BoxGeometry(0.92, 0.062, 0.56)), deckRustMat);
-    landDeck.position.set(0, 0, rLand + 0.20);
-    landDeck.castShadow = true;
-    landDeck.receiveShadow = true;
-    landGroup.add(landDeck);
-    const landBrace = new THREE.Mesh(track(new THREE.BoxGeometry(0.052, 0.44, 0.052)), weatheredSteelMat);
-    landBrace.position.set(0, -0.20, rLand + 0.14);
-    landBrace.rotation.x = 0.65;
-    landGroup.add(landBrace);
-    group.add(landGroup);
+    const railH = 0.255;
 
-    // Two-tier sculpted right-side spiral staircase matching crop_rocket.png 1-to-1:
-    //  1) Lower-right spiral flight (s=0..0.24, th=0.55->2.25): climbs cleanly out around the right flank (y=2.02->2.62),
-    //     then wraps tightly behind the rear hull (s=0.24..0.56, th=2.25->4.95, y=2.62->2.70).
-    //  2) Front-to-upper-right sweeping flight (s=0.56..0.88, th=4.95->7.80 [+1.52]): hugs front belly tightly
-    //     CLEANLY BELOW the middle glowing window (at front th=-0.16, y=2.84 -> handrail top 3.12 vs window at 3.52!),
-    //     then flares wide around the upper-right flank (th=+0.5..+1.55, y=3.08->3.74) and curves cleanly back in
-    //     (s=0.88..1.0, th=+1.55->+0.96, y=3.74->4.04) right into the upper-right awning door landing!
-    const totalSteps = 68;
-    const outerRailPts: THREE.Vector3[] = [];
-    const stringerPts: THREE.Vector3[] = [];
-
-    const stairTheta = (s: number) => {
-      if (s <= 0.86) {
-        return 0.55 + (s / 0.86) * (1.16 * Math.PI * 2); // 0.55 -> 7.84 (+1.56 right flank!)
-      }
-      // Smooth upper-right return curve curling back inward from right flank (+1.56) into upper door (+0.94)!
-      const u = (s - 0.86) / 0.14;
-      return 7.84 - smoothstep(0, 1, u) * 0.62;
-    };
-    const stairY = (s: number) => {
-      // At s=0.00 (mid landing): 2.02
-      // At s=0.22 (lower-right peak): 2.52
-      // At s=0.68 (front face th=-0.16): 2.82 (handrail top 3.10 -> 0.42m CLEAR below middle window at 3.52!)
-      // At s=0.86 (upper-right flank th=+1.56): 3.68
-      // At s=1.00 (upper door landing th=+0.94): 4.04
-      if (s <= 0.68) {
-        const lowerCurve = smoothstep(0.0, 0.25, s) * 0.48;
-        const gentleFront = (s / 0.68) * 0.32;
-        return 2.02 + lowerCurve + gentleFront;
-      }
-      const u = (s - 0.68) / 0.32;
-      return 2.82 + 1.22 * (0.55 * u + 0.45 * smoothstep(0, 1, u));
-    };
+    // Smoothly flared tread width: snug on left/rear flank (0.20m), generously sculptural on right flank (0.48m)
     const treadWidthAt = (th: number) => {
       const rightness = Math.max(0, Math.sin(th));
-      return 0.16 + 0.36 * Math.pow(rightness, 0.78);
+      return 0.20 + 0.28 * Math.pow(rightness, 0.72);
+    };
+
+    // Helper: builds a smooth curved arc balcony deck hugging the hull from thStart..thEnd at height yDeck
+    const buildArcLanding = (
+      yDeck: number,
+      thStart: number,
+      thEnd: number,
+      segs: number,
+      addFrontRail: boolean
+    ) => {
+      const rIn = rocketRadiusAtY(yDeck) - 0.04;
+      const railPts: THREE.Vector3[] = [];
+      const deckMidPts: THREE.Vector3[] = [];
+      for (let i = 0; i <= segs; i++) {
+        const f = i / segs;
+        const th = thStart + (thEnd - thStart) * f;
+        const tw = treadWidthAt(th);
+        const rOut = rocketRadiusAtY(yDeck) + 0.012 + tw;
+        const rMid = (rIn + rOut) * 0.5;
+        const arcLen = Math.abs(thEnd - thStart) / segs * rOut + 0.04;
+        if (i < segs) {
+          const thM = thStart + (thEnd - thStart) * ((i + 0.5) / segs);
+          const twM = treadWidthAt(thM);
+          const rOutM = rocketRadiusAtY(yDeck) + 0.012 + twM;
+          const rMidM = (rIn + rOutM) * 0.5;
+          const slab = new THREE.Mesh(
+            track(new THREE.BoxGeometry(arcLen, 0.046, rOutM - rIn)),
+            deckRustMat
+          );
+          slab.position.set(Math.sin(thM) * rMidM, yDeck, Math.cos(thM) * rMidM);
+          slab.rotation.y = thM;
+          slab.castShadow = true;
+          slab.receiveShadow = true;
+          group.add(slab);
+        }
+        // Angled knee braces underneath the landing deck
+        if (i === 1 || i === Math.floor(segs / 2) || i === segs - 1) {
+          const brace = new THREE.Mesh(track(new THREE.BoxGeometry(0.036, 0.34, 0.036)), weatheredSteelMat);
+          brace.position.set(Math.sin(th) * (rMid - 0.02), yDeck - 0.16, Math.cos(th) * (rMid - 0.02));
+          brace.rotation.order = 'YXZ';
+          brace.rotation.y = th;
+          brace.rotation.x = 0.62;
+          group.add(brace);
+        }
+        if (addFrontRail) {
+          railPts.push(new THREE.Vector3(Math.sin(th) * rOut, yDeck + railH, Math.cos(th) * rOut));
+          deckMidPts.push(new THREE.Vector3(Math.sin(th) * rOut, yDeck + railH * 0.5, Math.cos(th) * rOut));
+          if (i % 2 === 0 || i === segs) {
+            const post = new THREE.Mesh(
+              track(new THREE.CylinderGeometry(0.0068, 0.0068, railH + 0.02, 5)),
+              weatheredSteelMat
+            );
+            post.position.set(Math.sin(th) * rOut, yDeck + railH * 0.5, Math.cos(th) * rOut);
+            group.add(post);
+          }
+        }
+      }
+      if (addFrontRail && railPts.length >= 2) {
+        // Anchor the door-side start of the landing railing cleanly back into the hull wall
+        const thA = thStart;
+        const twA = treadWidthAt(thA);
+        const rInA = rocketRadiusAtY(yDeck) - 0.02;
+        const rOutA = rocketRadiusAtY(yDeck) + 0.012 + twA;
+        const returnLen = rOutA - rInA;
+        const rMidA = (rInA + rOutA) * 0.5;
+        for (const rh of [railH, railH * 0.5]) {
+          const retBar = new THREE.Mesh(track(new THREE.BoxGeometry(0.016, 0.016, returnLen)), weatheredSteelMat);
+          retBar.position.set(Math.sin(thA) * rMidA, yDeck + rh, Math.cos(thA) * rMidA);
+          retBar.rotation.y = thA;
+          group.add(retBar);
+        }
+        group.add(
+          new THREE.Mesh(
+            track(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(railPts), 24, 0.010, 6, false)),
+            weatheredSteelMat
+          )
+        );
+        group.add(
+          new THREE.Mesh(
+            track(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(deckMidPts), 20, 0.0065, 5, false)),
+            weatheredSteelMat
+          )
+        );
+      }
+    };
+
+    // 1) Mid-right curved landing deck outside mid-right hatch door (y = 2.02, theta = 0.16..0.76)
+    //    Left edge cleanly frames the door; right edge (theta = 0.76) feeds directly into step 0!
+    buildArcLanding(2.02, 0.16, 0.76, 6, false);
+
+    // 2) Pure monotonic 3D helical staircase (ZERO reversals, ZERO overlapping steps, ZERO flat front ring!):
+    //    - s = 0.00: theta = +0.76, y = 2.02 (flush with right edge of mid-right landing!)
+    //    - s = 0.14: theta = +1.78, y = 2.42 (lower-right curved flight rising gracefully around right flank)
+    //    - s = 0.25..0.54: rear wrap behind rocket (y = 2.54 -> 2.58, subtle rear catwalk)
+    //    - s = 0.56..1.00: crisp diagonal climb across front belly (y = 2.58 -> 2.95 below middle window ->
+    //      3.18 cleanly above mid-right door -> 3.60 sweeping wide around upper-right flank ->
+    //      4.00 arriving FLUSH at theta = +1.74 onto the curved upper-right awning door landing!)
+    const totalSteps = 84;
+    const thStart = 0.76;
+    const thEnd = Math.PI * 2 + 1.74; // strictly monotonic +7.263 rad (+416°) — NEVER reverses!
+    const outerRailPts: THREE.Vector3[] = [];
+    const midRailPts: THREE.Vector3[] = [];
+    const stringerPts: THREE.Vector3[] = [];
+
+    const stairTheta = (s: number) => thStart + s * (thEnd - thStart);
+
+    const stairY = (s: number) => {
+      // Strictly non-decreasing monotonic elevation profile:
+      //   s = 0.00 (theta=+0.76): 2.02
+      //   s = 0.22 (theta=+2.36): 2.34  (lower-right climb)
+      //   s = 0.54 (theta=-1.60): 2.38  (clean rear passage behind hull)
+      //   s = 0.74 (theta=-0.16): 2.84  (steep diagonal across front, 0.49m CLEAR below middle window!)
+      //   s = 0.82 (theta=+0.45): 3.14  (0.40m CLEAR above mid-right door top frame!)
+      //   s = 1.00 (theta=+1.74): 4.00  (arrives FLUSH onto curved upper landing!)
+      if (s <= 0.22) {
+        const u = s / 0.22;
+        return 2.02 + 0.32 * (0.65 * u + 0.35 * smoothstep(0, 1, u));
+      }
+      if (s <= 0.54) {
+        const u = (s - 0.22) / 0.32;
+        return 2.34 + 0.04 * u;
+      }
+      const u = (s - 0.54) / 0.46;
+      // Smooth continuous diagonal slope from left flank across front belly & up around right flank to y=4.00!
+      return 2.38 + 1.62 * (0.36 * u + 0.64 * Math.pow(u, 1.85));
     };
 
     for (let i = 0; i <= totalSteps; i++) {
@@ -993,29 +1070,33 @@ export function buildRocketTower(
       const th = stairTheta(s);
       const sy = stairY(s);
       const tw = treadWidthAt(th);
-      const rIn = rocketRadiusAtY(sy) + 0.012;
+      const rIn = rocketRadiusAtY(sy) + 0.008;
       const rMid = rIn + tw * 0.5;
       const rOut = rIn + tw;
 
-      outerRailPts.push(new THREE.Vector3(Math.sin(th) * rOut, sy + 0.30, Math.cos(th) * rOut));
-      stringerPts.push(new THREE.Vector3(Math.sin(th) * rOut, sy - 0.018, Math.cos(th) * rOut));
+      outerRailPts.push(new THREE.Vector3(Math.sin(th) * rOut, sy + railH, Math.cos(th) * rOut));
+      midRailPts.push(new THREE.Vector3(Math.sin(th) * rOut, sy + railH * 0.5, Math.cos(th) * rOut));
+      stringerPts.push(new THREE.Vector3(Math.sin(th) * rOut, sy - 0.016, Math.cos(th) * rOut));
 
       if (i < totalSteps) {
-        const tread = new THREE.Mesh(track(new THREE.BoxGeometry(0.145, 0.026, tw)), deckRustMat);
+        const tread = new THREE.Mesh(track(new THREE.BoxGeometry(0.148, 0.024, tw)), deckRustMat);
         tread.position.set(Math.sin(th) * rMid, sy, Math.cos(th) * rMid);
         tread.rotation.y = th;
         tread.castShadow = true;
         tread.receiveShadow = true;
         group.add(tread);
 
-        if (i % 2 === 0) {
-          const post = new THREE.Mesh(track(new THREE.CylinderGeometry(0.0085, 0.0085, 0.32, 5)), weatheredSteelMat);
-          post.position.set(Math.sin(th) * rOut, sy + 0.145, Math.cos(th) * rOut);
+        if (i % 3 === 0 || i === totalSteps - 1) {
+          const post = new THREE.Mesh(
+            track(new THREE.CylinderGeometry(0.0068, 0.0068, railH + 0.02, 5)),
+            weatheredSteelMat
+          );
+          post.position.set(Math.sin(th) * rOut, sy + railH * 0.5, Math.cos(th) * rOut);
           group.add(post);
         }
-        if (i % 4 === 0) {
-          const brk = new THREE.Mesh(track(new THREE.BoxGeometry(0.024, 0.024, tw * 0.85)), weatheredSteelMat);
-          brk.position.set(Math.sin(th) * (rIn + tw * 0.38), sy - 0.032, Math.cos(th) * (rIn + tw * 0.38));
+        if (i % 5 === 0) {
+          const brk = new THREE.Mesh(track(new THREE.BoxGeometry(0.020, 0.020, tw * 0.85)), weatheredSteelMat);
+          brk.position.set(Math.sin(th) * (rIn + tw * 0.40), sy - 0.028, Math.cos(th) * (rIn + tw * 0.40));
           brk.rotation.y = th;
           group.add(brk);
         }
@@ -1023,32 +1104,24 @@ export function buildRocketTower(
     }
 
     const railCurve = new THREE.CatmullRomCurve3(outerRailPts);
-    const railTube = new THREE.Mesh(track(new THREE.TubeGeometry(railCurve, 80, 0.013, 6, false)), weatheredSteelMat);
+    const railTube = new THREE.Mesh(track(new THREE.TubeGeometry(railCurve, 96, 0.010, 6, false)), weatheredSteelMat);
     railTube.castShadow = true;
     group.add(railTube);
 
-    const midRailPts = outerRailPts.map((p) => new THREE.Vector3(p.x, p.y - 0.14, p.z));
     const midRailTube = new THREE.Mesh(
-      track(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(midRailPts), 72, 0.008, 5, false)),
+      track(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(midRailPts), 84, 0.0065, 5, false)),
       weatheredSteelMat
     );
     group.add(midRailTube);
 
     const strCurve = new THREE.CatmullRomCurve3(stringerPts);
-    const strTube = new THREE.Mesh(track(new THREE.TubeGeometry(strCurve, 80, 0.022, 6, false)), weatheredSteelMat);
+    const strTube = new THREE.Mesh(track(new THREE.TubeGeometry(strCurve, 96, 0.018, 6, false)), weatheredSteelMat);
     strTube.castShadow = true;
     group.add(strTube);
 
-    // Upper-right landing platform right outside the awning hatch door (theta = 0.88, y = 4.02)
-    const uLand = new THREE.Group();
-    uLand.position.set(0, 4.02, 0);
-    uLand.rotation.y = 0.88;
-    const rUL = rocketRadiusAtY(4.02);
-    const uDeck = new THREE.Mesh(track(new THREE.BoxGeometry(0.64, 0.056, 0.50)), deckRustMat);
-    uDeck.position.set(0, 0, rUL + 0.22);
-    uDeck.castShadow = true;
-    uLand.add(uDeck);
-    group.add(uLand);
+    // 3) Upper-right curved arc landing deck wrapping cleanly from the awning door (theta = 0.64)
+    //    around to meet the top stair tread flush at theta = 1.74, y = 4.00, with continuous guardrail!
+    buildArcLanding(4.00, 0.64, 1.74, 10, true);
   }
 
   // =========================================================================
