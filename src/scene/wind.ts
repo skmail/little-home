@@ -175,8 +175,8 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
                   float rustle = sin(uWindTime * 16.5 + instOrigin.x * 7.1 + instOrigin.z * 6.3 + armDir.x * 3.0)
                     * fTotal * speedNorm * 0.065 * uPushScale;
 
-                  // 1) Rigid horizontal yaw parting around Y (swings frond/pine bough cleanly sideways!)
-                  float yawAng = -sideSign * fTotal * (uWindCanopy > 0.5 ? 0.72 : 0.82) * uPushScale * yawScale + rustle;
+                  // 1) Rigid horizontal yaw parting around Y (swings frond/pine bough cleanly sideways at FULL height!)
+                  float yawAng = -sideSign * fTotal * (uWindCanopy > 0.5 ? 0.46 : 0.54) * uPushScale * yawScale + rustle;
                   float cY = cos(yawAng);
                   float sY = sin(yawAng);
                   vec3 pYaw = vec3(
@@ -185,10 +185,10 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
                     -relP.x * sY + relP.z * cY
                   );
 
-                  // 2) Smooth downward bow around arm's horizontal tangent axis (never flips upward!)
+                  // 2) Whisper-gentle 3-4° bow (keeps every frond & pine bough 100% above ground — NEVER sinks/trims!)
                   vec2 yawArmDir = normalize(pYaw.xz);
                   vec3 dipAxis = vec3(yawArmDir.y, 0.0, -yawArmDir.x);
-                  float dipAng = fTotal * (uWindCanopy > 0.5 ? 0.34 : 0.52) * uPushScale;
+                  float dipAng = fTotal * (uWindCanopy > 0.5 ? 0.05 : 0.07) * uPushScale;
                   float cD = cos(dipAng);
                   float sD = sin(dipAng);
                   vec3 pRot = pYaw * cD + cross(dipAxis, pYaw) * sD + dipAxis * dot(dipAxis, pYaw) * (1.0 - cD);
@@ -198,21 +198,21 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
               }
             } else {
               // Upright rooted plants (grass, flowers, spires, reeds) & bush/deciduous tree leaf clusters:
-              // Rigid-length Rodrigues rotation around a realistic root/branch hinge -> ZERO stretching!
-              float pRad = uWindCanopy > 0.5 ? 1.32 : 1.06;
-              float pVert = uWindCanopy > 0.5 ? 1.48 : 0.94;
+              // Part cleanly sideways WITHOUT sinking into the ground or flattening!
+              float pRad = uWindCanopy > 0.5 ? 1.18 : 0.94;
+              float pVert = uWindCanopy > 0.5 ? 1.40 : 0.88;
 
               vec2 dNow = instOrigin.xz - pushCenter.xz;
               float distNow = length(dNow);
               float vMaskNow = 1.0 - smoothstep(pVert * 0.45, pVert, abs(instOrigin.y - pushCenter.y));
-              float fNow = (1.0 - smoothstep(0.24, pRad, distNow)) * vMaskNow;
+              float fNow = (1.0 - smoothstep(0.18, pRad, distNow)) * vMaskNow;
 
               vec2 dTrail = instOrigin.xz - uPlayerTrailPos.xz;
               float distTrail = length(dTrail);
               float vMaskTrail = 1.0 - smoothstep(pVert * 0.48, pVert * 1.08, abs(instOrigin.y - uPlayerTrailPos.y));
-              float fTrail = (1.0 - smoothstep(0.24, pRad * 1.06, distTrail)) * vMaskTrail * 0.58;
+              float fTrail = (1.0 - smoothstep(0.18, pRad * 1.05, distTrail)) * vMaskTrail * 0.50;
 
-              float fTotal = min(1.0, max(fNow, fTrail) + min(fNow, fTrail) * 0.35);
+              float fTotal = min(1.0, max(fNow, fTrail) + min(fNow, fTrail) * 0.28);
               if (fTotal > 0.001) {
                 vec2 sideBias = vec2(-uPlayerVel.z, uPlayerVel.x);
                 vec2 baseDir = distNow > 0.05
@@ -220,25 +220,31 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
                   : (distTrail > 0.05
                       ? (dTrail / distTrail)
                       : (length(sideBias) > 0.04 ? normalize(sideBias) : vec2(1.0, 0.0)));
-                vec2 dirBlend = normalize(baseDir + uPlayerVel.xz * 0.16);
+                vec2 dirBlend = normalize(baseDir + uPlayerVel.xz * 0.14);
 
                 vec3 rotAxis = vec3(dirBlend.y, 0.0, -dirBlend.x);
                 float rustleAng = sin(uWindTime * 17.5 + instOrigin.x * 7.3 + instOrigin.z * 6.9)
-                  * fTotal * speedNorm * 0.07 * uPushScale;
+                  * fTotal * speedNorm * 0.06 * uPushScale;
 
-                // Ground plants lean cleanly up to ~64°; bush & tree leaf sprigs swing visibly aside on a 0.68m branch arc!
-                float maxAng = uWindCanopy > 0.5 ? 0.82 : 1.08;
-                float bendAngle = clamp(fTotal * maxAng * uPushScale + rustleAng, 0.0, 1.18);
-
-                vec3 pivotWorld = uWindCanopy > 0.5
-                  ? (instOrigin - vec3(dirBlend.x * 0.22, 0.68, dirBlend.y * 0.22))
-                  : instOrigin;
-
-                vec3 relP = wPos0.xyz - pivotWorld;
-                float cA = cos(bendAngle);
-                float sA = sin(bendAngle);
-                vec3 rotP = relP * cA + cross(rotAxis, relP) * sA + rotAxis * dot(rotAxis, relP) * (1.0 - cA);
-                worldDelta += (pivotWorld + rotP) - wPos0.xyz;
+                if (uWindCanopy > 0.5) {
+                  // Bush & tree leaf sprigs: gently tilt 18° around their own center + sway smoothly sideways
+                  // (NEVER pivots underground -> bushes part visibly left/right at full lush height!)
+                  float tiltAng = clamp(fTotal * 0.30 * uPushScale + rustleAng, 0.0, 0.40);
+                  vec3 relP = wPos0.xyz - instOrigin;
+                  float cA = cos(tiltAng);
+                  float sA = sin(tiltAng);
+                  vec3 rotP = relP * cA + cross(rotAxis, relP) * sA + rotAxis * dot(rotAxis, relP) * (1.0 - cA);
+                  float pushHoriz = fTotal * 0.24 * uPushScale;
+                  worldDelta += (instOrigin + rotP) - wPos0.xyz + vec3(dirBlend.x * pushHoriz, 0.0, dirBlend.y * pushHoriz);
+                } else {
+                  // Grass, wildflowers, spires & reeds: natural 24-30° root-hinge lean (full height, zero burying!)
+                  float bendAngle = clamp(fTotal * 0.48 * uPushScale + rustleAng, 0.0, 0.58);
+                  vec3 relP = wPos0.xyz - instOrigin;
+                  float cA = cos(bendAngle);
+                  float sA = sin(bendAngle);
+                  vec3 rotP = relP * cA + cross(rotAxis, relP) * sA + rotAxis * dot(rotAxis, relP) * (1.0 - cA);
+                  worldDelta += (instOrigin + rotP) - wPos0.xyz;
+                }
               }
             }
           }
@@ -276,6 +282,6 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
       );
   };
   // All parameters are shader uniforms -> share ONE compiled GPU program per material class!
-  mat.customProgramCacheKey = () => (isStandard ? 'wind_std_v7' : 'wind_lambert_v7');
+  mat.customProgramCacheKey = () => (isStandard ? 'wind_std_v8' : 'wind_lambert_v8');
   return mat;
 }
