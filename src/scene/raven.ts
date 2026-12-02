@@ -387,7 +387,10 @@ export function buildHouseRaven(
   parent.add(root);
 
   // =========================================================================
-  // NATURAL BEHAVIOR STATE MACHINE: PERCHED <-> WALKING -> FLYING -> NEW PERCH
+  // CALM, SILKY-SMOOTH STATE MACHINE WITH UNIFIED DAMPED POSE INTEGRATOR
+  //   - Sits calmly ~14–18s per perch (with 1 relaxed ledge stroll in between)
+  //   - Soars gracefully across the whole island (~13–17s) with slow deep wingbeats & long glides
+  //   - ZERO instant angle/fold/scale snaps across ANY state transition!
   // =========================================================================
   type Mode = 'perched' | 'walking' | 'flying';
   let mode: Mode = 'perched';
@@ -395,28 +398,26 @@ export function buildHouseRaven(
   let targetIdx = 1 % perches.length;
   let lastIdx = -1;
 
-  let walkT = perches[0].initT ?? 0.45;
-  let walkTargetT = 0.8;
+  let walkT = perches[0].initT ?? 0.44;
+  let walkTargetT = 0.78;
   let walkPhase = 0;
-  let walksRemainingOnPerch = 1; // walk at least once on the starting ledge before first flight!
-  let currYaw = perches[0].yaw;
-  let targetYaw = perches[0].yaw;
+  let walksRemainingOnPerch = 1;
+  let nextFlightPrepared = false;
+  let takeoffYaw = perches[0].yaw;
 
   let stateTimer = 0;
-  let stateDuration = 2.6; // quick 2.6s sit -> starts walking along the roof ledge right away!
-  let flightDuration = 5.4;
+  let stateDuration = 5.5; // sit peacefully 5.5s -> calm ~3.5s stroll -> sit ~6s -> fly (~15s total on house!)
+  let flightDuration = 14.5;
   let flightT = 0;
   let wingPhase = 0;
   let landingSettle = 0;
 
-  // Idle head look & curiosity peck state
-  let headYawCurr = 0;
-  let headYawTarget = 0.28;
-  let headPitchCurr = 0;
-  let headPitchTarget = -0.06;
-  let headRollCurr = 0;
-  let headRollTarget = 0;
-  let nextHeadTimer = 0.8;
+  // Calm watchful head gaze targets
+  let gazeYawTarget = 0.22;
+  let gazePitchTarget = -0.05;
+  let gazeRollTarget = 0;
+  let nextHeadTimer = 2.6;
+  let restYaw = perches[0].yaw;
 
   let flightCurve = new THREE.CatmullRomCurve3([new THREE.Vector3(), new THREE.Vector3(0, 1, 1)]);
   const posTmp = new THREE.Vector3();
@@ -424,6 +425,32 @@ export function buildHouseRaven(
   const tanAhead = new THREE.Vector3();
   const latTmp = new THREE.Vector3();
   const upVec = new THREE.Vector3(0, 1, 0);
+
+  // Continuously-damped pose state (single source of truth -> ZERO transition snaps!)
+  const pose = {
+    rootPitch: 0,
+    rootYaw: perches[0].yaw,
+    rootRoll: 0,
+    bodyY: BODY_REST_Y,
+    bodyZ: 0,
+    bodyPitch: -0.42,
+    bodyRoll: 0,
+    headZ: HEAD_REST_Z,
+    headPitch: 0.36,
+    headYaw: 0,
+    headRoll: 0,
+    wingFold: 1.0,
+    flapAngle: 0,
+    tipBend: 0,
+    shrug: 0,
+    tailPitch: 0.24,
+    tailRoll: 0,
+    tailScaleX: 1.0,
+    legLPitch: 0,
+    legRPitch: 0,
+    legLY: HIP_Y,
+    legRY: HIP_Y,
+  };
 
   const getPerchPoint = (idx: number, t: number, out: THREE.Vector3) => {
     const p = perches[idx];
@@ -446,7 +473,11 @@ export function buildHouseRaven(
     return a;
   };
 
-  const lerpAngle = (a: number, b: number, t: number) => a + wrapAngle(b - a) * t;
+  const damp = (curr: number, target: number, rate: number, dt: number) =>
+    curr + (target - curr) * (1.0 - Math.exp(-dt * rate));
+
+  const dampAngle = (curr: number, target: number, rate: number, dt: number) =>
+    curr + wrapAngle(target - curr) * (1.0 - Math.exp(-dt * rate));
 
   const pickNextPerch = (fromIdx: number): number => {
     if (perches.length <= 1) return 0;
@@ -468,74 +499,69 @@ export function buildHouseRaven(
     const outA = new THREE.Vector3(pA.outward[0], 0, pA.outward[1]).normalize();
     const outB = new THREE.Vector3(pB.outward[0], 0, pB.outward[1]).normalize();
 
-    // Spring up & outward into open sky cleanly clear of roof parapets & ivy
-    const liftA = start.clone().addScaledVector(outA, 1.15).add(new THREE.Vector3(0, 0.85, 0));
-    const approachB = end.clone().addScaledVector(outB, 1.25).add(new THREE.Vector3(0, 0.68, 0));
+    // Gentle upward spring outward into open sky cleanly clear of roof parapets & ivy
+    const liftA = start.clone().addScaledVector(outA, 1.25).add(new THREE.Vector3(0, 0.90, 0));
+    const approachB = end.clone().addScaledVector(outB, 1.35).add(new THREE.Vector3(0, 0.72, 0));
 
-    // Scenic island-wide world-space soaring waypoints (river, stone bridge, meadows, forest ridge, near rocket tower!)
-    // Converted into parent (modernBuilding) local space so the raven explores the entire island naturally!
     parent.updateMatrixWorld(true);
     const toLocal = (wx: number, wy: number, wz: number) =>
       parent.worldToLocal(new THREE.Vector3(wx, wy, wz));
 
-    const yJitter = (rng() - 0.5) * 0.65;
+    const yJitter = (rng() - 0.5) * 0.60;
     const routes: Array<Array<[number, number, number]>> = [
       // Route A: River & stone bridge valley sweep -> rocket meadow -> northern pine canopy
       [
-        [1.4, 4.5 + yJitter, 3.4],
-        [4.1, 5.5 + yJitter, 2.2],
-        [2.8, 6.3 + yJitter, -3.5],
-        [-2.2, 6.0 + yJitter, -4.4],
+        [1.4, 4.6 + yJitter, 3.5],
+        [4.1, 5.6 + yJitter, 2.2],
+        [2.8, 6.4 + yJitter, -3.5],
+        [-2.2, 6.1 + yJitter, -4.4],
       ],
-      // Route B: Full island perimeter thermal loop (south wildflowers -> lower river -> east flank -> north pines -> west woods)
+      // Route B: Full island perimeter thermal loop
       [
-        [-2.0, 4.8 + yJitter, 5.0],
-        [2.7, 5.3 + yJitter, 4.4],
-        [4.2, 6.4 + yJitter, -1.6],
-        [0.1, 6.2 + yJitter, -4.6],
-        [-5.4, 5.4 + yJitter, -0.8],
+        [-2.0, 4.9 + yJitter, 5.0],
+        [2.7, 5.4 + yJitter, 4.4],
+        [4.2, 6.5 + yJitter, -1.6],
+        [0.1, 6.3 + yJitter, -4.6],
+        [-5.4, 5.5 + yJitter, -0.8],
       ],
       // Route C: Courtyard & bridge figure-8 patrol -> upper river -> western wildflowers
       [
-        [0.8, 4.7 + yJitter, 2.5],
-        [3.8, 5.8 + yJitter, -0.7],
-        [-0.2, 6.4 + yJitter, -2.8],
-        [-5.0, 5.1 + yJitter, 3.0],
+        [0.8, 4.8 + yJitter, 2.5],
+        [3.8, 5.9 + yJitter, -0.7],
+        [-0.2, 6.5 + yJitter, -2.8],
+        [-5.0, 5.2 + yJitter, 3.0],
       ],
     ];
 
     const route = routes[Math.floor(rng() * routes.length)].slice();
-    // Occasionally reverse the island loop direction for natural variety
     if (rng() < 0.45) route.reverse();
 
     const pts: THREE.Vector3[] = [start, liftA];
     for (const [wx, wy, wz] of route) {
-      pts.push(toLocal(wx + (rng() - 0.5) * 0.6, wy, wz + (rng() - 0.5) * 0.6));
+      pts.push(toLocal(wx + (rng() - 0.5) * 0.5, wy, wz + (rng() - 0.5) * 0.5));
     }
     pts.push(approachB, end);
 
     flightCurve = new THREE.CatmullRomCurve3(pts, false, 'centripetal', 0.5);
     const arcLen = flightCurve.getLength();
-    // Unhurried, realistic raven cruising speed (~2.45 m/s -> ~10–15 seconds touring the island!)
-    flightDuration = Math.max(9.5, Math.min(15.5, arcLen / 2.45));
+    // Stately, unhurried raven soaring speed (~1.90 m/s -> ~12–18 seconds touring the island!)
+    flightDuration = Math.max(12.0, Math.min(18.0, arcLen / 1.90));
+    flightCurve.getTangentAt(0.01, tanTmp);
+    takeoffYaw = Math.atan2(tanTmp.x, tanTmp.z);
   };
 
   /**
-   * Poses the single seamless wing smoothly from tucked sleekly along flanks (`fold = 1`)
-   * to full graceful soaring/flapping span (`fold = 0`).
+   * Applies the continuously-smoothed wing parameters to left & right wings.
    */
-  const poseWings = (fold: number, flapAngle: number, bend: number, shrug = 0) => {
+  const applyWings = (fold: number, flapAngle: number, bend: number, shrug: number) => {
     const f = Math.max(0, Math.min(1, fold));
     const open = 1.0 - f;
 
-    // Smoothly scale span & chord slightly more compact when folded so wing hugs the teardrop torso flush!
     const spanScale = 1.0 - f * 0.40;
     const chordScale = 1.0 - f * 0.42;
     uWingBend.value = open * bend;
 
     const setOne = (w: THREE.Group, side: 1 | -1) => {
-      // With YXZ order: Z flaps up/down in flight, X rolls the wing blade gently vertical (-1.05 rad)
-      // so the leading edge nests flush along the dorsal flank (zero dorsal hump!), and Y sweeps it back!
       const sweepY = side * (f * 1.50 + open * 0.10);
       const bankZ = side * (open * flapAngle + f * (-0.12 + shrug * 0.5));
       const rollX = f * -1.05 + open * (0.06 - flapAngle * 0.16);
@@ -547,94 +573,131 @@ export function buildHouseRaven(
     setOne(wingL, -1);
   };
 
-  // Initialize cleanly perched on Perch 0
+  // Initialize cleanly perched on Perch 0 with permanent 'YXZ' Euler order (never flipped!)
+  root.rotation.order = 'YXZ';
   getPerchPoint(0, walkT, root.position);
-  root.rotation.set(0, currYaw, 0);
-  bodyPivot.rotation.set(-0.42, 0, 0);
-  poseWings(1.0, 0, 0, 0);
-  tailPivot.rotation.set(0.24, 0, 0);
+  root.rotation.set(0, pose.rootYaw, 0);
+  bodyPivot.rotation.set(pose.bodyPitch, 0, 0);
+  headPivot.position.set(0, HEAD_REST_Y, pose.headZ);
+  headPivot.rotation.set(pose.headPitch, 0, 0);
+  applyWings(1.0, 0, 0, 0);
+  tailPivot.rotation.set(pose.tailPitch, 0, 0);
 
   const update = (time: number, dtRaw: number) => {
     const dt = Math.min(0.05, Math.max(0.0, dtRaw));
     stateTimer += dt;
 
+    // Target pose computed by the active mode, then smoothly integrated into `pose` below
+    let tRootPitch = 0;
+    let tRootYaw = restYaw;
+    let tRootRoll = 0;
+    let tBodyY = BODY_REST_Y;
+    let tBodyZ = 0;
+    let tBodyPitch = -0.42;
+    let tBodyRoll = 0;
+    let tHeadZ = HEAD_REST_Z;
+    let tHeadPitch = 0.36;
+    let tHeadYaw = 0;
+    let tHeadRoll = 0;
+    let tWingFold = 1.0;
+    let tFlapAngle = 0;
+    let tTipBend = 0;
+    let tShrug = 0;
+    let tTailPitch = 0.24;
+    let tTailRoll = 0;
+    let tTailScaleX = 1.0;
+    let tLegLPitch = 0;
+    let tLegRPitch = 0;
+    let tLegLY = HIP_Y;
+    let tLegRY = HIP_Y;
+
+    let yawRate = 3.8;
+    let wingRate = 6.0;
+    let bodyRate = 6.5;
+    let headRate = 4.2;
+
     if (mode === 'perched') {
       getPerchPoint(currIdx, walkT, root.position);
 
       if (landingSettle > 0) {
-        landingSettle = Math.max(0, landingSettle - dt * 2.4);
+        landingSettle = Math.max(0, landingSettle - dt * 1.45);
       }
       const settle = landingSettle * landingSettle;
 
       const willFlyNext = walksRemainingOnPerch <= 0 && perches.length > 1;
       const timeLeft = stateDuration - stateTimer;
-      const prep = willFlyNext && timeLeft < 0.55 ? smoothstep(0.55, 0.0, timeLeft) : 0;
 
-      // Smoothly settle yaw toward resting lookout angle
-      currYaw = lerpAngle(currYaw, targetYaw, 1.0 - Math.exp(-dt * 6.5));
-      root.rotation.set(0, currYaw, 0);
+      // Pre-compute the upcoming island flight curve 1.3s early so the raven calmly turns toward takeoff!
+      if (willFlyNext && timeLeft < 1.35 && !nextFlightPrepared) {
+        nextFlightPrepared = true;
+        lastIdx = currIdx;
+        targetIdx = pickNextPerch(currIdx);
+        walkTargetT = 0.22 + rng() * 0.56;
+        buildFlightArc(currIdx, walkT, targetIdx, walkTargetT);
+      }
 
-      // Proud poised raven stance + gentle breathing + landing cushion + takeoff crouch
-      const breathe = Math.sin(time * 2.5 + currIdx) * 0.0024;
-      bodyPivot.position.set(0, BODY_REST_Y + breathe - settle * 0.015 - prep * 0.018, prep * 0.014);
-      bodyPivot.rotation.set(-0.42 + settle * 0.18 + prep * 0.34, 0, 0);
+      const prep = willFlyNext && timeLeft < 1.15 ? smoothstep(1.15, 0.0, timeLeft) : 0;
 
-      // Smoothly straighten legs on perch
-      const legRate = 1.0 - Math.exp(-dt * 12.0);
-      legL.rotation.x += (settle * 0.18 + prep * 0.22 - legL.rotation.x) * legRate;
-      legR.rotation.x += (settle * 0.18 + prep * 0.22 - legR.rotation.x) * legRate;
-      legL.position.y += (HIP_Y - legL.position.y) * legRate;
-      legR.position.y += (HIP_Y - legR.position.y) * legRate;
+      // Calm breathing & poised silhouette
+      const breathe = Math.sin(time * 2.1 + currIdx) * 0.0022;
+      tRootYaw = prep > 0.01 ? takeoffYaw : restYaw;
+      yawRate = prep > 0.01 ? 4.5 : 3.2;
 
-      // Curious corvid head turns & subtle head tilt
+      tBodyY = BODY_REST_Y + breathe - settle * 0.014 - prep * 0.018;
+      tBodyZ = prep * 0.014;
+      tBodyPitch = -0.42 + settle * 0.16 + prep * 0.30;
+
+      tLegLPitch = settle * 0.16 + prep * 0.20;
+      tLegRPitch = settle * 0.16 + prep * 0.20;
+
+      // Calm, unhurried raven sentinel gazes (holds 2.4–5.6 seconds between gentle turns!)
       nextHeadTimer -= dt;
       if (nextHeadTimer <= 0) {
-        nextHeadTimer = 0.75 + rng() * 1.5;
-        headYawTarget = (rng() - 0.5) * 1.35;
-        headPitchTarget = -0.14 + rng() * 0.38;
-        headRollTarget = rng() < 0.42 ? (rng() - 0.5) * 0.42 : 0;
+        nextHeadTimer = 2.4 + rng() * 3.2;
+        gazeYawTarget = (rng() - 0.5) * 1.05;
+        gazePitchTarget = -0.10 + rng() * 0.28;
+        gazeRollTarget = rng() < 0.35 ? (rng() - 0.5) * 0.34 : 0;
       }
-      const headRate = 1.0 - Math.exp(-dt * 10.5);
-      headYawCurr += ((prep > 0.05 ? 0 : headYawTarget) - headYawCurr) * headRate;
-      headPitchCurr += ((prep > 0.05 ? -0.10 : headPitchTarget) - headPitchCurr) * headRate;
-      headRollCurr += ((prep > 0.05 ? 0 : headRollTarget) - headRollCurr) * headRate;
-      headPivot.position.set(0, HEAD_REST_Y, HEAD_REST_Z);
-      headPivot.rotation.set(0.38 + headPitchCurr - prep * 0.28, headYawCurr, headRollCurr);
+      tHeadYaw = prep > 0.05 ? 0 : gazeYawTarget;
+      tHeadPitch = 0.36 + (prep > 0.05 ? -0.10 : gazePitchTarget) - prep * 0.24;
+      tHeadRoll = prep > 0.05 ? 0 : gazeRollTarget;
 
-      // Occasional tiny wing shrug; open smoothly on takeoff crouch
-      const shrug = Math.pow(Math.max(0, Math.sin(time * 0.75 + currIdx * 2.1)), 18) * 0.10;
-      const wingFold = Math.max(0, 1.0 - prep * 0.65 - settle * 0.30);
-      poseWings(wingFold, prep * 0.44 + settle * 0.14, prep * -0.35, shrug);
+      // Smooth wing fold after landing; smooth wing spread on takeoff anticipation!
+      tShrug = Math.pow(Math.max(0, Math.sin(time * 0.45 + currIdx * 2.1)), 22) * 0.08;
+      tWingFold = Math.max(0.08, 1.0 - prep * 0.88 - settle * 0.12);
+      tFlapAngle = prep * 0.48 + settle * 0.08;
+      tTipBend = prep * -0.25;
+      wingRate = prep > 0.05 ? 7.0 : 4.2;
 
-      const tailScaleX = 1.0 + settle * 0.25 + prep * 0.28;
-      tailPivot.scale.set(tailScaleX, 1, 1);
-      tailPivot.rotation.set(0.24 - Math.sin(time * 1.9) * 0.025 - settle * 0.18, 0, 0);
+      tTailScaleX = 1.0 + settle * 0.20 + prep * 0.24;
+      tTailPitch = 0.24 - Math.sin(time * 1.4) * 0.020 - settle * 0.14;
 
-      // Decide next action: strut/walk along the ledge OR fly to a new perch!
       if (stateTimer >= stateDuration) {
         if (walksRemainingOnPerch > 0 && getPerchLength(currIdx) > 0.28) {
-          // Pick a different point along this ledge at least 0.28 normalized distance away
-          walkTargetT = walkT > 0.5 ? 0.12 + rng() * 0.26 : 0.62 + rng() * 0.26;
+          walkTargetT = walkT > 0.5 ? 0.14 + rng() * 0.24 : 0.62 + rng() * 0.24;
           walksRemainingOnPerch--;
           mode = 'walking';
           stateTimer = 0;
         } else if (perches.length > 1) {
-          lastIdx = currIdx;
-          targetIdx = pickNextPerch(currIdx);
-          const nextT = 0.22 + rng() * 0.56;
-          buildFlightArc(currIdx, walkT, targetIdx, nextT);
-          walkTargetT = nextT;
+          if (!nextFlightPrepared) {
+            lastIdx = currIdx;
+            targetIdx = pickNextPerch(currIdx);
+            walkTargetT = 0.22 + rng() * 0.56;
+            buildFlightArc(currIdx, walkT, targetIdx, walkTargetT);
+          }
+          nextFlightPrepared = false;
           mode = 'flying';
           stateTimer = 0;
           flightT = 0;
-          wingPhase = 0;
+          // Start right near the peak of the opening downstroke so wings continue smoothly without reversal!
+          wingPhase = Math.PI * 0.35;
         } else {
           stateTimer = 0;
         }
       }
     } else if (mode === 'walking') {
       // =====================================================================
-      // WALKING / STRUTTING ALONG LEDGE: alternating legs + swagger + head-bob!
+      // CALM, DELIBERATE LEDGE WALK: zero sliding, gentle swagger & head-bob!
       // =====================================================================
       const p = perches[currIdx];
       const ledgeLen = Math.max(0.1, getPerchLength(currIdx));
@@ -643,87 +706,83 @@ export function buildHouseRaven(
       const dz = (p.end[2] - p.start[2]) * dirSign;
       const moveYaw = Math.atan2(dx, dz);
 
-      // Smoothly turn along the ledge before striding at full speed
-      const yawErr = Math.abs(wrapAngle(moveYaw - currYaw));
-      currYaw = lerpAngle(currYaw, moveYaw, 1.0 - Math.exp(-dt * 9.5));
-      root.rotation.set(0, currYaw, 0);
+      tRootYaw = moveYaw;
+      yawRate = 4.8;
 
-      const walkSpeed = p.isRail ? 0.18 : 0.24; // meters/sec along ledge
-      const turnGate = smoothstep(0.95, 0.20, yawErr);
-      const stepDist = walkSpeed * turnGate * dt;
+      const yawErr = Math.abs(wrapAngle(moveYaw - pose.rootYaw));
+      const walkSpeed = p.isRail ? 0.14 : 0.17;
+      const turnGate = smoothstep(0.85, 0.18, yawErr);
       const remainDist = Math.abs(walkTargetT - walkT) * ledgeLen;
+      const easeStop = smoothstep(0.0, 0.08, remainDist);
+      const stepDist = walkSpeed * turnGate * (0.35 + 0.65 * easeStop) * dt;
       const moveDist = Math.min(remainDist, stepDist);
       walkT += (dirSign * moveDist) / ledgeLen;
       getPerchPoint(currIdx, walkT, root.position);
 
-      // Distance-locked stride phase -> ZERO foot sliding!
-      const strideLen = p.isRail ? 0.068 : 0.082;
+      const strideLen = p.isRail ? 0.068 : 0.084;
       walkPhase += (moveDist / strideLen) * Math.PI;
 
-      const gait = smoothstep(0.0, 0.04, remainDist) * turnGate;
+      const gait = easeStop * turnGate;
       const sPhase = Math.sin(walkPhase);
       const cPhase = Math.cos(walkPhase);
 
       if (p.isRail) {
-        // Playful little double-foot hops along a narrow steel handrail!
         const hop = Math.abs(sPhase) * gait;
-        root.position.y += hop * 0.022;
-        bodyPivot.position.set(0, BODY_REST_Y + hop * 0.006, 0);
-        bodyPivot.rotation.set(-0.40 + hop * 0.14, 0, cPhase * 0.04 * gait);
-        legL.rotation.x = -hop * 0.28;
-        legR.rotation.x = -hop * 0.28;
-        legL.position.y = HIP_Y;
-        legR.position.y = HIP_Y;
-        headPivot.position.set(0, HEAD_REST_Y, HEAD_REST_Z + hop * 0.008);
-        headPivot.rotation.set(0.36 - hop * 0.08, cPhase * 0.08 * gait, 0);
-        poseWings(1.0 - hop * 0.14, hop * 0.18, 0, 0);
+        root.position.y += hop * 0.018;
+        tBodyY = BODY_REST_Y + hop * 0.005;
+        tBodyPitch = -0.40 + hop * 0.12;
+        tBodyRoll = cPhase * 0.035 * gait;
+        tLegLPitch = -hop * 0.24;
+        tLegRPitch = -hop * 0.24;
+        tHeadZ = HEAD_REST_Z + hop * 0.006;
+        tHeadPitch = 0.35 - hop * 0.07;
+        tHeadYaw = cPhase * 0.06 * gait;
+        tWingFold = 1.0 - hop * 0.10;
+        tFlapAngle = hop * 0.14;
       } else {
-        // Confident corvid strutting walk along the concrete roof coping!
-        legL.rotation.x = sPhase * 0.44 * gait;
-        legR.rotation.x = -sPhase * 0.44 * gait;
-        // Lift the swinging foot slightly off the concrete while the stance foot stays planted
-        legL.position.y = HIP_Y + Math.max(0, cPhase) * 0.013 * gait;
-        legR.position.y = HIP_Y + Math.max(0, -cPhase) * 0.013 * gait;
+        tLegLPitch = sPhase * 0.38 * gait;
+        tLegRPitch = -sPhase * 0.38 * gait;
+        tLegLY = HIP_Y + Math.max(0, cPhase) * 0.012 * gait;
+        tLegRY = HIP_Y + Math.max(0, -cPhase) * 0.012 * gait;
 
-        // Subtle side-to-side swagger roll + step bounce + iconic forward-back raven head-bob!
         const bounce = Math.abs(sPhase) * gait;
-        bodyPivot.position.set(0, BODY_REST_Y + bounce * 0.007, 0);
-        bodyPivot.rotation.set(-0.34 + bounce * 0.05, 0, sPhase * 0.065 * gait);
+        tBodyY = BODY_REST_Y + bounce * 0.006;
+        tBodyPitch = -0.36 + bounce * 0.04;
+        tBodyRoll = sPhase * 0.055 * gait;
 
         const headBob = Math.sin(walkPhase * 2.0 - 0.55) * gait;
-        headPivot.position.set(0, HEAD_REST_Y, HEAD_REST_Z + headBob * 0.012);
-        headPivot.rotation.set(0.30 + headBob * 0.09, Math.sin(walkPhase * 0.5) * 0.16 * gait, -sPhase * 0.04 * gait);
-
-        poseWings(1.0, 0, 0, bounce * 0.04);
+        tHeadZ = HEAD_REST_Z + headBob * 0.010;
+        tHeadPitch = 0.32 + headBob * 0.075;
+        tHeadYaw = Math.sin(walkPhase * 0.5) * 0.12 * gait;
+        tHeadRoll = -sPhase * 0.035 * gait;
+        tShrug = bounce * 0.03;
       }
 
-      tailPivot.scale.set(1.0, 1, 1);
-      tailPivot.rotation.set(0.22 - Math.abs(sPhase) * 0.06 * gait, 0, -sPhase * 0.05 * gait);
+      tTailPitch = 0.22 - Math.abs(sPhase) * 0.05 * gait;
+      tTailRoll = -sPhase * 0.04 * gait;
+      bodyRate = 8.5;
+      headRate = 7.5;
 
-      // Reached target spot on ledge -> pause, look out over the valley!
       if (remainDist <= 0.006) {
         walkT = walkTargetT;
         mode = 'perched';
         stateTimer = 0;
-        stateDuration = walksRemainingOnPerch > 0 ? 1.8 + rng() * 1.8 : 2.6 + rng() * 2.4;
-        targetYaw = p.yaw + (rng() - 0.5) * 0.65;
+        // Rest calmly for another 6–9 seconds before launching on the next island flight!
+        stateDuration = walksRemainingOnPerch > 0 ? 4.5 + rng() * 2.5 : 6.5 + rng() * 3.0;
+        restYaw = p.yaw + (rng() - 0.5) * 0.50;
       }
     } else {
       // =====================================================================
-      // FLIGHT MODE: Takeoff -> Rhythmic wingbeats & glides -> Braking flare -> Land on NEW perch!
+      // STATELY ISLAND FLIGHT: Smooth C∞ speed curve, slow deep wingbeats, long glides!
       // =====================================================================
       flightT = Math.min(1.0, stateTimer / flightDuration);
 
-      const u =
-        flightT < 0.15
-          ? (flightT / 0.15) * (flightT / 0.15) * 0.11
-          : flightT > 0.82
-            ? 0.86 + (1.0 - Math.pow(1.0 - (flightT - 0.82) / 0.18, 2.0)) * 0.14
-            : 0.11 + ((flightT - 0.15) / 0.67) * 0.75;
+      // C∞ smooth ease-in-out progress along spline (ZERO speed kinks!)
+      const u = flightT * 0.62 + (0.5 - 0.5 * Math.cos(Math.PI * flightT)) * 0.38;
 
       flightCurve.getPointAt(Math.min(0.9999, Math.max(0.0001, u)), posTmp);
       flightCurve.getTangentAt(Math.min(0.9999, Math.max(0.0001, u)), tanTmp);
-      flightCurve.getTangentAt(Math.min(0.9999, u + 0.025), tanAhead);
+      flightCurve.getTangentAt(Math.min(0.9999, u + 0.03), tanAhead);
 
       root.position.copy(posTmp);
 
@@ -733,72 +792,110 @@ export function buildHouseRaven(
 
       latTmp.crossVectors(upVec, tanTmp).normalize();
       const lateralTurn = tanAhead.dot(latTmp);
-      const bankRoll = Math.max(-0.65, Math.min(0.65, -lateralTurn * 4.0));
+      const bankRoll = Math.max(-0.58, Math.min(0.58, -lateralTurn * 3.4));
 
-      const flare = smoothstep(0.78, 0.98, flightT);
+      const flare = smoothstep(0.80, 0.99, flightT);
       const targetPerch = perches[targetIdx];
-      const blendedYaw = lerpAngle(flightYaw, targetPerch.yaw, smoothstep(0.86, 1.0, flightT));
 
-      root.rotation.order = 'YXZ';
-      root.rotation.set(
-        flightPitch * (1.0 - flare) + -0.32 * flare,
-        blendedYaw,
-        bankRoll * (1.0 - flare)
-      );
+      tRootPitch = flightPitch * (1.0 - flare) + -0.30 * flare;
+      tRootYaw =
+        flightT > 0.87
+          ? flightYaw + wrapAngle(targetPerch.yaw - flightYaw) * smoothstep(0.87, 1.0, flightT)
+          : flightYaw;
+      tRootRoll = bankRoll * (1.0 - flare);
+      yawRate = 7.0;
 
-      // Natural raven flap-then-glide rhythm across the island: vigorous takeoff climb, alternating
-      // rhythmic deep wingbeats and graceful soaring glides over the valley, then strong braking strokes on flare!
+      // Calm, stately raven wingbeat rhythm (~2.2–2.8 Hz) with long graceful glides across the island!
       const cruiseMask = smoothstep(0.14, 0.24, flightT) * (1.0 - smoothstep(0.80, 0.88, flightT));
-      const glideWave = smoothstep(0.05, 0.45, Math.sin(flightT * Math.PI * 6.0 - 0.7));
+      const glideWave = smoothstep(-0.08, 0.42, Math.sin(flightT * Math.PI * 5.0 - 0.8));
       const isGlide = cruiseMask * glideWave;
-      const flapFreq = 3.2 + (1.0 - isGlide) * 1.1 + flare * 1.5;
+      const flapFreq = 2.25 + (1.0 - isGlide) * 0.55 + flare * 0.95;
       wingPhase += dt * flapFreq * Math.PI * 2;
 
-      const flapAmp = (1.0 - isGlide) * (0.64 + flare * 0.14);
-      const dihedral = 0.14 * isGlide;
-      const flapAngle = Math.sin(wingPhase) * flapAmp + dihedral;
-      // Smooth elastic tip-bend lagging the downstroke/upstroke (zero hard joint crease!)
-      const tipBend = Math.sin(wingPhase - 0.75) * flapAmp * 1.35 + 0.22 * isGlide;
+      const flapAmp = (1.0 - isGlide) * (0.60 + flare * 0.14);
+      const dihedral = 0.15 * isGlide;
+      tWingFold = 0.0;
+      tFlapAngle = Math.sin(wingPhase) * flapAmp + dihedral;
+      tTipBend = Math.sin(wingPhase - 0.72) * flapAmp * 1.25 + 0.22 * isGlide;
+      wingRate = 12.0; // crisp wingstroke responsiveness while still smooth on takeoff!
 
-      const unfold = smoothstep(0.0, 0.08, flightT);
-      poseWings(1.0 - unfold, flapAngle, tipBend, 0);
+      const liftBob = -Math.sin(wingPhase) * 0.012 * (1.0 - isGlide);
+      tBodyY = BODY_REST_Y + liftBob;
+      tBodyPitch = -0.08 - flare * 0.30;
+      bodyRate = 7.5;
 
-      // Subtle lift bob opposite to downstroke
-      const liftBob = -Math.sin(wingPhase) * 0.014 * (1.0 - isGlide);
-      bodyPivot.position.set(0, BODY_REST_Y + liftBob, 0);
-      bodyPivot.rotation.set(-0.08 - flare * 0.30, 0, 0);
+      tHeadPitch = 0.08 + flare * 0.26;
+      tHeadYaw = -pose.rootRoll * 0.22;
+      tHeadRoll = -pose.rootRoll * 0.30;
+      headRate = 6.0;
 
-      headPivot.position.set(0, HEAD_REST_Y, HEAD_REST_Z);
-      headPivot.rotation.set(0.08 + flare * 0.26, -bankRoll * 0.25, -bankRoll * 0.32);
+      tTailScaleX = 1.18 + isGlide * 0.18 + flare * 0.38;
+      tTailPitch = 0.06 + flare * 0.28;
 
-      // Tail fans smoothly wider during glides & landing brake
-      tailPivot.scale.set(1.18 + isGlide * 0.20 + flare * 0.42, 1, 1);
-      tailPivot.rotation.set(0.06 + flare * 0.30, 0, 0);
+      const tuck = smoothstep(0.06, 0.18, flightT) * (1.0 - smoothstep(0.82, 0.96, flightT));
+      const legAng = tuck * -1.42 + flare * 0.28;
+      tLegLPitch = legAng;
+      tLegRPitch = legAng;
+      tLegLY = HIP_Y + tuck * 0.014;
+      tLegRY = HIP_Y + tuck * 0.014;
 
-      // Legs tuck cleanly back under the belly during flight, then reach down to grab the new ledge during flare!
-      const tuck = smoothstep(0.05, 0.16, flightT) * (1.0 - smoothstep(0.80, 0.96, flightT));
-      const legAng = tuck * -1.45 + flare * 0.30;
-      legL.rotation.x = legAng;
-      legR.rotation.x = legAng;
-      legL.position.y = HIP_Y + tuck * 0.014;
-      legR.position.y = HIP_Y + tuck * 0.014;
-
-      // Touchdown on new perch!
       if (flightT >= 1.0) {
         currIdx = targetIdx;
         walkT = walkTargetT;
         mode = 'perched';
         stateTimer = 0;
-        stateDuration = 2.2 + rng() * 2.2;
-        walksRemainingOnPerch = 1 + (rng() < 0.55 ? 1 : 0); // walk 1-2 stretches on every new perch!
-        currYaw = targetPerch.yaw;
-        targetYaw = targetPerch.yaw;
+        // Rest calmly ~5.5–8s -> stroll ~3.5s -> rest ~6.5–9s (~15–19s total between flights!)
+        stateDuration = 5.5 + rng() * 2.5;
+        walksRemainingOnPerch = 1;
+        restYaw = targetPerch.yaw;
         landingSettle = 1.0;
-        root.rotation.order = 'XYZ';
-        getPerchPoint(currIdx, walkT, root.position);
-        root.rotation.set(0, currYaw, 0);
       }
     }
+
+    // =======================================================================
+    // UNIFIED SMOOTH POSE INTEGRATION (GUARANTEES ZERO JITTER & ZERO SNAPS!)
+    // =======================================================================
+    pose.rootPitch = damp(pose.rootPitch, tRootPitch, 5.5, dt);
+    pose.rootYaw = dampAngle(pose.rootYaw, tRootYaw, yawRate, dt);
+    pose.rootRoll = damp(pose.rootRoll, tRootRoll, 5.2, dt);
+
+    pose.bodyY = damp(pose.bodyY, tBodyY, bodyRate, dt);
+    pose.bodyZ = damp(pose.bodyZ, tBodyZ, bodyRate, dt);
+    pose.bodyPitch = damp(pose.bodyPitch, tBodyPitch, bodyRate, dt);
+    pose.bodyRoll = damp(pose.bodyRoll, tBodyRoll, bodyRate, dt);
+
+    pose.headZ = damp(pose.headZ, tHeadZ, headRate, dt);
+    pose.headPitch = damp(pose.headPitch, tHeadPitch, headRate, dt);
+    pose.headYaw = damp(pose.headYaw, tHeadYaw, headRate, dt);
+    pose.headRoll = damp(pose.headRoll, tHeadRoll, headRate, dt);
+
+    pose.wingFold = damp(pose.wingFold, tWingFold, wingRate, dt);
+    pose.flapAngle = damp(pose.flapAngle, tFlapAngle, wingRate + 3.0, dt);
+    pose.tipBend = damp(pose.tipBend, tTipBend, wingRate + 2.0, dt);
+    pose.shrug = damp(pose.shrug, tShrug, 6.0, dt);
+
+    pose.tailPitch = damp(pose.tailPitch, tTailPitch, 6.5, dt);
+    pose.tailRoll = damp(pose.tailRoll, tTailRoll, 6.5, dt);
+    pose.tailScaleX = damp(pose.tailScaleX, tTailScaleX, 5.5, dt);
+
+    pose.legLPitch = damp(pose.legLPitch, tLegLPitch, 11.0, dt);
+    pose.legRPitch = damp(pose.legRPitch, tLegRPitch, 11.0, dt);
+    pose.legLY = damp(pose.legLY, tLegLY, 11.0, dt);
+    pose.legRY = damp(pose.legRY, tLegRY, 11.0, dt);
+
+    // Commit smoothed pose to hierarchy
+    root.rotation.set(pose.rootPitch, pose.rootYaw, pose.rootRoll);
+    bodyPivot.position.set(0, pose.bodyY, pose.bodyZ);
+    bodyPivot.rotation.set(pose.bodyPitch, 0, pose.bodyRoll);
+    headPivot.position.set(0, HEAD_REST_Y, pose.headZ);
+    headPivot.rotation.set(pose.headPitch, pose.headYaw, pose.headRoll);
+    applyWings(pose.wingFold, pose.flapAngle, pose.tipBend, pose.shrug);
+    tailPivot.scale.set(pose.tailScaleX, 1, 1);
+    tailPivot.rotation.set(pose.tailPitch, 0, pose.tailRoll);
+    legL.rotation.x = pose.legLPitch;
+    legR.rotation.x = pose.legRPitch;
+    legL.position.y = pose.legLY;
+    legR.position.y = pose.legRY;
   };
 
   return {
