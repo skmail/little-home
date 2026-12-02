@@ -164,14 +164,16 @@ function createBoardConcreteTextures(
 }
 
 /**
- * Tileable mask for rain streaks, sampled along a wall (u) and down it (v):
- *   R = streak columns (narrow runs to wide washes), G = how far that column family runs,
- *   B = fine dirt grain. It is a mipped texture, not shader noise, because the runs are thin and
- *   repeat: analytic lines this fine crawl when the walker moves.
+ * Mask for rain streaks. u runs along a wall (tiles every 1.25 units); v runs DOWN from the top edge
+ * of a cast piece (0.7 units per tile), so each run is painted whole: a crisp core that wanders,
+ * narrows and ends in a rounded tip. At walking distance a noise band reads as a blurred curtain;
+ * a painted run reads as a stain.
+ *   R = the runs, G = wide wash columns, B = fine dirt grain (1.2 mm texels).
+ * It is a mipped texture, not shader lines, because thin repeated lines crawl when the walker moves.
  */
 function createWeatherStreakTexture(track: <T extends { dispose: () => void }>(obj: T) => T): THREE.DataTexture {
-  const size = 256;
-  const data = new Uint8Array(size * size * 4);
+  const W = 1024;
+  const H = 512;
   const hash = (i: number, j: number, seed: number) => {
     let h = Math.imul(i, 374761393) ^ Math.imul(j, 668265263) ^ Math.imul(seed, 1274126177);
     h = Math.imul(h ^ (h >>> 13), 1103515245);
@@ -188,32 +190,58 @@ function createWeatherStreakTexture(track: <T extends { dispose: () => void }>(o
     const c = hash(x0, y1, seed), d = hash(x1, y1, seed);
     return a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy;
   };
-  for (let y = 0; y < size; y++) {
-    const v = y / size;
-    for (let x = 0; x < size; x++) {
-      const u = x / size;
-      // A run wanders a few millimetres on its way down.
-      const uw = u + (vnoise(u * 8, v * 4, 8, 4, 11) - 0.5) * 0.018;
-      const cols =
-        vnoise(uw * 8, v * 2, 8, 2, 23) * 0.34 +
-        vnoise(uw * 16, v * 2, 16, 2, 31) * 0.26 +
-        vnoise(uw * 32, v * 4, 32, 4, 47) * 0.22 +
-        vnoise(uw * 64, v * 4, 64, 4, 59) * 0.18;
-      const fade = 0.62 + 0.38 * vnoise(u * 16, v * 8, 16, 8, 67);
-      const streak = smoothstep(0.47, 0.66, cols) * fade;
-      const reach = vnoise(u * 4, v * 2, 4, 2, 71) * 0.6 + vnoise(u * 16, v * 2, 16, 2, 83) * 0.4;
+
+  // --- R: paint each run from the edge (row 0) down ---
+  const runs = new Float32Array(W * H);
+  const rng = mulberry32(9127);
+  const maxLen = H * 0.86; // every run ends before the tile repeats
+  const paintRun = (x0: number, len: number, halfW: number, amp: number, id: number) => {
+    for (let y = 0; y < len; y++) {
+      const t = y / len;
+      const xc = x0 + (vnoise(y / 46, id * 0.37, 64, 64, 17) - 0.5) * 16 * t;
+      const w = Math.max(0.7, halfW * (1 - 0.72 * Math.pow(t, 1.3)));
+      // Strong under the edge, thinner on the way, a crisp rounded tip; it breaks up along the way.
+      const a =
+        amp * (0.38 + 0.62 * (1 - t)) * (1 - smoothstep(0.93, 1.0, t)) * (0.7 + 0.3 * vnoise(y / 7, id * 0.61, 128, 64, 29));
+      const reach = Math.ceil(w * 2.2);
+      for (let dx = -reach; dx <= reach; dx++) {
+        const x = (((Math.round(xc) + dx) % W) + W) % W;
+        const q = (Math.round(xc) + dx - xc) / w;
+        const val = a * Math.exp(-q * q * 1.6);
+        const idx = y * W + x;
+        runs[idx] = 1 - (1 - runs[idx]) * (1 - val);
+      }
+    }
+  };
+  for (let n = 0; n < 44; n++) {
+    // Mostly short, narrow runs; a few long ones. Runs come in loose groups, with clean wall between.
+    const len = (0.08 + 0.92 * Math.pow(rng(), 2.6)) * maxLen;
+    const halfW = 0.9 + Math.pow(rng(), 2.6) * 6.5;
+    const x0 = (Math.floor(rng() * 9) / 9 + (rng() - 0.5) * 0.085) * W;
+    paintRun(x0, len, halfW, 0.30 + 0.60 * rng(), n);
+  }
+  for (let n = 0; n < 10; n++) {
+    paintRun(rng() * W, (0.55 + 0.45 * rng()) * maxLen, 16 + rng() * 22, 0.16 + 0.14 * rng(), 200 + n);
+  }
+
+  const data = new Uint8Array(W * H * 4);
+  for (let y = 0; y < H; y++) {
+    const v = y / H;
+    for (let x = 0; x < W; x++) {
+      const u = x / W;
+      const wash = vnoise(u * 5, v * 2, 5, 2, 71) * 0.6 + vnoise(u * 20, v * 2, 20, 2, 83) * 0.4;
       const grain =
-        vnoise(u * 32, v * 32, 32, 32, 97) * 0.45 +
-        vnoise(u * 64, v * 64, 64, 64, 101) * 0.35 +
-        vnoise(u * 128, v * 128, 128, 128, 113) * 0.2;
-      const idx = (y * size + x) * 4;
-      data[idx] = Math.round(streak * 255);
-      data[idx + 1] = Math.round(reach * 255);
+        vnoise(u * 128, v * 64, 128, 64, 97) * 0.34 +
+        vnoise(u * 256, v * 128, 256, 128, 101) * 0.36 +
+        vnoise(u * 512, v * 256, 512, 256, 113) * 0.30;
+      const idx = (y * W + x) * 4;
+      data[idx] = Math.round(Math.min(1, runs[y * W + x]) * 255);
+      data[idx + 1] = Math.round(wash * 255);
       data[idx + 2] = Math.round(grain * 255);
       data[idx + 3] = 255;
     }
   }
-  const tex = track(new THREE.DataTexture(data, size, size, THREE.RGBAFormat, THREE.UnsignedByteType));
+  const tex = track(new THREE.DataTexture(data, W, H, THREE.RGBAFormat, THREE.UnsignedByteType));
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.generateMipmaps = true;
@@ -228,10 +256,12 @@ function createWeatherStreakTexture(track: <T extends { dispose: () => void }>(o
  * Ages a concrete material: the building has stood through some decades of weather.
  * Every stain has a cause and none is green:
  *   - rain runs hang from the top edge of each cast piece (`aAge.x`, set in the merge step),
- *   - soil splash and damp rise from the ground (`aAge.y` = height above the terrain),
+ *   - soil splash spatters up from the ground (`aAge.y` = height above the terrain),
+ *   - tall faces (`aAge.z` = height of the piece) also carry wide, faint washes,
+ *   - `aAge.w` is a random offset per piece, so two edges never show the same runs,
  *   - dust settles on flat tops, and the pale body has faded unevenly,
  *   - some tie-rod holes weep a short rust stain.
- * Cost per fragment: 2 texture fetches and two octaves of 3D value noise.
+ * Cost per fragment: 4 texture fetches and two octaves of 3D value noise.
  * `streakAmt` / `splashAmt` scale the two main stains (0 = none, 1 = full).
  */
 function applyConcreteWeathering(
@@ -248,8 +278,8 @@ function applyConcreteWeathering(
       .replace(
         '#include <common>',
         `#include <common>
-        attribute vec2 aAge;
-        varying vec2 vAge;
+        attribute vec4 aAge;
+        varying vec4 vAge;
         varying vec3 vAgePos;
         varying vec3 vAgeNrm;`
       )
@@ -266,7 +296,7 @@ function applyConcreteWeathering(
         `#include <common>
         uniform sampler2D uAgeTex;
         uniform vec2 uAgeAmt;
-        varying vec2 vAge;
+        varying vec4 vAge;
         varying vec3 vAgePos;
         varying vec3 vAgeNrm;
         float ageHash(vec3 p) {
@@ -297,29 +327,46 @@ function applyConcreteWeathering(
           // Broad patchiness in true 3D: no projection seam on the curved slabs.
           float blotch = ageNoise3(vAgePos * 1.15) * 0.65 + ageNoise3(vAgePos * 3.4 + 7.3) * 0.35;
 
-          // Streak mask along the wall, blended between the two wall axes for curved faces.
+          // Streak mask: u along the wall, v down from the piece's top edge. Blended between the
+          // two wall axes for curved faces.
+          float drip = vAge.x;
           vec2 bw = ageA.xz * ageA.xz;
           bw /= max(bw.x + bw.y, 1e-4);
-          vec3 st = texture2D(uAgeTex, vec2(vAgePos.z * 1.6, vAgePos.y * 0.35)).rgb * bw.x
-                  + texture2D(uAgeTex, vec2(vAgePos.x * 1.6 + 0.37, vAgePos.y * 0.35 + 0.19)).rgb * bw.y;
+          float sv = drip * 1.4286;
+          // One tile would repeat every 1.25 units and on every edge. Two layers at unrelated scales,
+          // each shown only where the other layer's wash column is strong, never line up again; and
+          // each cast piece (vAge.w) starts at its own place in the tile.
+          float po = vAge.w;
+          vec3 sa = texture2D(uAgeTex, vec2(vAgePos.z * 0.8 + po, sv)).rgb * bw.x
+                  + texture2D(uAgeTex, vec2(vAgePos.x * 0.8 + po + 0.37, sv)).rgb * bw.y;
+          vec3 sb = texture2D(uAgeTex, vec2(vAgePos.z * 0.57 - po * 1.7 + 0.61, sv * 0.83)).rgb * bw.x
+                  + texture2D(uAgeTex, vec2(vAgePos.x * 0.57 - po * 1.7 + 0.13, sv * 0.83)).rgb * bw.y;
+          float runA = sa.r * smoothstep(0.38, 0.58, sb.g) * (1.0 - smoothstep(0.60, 0.70, drip));
+          float runB = sb.r * smoothstep(0.38, 0.58, sa.g) * (1.0 - smoothstep(0.74, 0.84, drip));
+          vec3 st = vec3(max(runA, runB), clamp((sa.g + sb.g) * 0.7 - 0.2, 0.0, 1.0), sa.b);
+          // The grain erodes every stain edge into specks; on flat tops the sample has no grain.
+          float grain = mix(0.5, smoothstep(0.32, 0.68, st.b), wall);
 
-          float drip = vAge.x;
-          float reach = mix(0.05, 0.62, st.g * st.g) * (0.55 + blotch * 0.9);
-          float run = st.r * (1.0 - smoothstep(0.0, reach, drip));
-          float lip = exp(-drip * 26.0) * (0.35 + 0.65 * st.g); // dirt line under each top edge
-          // Wide, faint washes run most of the way down a tall face; the narrow runs stay near the edge.
-          float wash = smoothstep(0.42, 0.74, st.g) * (1.0 - smoothstep(0.1, 1.9, drip)) * (0.35 + 0.65 * blotch);
-          float streak = wall * clamp(run * 0.85 + lip * 0.5 + wash * 0.42, 0.0, 1.0);
+          // Some stretches of wall stay clean.
+          float run = st.r * (0.40 + 0.80 * blotch);
+          // Dirt band under each top edge; its depth changes along the wall, and the runs leave it.
+          float lip = (1.0 - smoothstep(0.0, 0.015 + 0.085 * st.g * st.g, drip)) * (0.45 + 0.55 * st.g);
+          // Wide, faint washes run most of the way down a tall face only.
+          float wash = smoothstep(0.42, 0.74, st.g) * (1.0 - smoothstep(0.1, 1.9, drip))
+                     * (0.35 + 0.65 * blotch) * smoothstep(0.45, 1.1, vAge.z);
+          float streakRaw = run * 0.90 + lip * 0.60 + wash * 0.40;
+          float streak = wall * smoothstep(0.05, 0.75, streakRaw * (0.35 + 1.3 * grain));
 
-          float splash = 1.0 - smoothstep(0.02, 0.16 + blotch * 0.22, vAge.y + (st.b - 0.5) * 0.05 * wall);
+          // Rain throws soil up the first 20-70 cm of wall: dense at the ground line, specks above.
+          float splashRaw = 1.0 - clamp(vAge.y / (0.07 + 0.16 * blotch), 0.0, 1.0);
+          float splash = smoothstep(0.18, 0.80, splashRaw * (0.40 + 1.2 * grain) + splashRaw * splashRaw * 0.35);
           splash *= mix(0.5, 1.0, wall);
           float pool = top * smoothstep(0.42, 0.75, blotch);
 
-          float grime = clamp(streak * uAgeAmt.x + splash * uAgeAmt.y + pool * 0.35, 0.0, 1.0);
-          grime *= mix(1.0, 0.82 + 0.36 * st.b, wall);
-
           vec3 body = diffuseColor.rgb * mix(vec3(1.0), vec3(0.84, 0.81, 0.76), smoothstep(0.25, 0.80, blotch));
-          body = mix(body, body * vec3(0.38, 0.34, 0.285), grime);
+          // Soot from the rain is near neutral; the soil at the base is browner and lighter.
+          body = mix(body, body * vec3(0.40, 0.375, 0.34), clamp(streak * uAgeAmt.x + pool * 0.35, 0.0, 1.0));
+          body = mix(body, body * vec3(0.52, 0.46, 0.38), clamp(splash * uAgeAmt.y, 0.0, 1.0));
 
           #ifdef USE_MAP
           // Rust weep under a tie-rod hole. The hole grid is the one painted in createBoardConcreteTextures;
@@ -343,7 +390,7 @@ function applyConcreteWeathering(
         }`
       );
   };
-  mat.customProgramCacheKey = () => 'concrete_weathered_v1';
+  mat.customProgramCacheKey = () => 'concrete_weathered_v3';
 }
 
 /**
@@ -527,22 +574,28 @@ function mergeStaticGroupByMaterial(
       }
       if (weathered) {
         // x = distance below the top of this cast piece (rain runs start at that edge),
-        // y = height above the terrain (soil splash). Pieces are in root space here, +Y up.
+        // y = height above the terrain (soil splash), z = height of the piece,
+        // w = a fixed random offset for this piece (golden-ratio sequence).
+        // Pieces are in root space here, +Y up.
         const pos = g.attributes.position;
         g.computeBoundingBox();
         const topY = g.boundingBox!.max.y;
-        const age = new Float32Array(pos.count * 2);
+        const pieceH = topY - g.boundingBox!.min.y;
+        const pieceRnd = (geos.length * 0.6180339887) % 1;
+        const age = new Float32Array(pos.count * 4);
         for (let i = 0; i < pos.count; i++) {
-          age[i * 2] = topY - pos.getY(i);
+          age[i * 4] = topY - pos.getY(i);
+          age[i * 4 + 2] = pieceH;
+          age[i * 4 + 3] = pieceRnd;
           // Well above any ground under the building: skip the terrain sample.
           if (pos.getY(i) > 1.2) {
-            age[i * 2 + 1] = 2;
+            age[i * 4 + 1] = 2;
           } else {
             agePt.fromBufferAttribute(pos, i).applyMatrix4(root.matrixWorld);
-            age[i * 2 + 1] = agePt.y - getTerrainHeight(agePt.x, agePt.z);
+            age[i * 4 + 1] = agePt.y - getTerrainHeight(agePt.x, agePt.z);
           }
         }
-        g.setAttribute('aAge', new THREE.BufferAttribute(age, 2));
+        g.setAttribute('aAge', new THREE.BufferAttribute(age, 4));
       }
       geos.push(g);
     }
@@ -615,8 +668,8 @@ export function buildModernBuilding(
 
   // The house is decades old. The shaded piers and struts sit in the wet, so they take more of both stains.
   const streakTex = createWeatherStreakTexture(track);
-  applyConcreteWeathering(concreteMat, streakTex, 0.85, 0.65);
-  applyConcreteWeathering(darkConcreteMat, streakTex, 0.90, 0.85);
+  applyConcreteWeathering(concreteMat, streakTex, 0.62, 0.60);
+  applyConcreteWeathering(darkConcreteMat, streakTex, 0.60, 0.75);
 
   // Dark anodized architectural aluminum/steel fascia, door tracks, mullions & parapet coping flashings
   const steelMat = track(

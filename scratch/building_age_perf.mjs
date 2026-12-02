@@ -37,10 +37,19 @@ try {
         await route.fulfill({ status: 200, contentType: mime[path.extname(filePath)] || 'application/octet-stream', body: fs.readFileSync(filePath) });
       } else await route.fulfill({ status: 404, body: 'Not found' });
     });
-    await page.goto('http://scene.local/?capture=1&scene=modern&control=first', { waitUntil: 'load' });
-    await page.waitForFunction(() => window.__SCENE_READY__ === true, { timeout: 90000 });
     pages[k] = page;
-    out[k] = { genMs: await page.evaluate(() => window.__GEN_TIME_MS__) };
+  }
+  // Build time: one page at a time. A page that loads while another page holds the GPU takes
+  // about 3x longer (measured 2026-12-02: 12 s against 4.3 s, whichever build went second).
+  for (const k of ['A', 'B']) {
+    await pages[k].goto('http://scene.local/?capture=1&scene=modern&control=first', { waitUntil: 'load' });
+    await pages[k].waitForFunction(() => window.__SCENE_READY__ === true, { timeout: 90000 });
+    out[k] = { genMs: await pages[k].evaluate(() => window.__GEN_TIME_MS__) };
+    await pages[k].goto('about:blank');
+  }
+  for (const k of ['A', 'B']) {
+    await pages[k].goto('http://scene.local/?capture=1&scene=modern&control=first', { waitUntil: 'load' });
+    await pages[k].waitForFunction(() => window.__SCENE_READY__ === true, { timeout: 90000 });
   }
   const round = (page, v) => page.evaluate((v) => {
     const renderer = window.__RENDERER__;
