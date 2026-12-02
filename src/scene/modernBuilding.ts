@@ -794,6 +794,8 @@ export function buildModernBuilding(
   addBox(-2.34, 1.38, -1.96, 0.58, 1.56, 1.18, concreteMat);
   // Crisp steel corner structural column
   addBox(-2.22, 1.56, 0.90, -2.02, 2.52, 1.10, steelMat);
+  // Exterior architectural fair-faced concrete rear shear wall sealing Level 2 cleanly from behind (-Z)!
+  addBox(-2.14, 1.562, -1.96, 0.58, 2.478, -1.804, concreteMat);
   // Clean open minimalist warm honey-oak interior floor, backlit plaster walls & cove ceiling (zero coplanar faces!)
   addBox(-2.06, 1.564, -1.78, 0.44, 1.60, 0.85, interiorWoodMat, false, true);
   addBox(-2.06, 1.602, -1.80, 0.315, 2.418, -1.66, interiorWallMat, false, true);
@@ -838,8 +840,9 @@ export function buildModernBuilding(
   // =========================================================================
   // Central dark anodized core strictly between Level-2 (x <= 0.60) and Right-Wing (x >= 0.96) — zero overlap!
   addBox(0.602, 1.482, -1.25, 0.958, 2.68, 0.98, steelMat);
-  // Entry concrete threshold landing slab
+  // Entry concrete threshold landing slab + exterior rear concrete shear wall behind entry foyer (-Z)
   addBox(0.24, 0.16, -0.95, 1.28, 0.30, 1.22, concreteMat);
+  addBox(0.28, 0.302, -1.25, 1.20, 1.478, -0.884, darkConcreteMat);
   // Warm glowing recessed entry foyer walls & ceiling (cleanly inset from entry portal frame)
   addBox(0.32, 0.302, -0.88, 1.18, 1.398, -0.72, interiorWallMat, false, true);
   addBox(0.32, 0.302, -0.718, 0.378, 1.398, 0.88, interiorWallMat, false, true);
