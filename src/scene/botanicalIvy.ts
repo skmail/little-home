@@ -194,7 +194,7 @@ export function createBotanicalIvyLeafMaterial(
     vertexColors: true,
     side: THREE.DoubleSide,
   }));
-  applyWindSway(ivyLeafMat, { amplitude: 0.014, flutter: 1.85, canopyMode: true });
+  applyWindSway(ivyLeafMat, { amplitude: 0.014, flutter: 1.85, canopyMode: true, pushScale: 1.12 });
   const prevCompile = ivyLeafMat.onBeforeCompile;
   ivyLeafMat.onBeforeCompile = (shader, renderer) => {
     prevCompile(shader, renderer);

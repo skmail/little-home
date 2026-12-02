@@ -1,11 +1,29 @@
 import * as THREE from 'three';
 import { getTerrainHeight } from './scene/terrain';
 import { SCENE_PARAMS, type SceneVariant } from './scene/params';
+import { WIND_UNIFORMS } from './scene/wind';
+
+export type FoliageType = 'grass' | 'fern' | 'flower' | 'reed' | 'bush' | 'pine';
+
+export interface FoliageBrushContact {
+  grass: number;
+  fern: number;
+  flower: number;
+  reed: number;
+  bush: number;
+  pine: number;
+  /** Horizontal walking speed in world units/s. */
+  speed: number;
+  posX: number;
+  posY: number;
+  posZ: number;
+}
 
 export interface FirstPersonHandle {
   update: (dt: number) => void;
   reset: () => void;
   isPointerLocked: () => boolean;
+  getFoliageContact: () => FoliageBrushContact;
   getState: () => {
     x: number;
     y: number;
@@ -15,6 +33,8 @@ export interface FirstPersonHandle {
     grounded: boolean;
     colliderTriangles: number;
     colliderCylinders: number;
+    foliageIndexed: number;
+    foliageContact: FoliageBrushContact;
   };
   /** Test helper: simulate movement inputs for one physics tick (used by automated collision tests). */
   stepInput: (dt: number, input: { forward?: number; right?: number; sprint?: boolean; jump?: boolean }) => void;
@@ -55,7 +75,7 @@ const GRAVITY = 9.2;
 const ISLAND_WALK_RADIUS = SCENE_PARAMS.island.radius - 0.26;
 
 const SKIP_SUBTREE_RE =
-  /ivy|foliage|grass|flower|fern|shrub|bush|cloud|bird|butterfly|firefly|smoke|mist|water|foam|backdrop|sky|table|plate|shadow|cattail|reed|lily|mushroom|sheep|sunbeam|particle|spray|eddy|brook|stream|pour|moss|skirt|lip|root|clod|hen_|rabbit/i;
+  /ivy|foliage|grass|flower|fern|shrub|bush|pine|spire|cloud|bird|butterfly|firefly|smoke|mist|water|foam|backdrop|sky|table|plate|shadow|cattail|reed|lily|mushroom|sheep|sunbeam|particle|spray|eddy|brook|stream|pour|moss|skirt|lip|root|clod|hen_|rabbit/i;
 
 const INSTANCED_CYL_RE =
   /treeTrunks|waterfallWetBoulders|riverbankStones|millTailraceRocks|cooperedBarrels|firewoodStack|castleRubble/i;
@@ -603,6 +623,133 @@ class ColliderWorld {
   }
 }
 
+interface FoliagePoint {
+  x: number;
+  y: number;
+  z: number;
+  r: number;
+  h: number;
+  kind: 0 | 1 | 2 | 3 | 4 | 5; // 0:grass 1:fern 2:flower 3:reed 4:bush 5:pine
+}
+
+const FOLIAGE_MESH_KIND: Array<{ re: RegExp; kind: FoliagePoint['kind']; radius: number; vertHalf: number; yOff: number }> = [
+  { re: /^grassTufts$/i, kind: 0, radius: 0.42, vertHalf: 0.45, yOff: 0.08 },
+  { re: /^fernRosettes$/i, kind: 1, radius: 0.64, vertHalf: 0.52, yOff: 0.16 },
+  { re: /^wildflowerStems$|^wildflowerSpires$/i, kind: 2, radius: 0.48, vertHalf: 0.50, yOff: 0.14 },
+  { re: /^riverbankReedsAndCattails$/i, kind: 3, radius: 0.62, vertHalf: 0.65, yOff: 0.24 },
+  { re: /^bushFoliage$/i, kind: 4, radius: 0.66, vertHalf: 0.68, yOff: 0.0 },
+  { re: /^pineBoughs$/i, kind: 5, radius: 0.88, vertHalf: 0.72, yOff: -0.06 },
+];
+
+/**
+ * Spatial-hashed botanical proximity sensor built once from the live instanced vegetation meshes.
+ * Reports per-type contact density (0..1) in O(1) time with zero per-frame allocations so audio foley
+ * can layer distinct rustles for grass, ferns, flowers, reeds, leafy bushes, and spruce boughs.
+ */
+class FoliageSensor {
+  private readonly pts: FoliagePoint[] = [];
+  private readonly grid = new Map<number, number[]>();
+  private readonly cellSize = 0.92;
+
+  constructor(scene: THREE.Scene) {
+    scene.updateMatrixWorld(true);
+    const instMat = new THREE.Matrix4();
+    const worldMat = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    const scl = new THREE.Vector3();
+
+    scene.traverse((obj) => {
+      if (!(obj instanceof THREE.InstancedMesh) || !obj.visible || !obj.name) return;
+      const spec = FOLIAGE_MESH_KIND.find((s) => s.re.test(obj.name));
+      if (!spec) return;
+
+      for (let i = 0; i < obj.count; i++) {
+        obj.getMatrixAt(i, instMat);
+        worldMat.multiplyMatrices(obj.matrixWorld, instMat);
+        worldMat.decompose(pos, quat, scl);
+        const avgS = Math.max(0.45, Math.min(2.2, (Math.abs(scl.x) + Math.abs(scl.z)) * 0.5));
+        const r = spec.radius * Math.min(1.65, Math.sqrt(avgS));
+        const idx = this.pts.length;
+        this.pts.push({
+          x: pos.x,
+          y: pos.y + spec.yOff * avgS,
+          z: pos.z,
+          r,
+          h: spec.vertHalf,
+          kind: spec.kind,
+        });
+        const ix = Math.floor(pos.x / this.cellSize);
+        const iz = Math.floor(pos.z / this.cellSize);
+        const key = this.cellKey(ix, iz);
+        let bucket = this.grid.get(key);
+        if (!bucket) {
+          bucket = [];
+          this.grid.set(key, bucket);
+        }
+        bucket.push(idx);
+      }
+    });
+  }
+
+  get count(): number {
+    return this.pts.length;
+  }
+
+  private cellKey(ix: number, iz: number): number {
+    return ((ix + 4096) & 0x1fff) | (((iz + 4096) & 0x1fff) << 13);
+  }
+
+  sample(x: number, torsoY: number, z: number, out: FoliageBrushContact): void {
+    let g = 0;
+    let fe = 0;
+    let fl = 0;
+    let re = 0;
+    let bu = 0;
+    let pi = 0;
+
+    const ix0 = Math.floor((x - 1.05) / this.cellSize);
+    const ix1 = Math.floor((x + 1.05) / this.cellSize);
+    const iz0 = Math.floor((z - 1.05) / this.cellSize);
+    const iz1 = Math.floor((z + 1.05) / this.cellSize);
+
+    for (let ix = ix0; ix <= ix1; ix++) {
+      for (let iz = iz0; iz <= iz1; iz++) {
+        const bucket = this.grid.get(this.cellKey(ix, iz));
+        if (!bucket) continue;
+        for (let bi = 0; bi < bucket.length; bi++) {
+          const p = this.pts[bucket[bi]];
+          const dy = Math.abs(p.y - torsoY);
+          if (dy > p.h) continue;
+          const dx = p.x - x;
+          const dz = p.z - z;
+          const dSq = dx * dx + dz * dz;
+          const rSq = p.r * p.r;
+          if (dSq >= rSq) continue;
+          const d = Math.sqrt(dSq);
+          const w = (1 - d / p.r) * (1 - dy / p.h);
+          switch (p.kind) {
+            case 0: g += w * 0.55; break;
+            case 1: fe += w * 0.85; break;
+            case 2: fl += w * 0.65; break;
+            case 3: re += w * 0.90; break;
+            case 4: bu += w * 0.42; break;
+            case 5: pi += w * 0.52; break;
+          }
+        }
+      }
+    }
+
+    // Soft saturating knee (1 - e^-x) so dense clusters feel rich without harsh clipping
+    out.grass = 1 - Math.exp(-g);
+    out.fern = 1 - Math.exp(-fe);
+    out.flower = 1 - Math.exp(-fl);
+    out.reed = 1 - Math.exp(-re);
+    out.bush = 1 - Math.exp(-bu);
+    out.pine = 1 - Math.exp(-pi);
+  }
+}
+
 export function createFirstPersonController(
   scene: THREE.Scene,
   camera: THREE.PerspectiveCamera,
@@ -611,6 +758,7 @@ export function createFirstPersonController(
   opts: { isCapture?: boolean; onUserInteract?: () => void } = {}
 ): FirstPersonHandle {
   const colliders = new ColliderWorld(scene);
+  const foliageSensor = new FoliageSensor(scene);
 
   // Switch camera to natural crisp first-person optics
   camera.fov = 62;
@@ -626,6 +774,20 @@ export function createFirstPersonController(
       : { x: 1.95, y: 1.56, z: 2.34, yaw: 1.30, pitch: 0.04 }; // On stone arch bridge looking toward watermill, rocking-chair villager & cottages
 
   const feetPos = new THREE.Vector3();
+  const prevFeetPos = new THREE.Vector3();
+  const smoothVel = new THREE.Vector3();
+  const foliageContact: FoliageBrushContact = {
+    grass: 0,
+    fern: 0,
+    flower: 0,
+    reed: 0,
+    bush: 0,
+    pine: 0,
+    speed: 0,
+    posX: 0,
+    posY: 0,
+    posZ: 0,
+  };
   let velY = 0;
   let yaw = spawn.yaw;
   let pitch = spawn.pitch;
@@ -633,6 +795,21 @@ export function createFirstPersonController(
   let smoothEyeY = 0;
   let bobPhase = 0;
   let bobAmount = 0;
+
+  const syncFoliageUniformsImmediate = () => {
+    const torsoY = feetPos.y + 0.30;
+    WIND_UNIFORMS.uPlayerActive.value = 1.0;
+    WIND_UNIFORMS.uPlayerPos.value.set(feetPos.x, torsoY, feetPos.z);
+    WIND_UNIFORMS.uPlayerTrailPos.value.set(feetPos.x, torsoY, feetPos.z);
+    WIND_UNIFORMS.uPlayerVel.value.set(0, 0, 0);
+    prevFeetPos.copy(feetPos);
+    smoothVel.set(0, 0, 0);
+    foliageSensor.sample(feetPos.x, torsoY, feetPos.z, foliageContact);
+    foliageContact.speed = 0;
+    foliageContact.posX = feetPos.x;
+    foliageContact.posY = torsoY;
+    foliageContact.posZ = feetPos.z;
+  };
 
   const reset = () => {
     const startGround = colliders.sampleFloorY(spawn.x, spawn.z, spawn.y, 0.35);
@@ -645,6 +822,7 @@ export function createFirstPersonController(
     smoothEyeY = feetPos.y + EYE_HEIGHT_STAND;
     bobPhase = 0;
     bobAmount = 0;
+    syncFoliageUniformsImmediate();
     applyCameraPose();
   };
 
@@ -865,6 +1043,28 @@ export function createFirstPersonController(
       bobPhase += safeDt * (sprint ? 6.6 : 4.8);
     }
 
+    // Update GPU foliage push-away uniforms + lagging elastic wake + botanical proximity sensor!
+    const actualVx = (feetPos.x - prevFeetPos.x) / safeDt;
+    const actualVz = (feetPos.z - prevFeetPos.z) / safeDt;
+    prevFeetPos.copy(feetPos);
+    const velLerp = 1 - Math.exp(-safeDt * 12.0);
+    smoothVel.x += (actualVx - smoothVel.x) * velLerp;
+    smoothVel.z += (actualVz - smoothVel.z) * velLerp;
+    const horizSpeed = Math.hypot(smoothVel.x, smoothVel.z);
+
+    const torsoY = feetPos.y + (crouch ? 0.22 : 0.30);
+    WIND_UNIFORMS.uPlayerActive.value = 1.0;
+    WIND_UNIFORMS.uPlayerPos.value.set(feetPos.x, torsoY, feetPos.z);
+    const trailLerp = 1 - Math.exp(-safeDt * 4.2);
+    WIND_UNIFORMS.uPlayerTrailPos.value.lerp(WIND_UNIFORMS.uPlayerPos.value, trailLerp);
+    WIND_UNIFORMS.uPlayerVel.value.set(smoothVel.x, horizSpeed, smoothVel.z);
+
+    foliageSensor.sample(feetPos.x, torsoY, feetPos.z, foliageContact);
+    foliageContact.speed = horizSpeed;
+    foliageContact.posX = feetPos.x;
+    foliageContact.posY = torsoY;
+    foliageContact.posZ = feetPos.z;
+
     applyCameraPose();
   };
 
@@ -885,6 +1085,7 @@ export function createFirstPersonController(
     },
     reset,
     isPointerLocked: () => pointerLocked,
+    getFoliageContact: () => foliageContact,
     getState: () => ({
       x: +feetPos.x.toFixed(4),
       y: +feetPos.y.toFixed(4),
@@ -894,6 +1095,19 @@ export function createFirstPersonController(
       grounded,
       colliderTriangles: colliders.triangleCount,
       colliderCylinders: colliders.cylinderCount,
+      foliageIndexed: foliageSensor.count,
+      foliageContact: {
+        grass: +foliageContact.grass.toFixed(3),
+        fern: +foliageContact.fern.toFixed(3),
+        flower: +foliageContact.flower.toFixed(3),
+        reed: +foliageContact.reed.toFixed(3),
+        bush: +foliageContact.bush.toFixed(3),
+        pine: +foliageContact.pine.toFixed(3),
+        speed: +foliageContact.speed.toFixed(3),
+        posX: +foliageContact.posX.toFixed(3),
+        posY: +foliageContact.posY.toFixed(3),
+        posZ: +foliageContact.posZ.toFixed(3),
+      },
     }),
     stepInput: (dt, input) => {
       stepPhysics(
@@ -912,9 +1126,14 @@ export function createFirstPersonController(
       if (typeof newYaw === 'number') yaw = newYaw;
       if (typeof newPitch === 'number') pitch = newPitch;
       smoothEyeY = feetPos.y + EYE_HEIGHT_STAND;
+      syncFoliageUniformsImmediate();
       applyCameraPose();
     },
     dispose: () => {
+      WIND_UNIFORMS.uPlayerActive.value = 0.0;
+      WIND_UNIFORMS.uPlayerPos.value.set(0, -100, 0);
+      WIND_UNIFORMS.uPlayerTrailPos.value.set(0, -100, 0);
+      WIND_UNIFORMS.uPlayerVel.value.set(0, 0, 0);
       document.removeEventListener('pointerlockchange', onPointerLockChange);
       window.removeEventListener('mousemove', onMouseMove);
       domElement.removeEventListener('pointerdown', onPointerDown);

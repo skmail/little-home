@@ -806,7 +806,7 @@ export function buildVegetation(
       alphaToCoverage: true,
       side: THREE.FrontSide,
     })),
-    { amplitude: 0.085, flutter: 0.9, canopyMode: true, translucency: isModern ? 0.24 : 0.12 }
+    { amplitude: 0.085, flutter: 0.9, canopyMode: true, translucency: isModern ? 0.24 : 0.12, pushScale: 0.92 }
   );
 
   // Inner plush evergreen core cone inside each spruce (classic diorama only; modern uses real volumetric double-faced boughs!)
@@ -817,7 +817,7 @@ export function buildVegetation(
         track(new THREE.MeshLambertMaterial({
           color: 0x203014,
         })),
-        { amplitude: 0.075, flutter: 0.65, anchorY: 0.0, heightSpan: 0.90 }
+        { amplitude: 0.075, flutter: 0.65, anchorY: 0.0, heightSpan: 0.90, pushScale: 0.0 }
       )
     : null;
   const coreList: Array<THREE.Matrix4> = [];
@@ -835,7 +835,7 @@ export function buildVegetation(
             color: 0x423121,
           })
     ),
-    { amplitude: 0.048, flutter: 0.55, anchorY: 0.0, heightSpan: 1.0 }
+    { amplitude: 0.048, flutter: 0.55, anchorY: 0.0, heightSpan: 1.0, pushScale: 0.0 }
   );
 
   const pineList: Array<{ mat: THREE.Matrix4; col: THREE.Color }> = [];
@@ -1268,6 +1268,7 @@ export function buildVegetation(
   }
 
   const pineInst = new THREE.InstancedMesh(pineGeo, pineMat, pineList.length);
+  pineInst.name = 'pineBoughs';
   pineInst.castShadow = true;
   pineInst.receiveShadow = true;
   pineList.forEach((b, i) => {
@@ -1279,6 +1280,7 @@ export function buildVegetation(
   scene.add(pineInst);
 
   const foliageInst = new THREE.InstancedMesh(leafSprigGeo, leafSprigMat, foliageSprigs.length);
+  foliageInst.name = 'bushFoliage';
   foliageInst.castShadow = true;
   foliageInst.receiveShadow = true;
   foliageSprigs.forEach((c, i) => {
@@ -1299,7 +1301,7 @@ export function buildVegetation(
       vertexColors: true,
       side: THREE.DoubleSide,
     })),
-    { amplitude: 0.052, flutter: 1.55, anchorY: 0.0, heightSpan: 0.16, translucency: 0.22 }
+    { amplitude: 0.052, flutter: 1.55, anchorY: 0.0, heightSpan: 0.16, translucency: 0.22, pushScale: 1.08 }
   );
   const grassList: Array<{ mat: THREE.Matrix4; col: THREE.Color }> = [];
   for (let i = 0; i < 1150; i++) {
@@ -1338,6 +1340,7 @@ export function buildVegetation(
     });
   }
   const grassInst = new THREE.InstancedMesh(grassGeo, grassMat, grassList.length);
+  grassInst.name = 'grassTufts';
   grassList.forEach((g, i) => {
     grassInst.setMatrixAt(i, g.mat);
     grassInst.setColorAt(i, g.col);
@@ -1357,7 +1360,7 @@ export function buildVegetation(
       alphaToCoverage: true,
       side: THREE.DoubleSide,
     })),
-    { amplitude: 0.048, flutter: 1.15, anchorY: 0.0, heightSpan: 0.28, translucency: 0.26 }
+    { amplitude: 0.048, flutter: 1.15, anchorY: 0.0, heightSpan: 0.28, translucency: 0.26, pushScale: 1.28 }
   );
   const fernList: Array<{ mat: THREE.Matrix4; col: THREE.Color }> = [];
   const heroFerns: Array<[number, number, number, number]> = [
@@ -1435,7 +1438,7 @@ export function buildVegetation(
       color: 0x3b581e,
       side: THREE.DoubleSide,
     })),
-    { amplitude: 0.046, flutter: 1.45, anchorY: 0.0, heightSpan: 0.26 }
+    { amplitude: 0.046, flutter: 1.45, anchorY: 0.0, heightSpan: 0.26, pushScale: 1.15 }
   );
 
   const flowerPetalMat = applyWindSway(
@@ -1444,7 +1447,7 @@ export function buildVegetation(
       vertexColors: true,
       side: THREE.DoubleSide,
     })),
-    { amplitude: 0.046, flutter: 1.45, anchorY: 0.0, heightSpan: 0.26, translucency: 0.16 }
+    { amplitude: 0.046, flutter: 1.45, anchorY: 0.0, heightSpan: 0.26, translucency: 0.16, pushScale: 1.15 }
   );
 
   const flowerList: Array<{ mat: THREE.Matrix4; col: THREE.Color }> = [];
@@ -1524,7 +1527,7 @@ export function buildVegetation(
       color: 0xffffff,
       vertexColors: true,
     })),
-    { amplitude: 0.056, flutter: 1.4, anchorY: 0.0, heightSpan: 0.34, translucency: 0.18 }
+    { amplitude: 0.056, flutter: 1.4, anchorY: 0.0, heightSpan: 0.34, translucency: 0.18, pushScale: 1.18 }
   );
   const spireList: Array<{ mat: THREE.Matrix4; col: THREE.Color }> = [];
   const spireZones: Array<[number, number, number, number, number[]]> = [
@@ -1574,7 +1577,7 @@ export function buildVegetation(
       vertexColors: true,
       side: THREE.FrontSide,
     })),
-    { amplitude: 0.064, flutter: 1.35, anchorY: 0.0, heightSpan: 0.45, translucency: 0.20 }
+    { amplitude: 0.064, flutter: 1.35, anchorY: 0.0, heightSpan: 0.45, translucency: 0.20, pushScale: 1.24 }
   );
   const reedList: Array<{ mat: THREE.Matrix4; col: THREE.Color }> = [];
   for (let i = 0; i < 420 && reedList.length < 92; i++) {

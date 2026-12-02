@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { LAYOUT } from './layout';
 import type { ControlMode, SceneVariant } from './params';
 import { WIND_UNIFORMS } from './wind';
+import type { FoliageBrushContact } from '../firstPerson';
 import {
   float32ToMonoAudioBuffer,
   float32ToStereoAudioBuffer,
@@ -37,6 +38,8 @@ export interface SpatialAudioSystem {
   getContext: () => AudioContext | null;
   /** `nightBlend` is the scene's 0 (day) .. 1 (night) blend, so audio follows the visual transition. */
   update: (camera: THREE.Camera, time: number, dt: number, nightBlend: number) => void;
+  /** First-person walker foliage push-through foley (per botanical type: grass, fern, flower, reed, bush, pine). */
+  updateFoliageBrush: (contact: FoliageBrushContact, time: number, dt: number) => void;
   dispose: () => void;
 }
 
@@ -140,6 +143,31 @@ export function createSpatialAudio(
   let birdSkySpatial: SpatialSource | null = null;
   let birdForestSpatial: SpatialSource | null = null;
   let birdCastleSpatial: SpatialSource | null = null;
+
+  // First-person per-type botanical brush foley voices (only constructed when isWalker)
+  interface FoliageVoice {
+    gain: GainNode;
+    filter: BiquadFilterNode;
+    baseFreq: number;
+    maxGain: number;
+  }
+  let foliageBus: GainNode | null = null;
+  let foliageVoices: {
+    grass: FoliageVoice;
+    fern: FoliageVoice;
+    flower: FoliageVoice;
+    reed: FoliageVoice;
+    bush: FoliageVoice;
+    pine: FoliageVoice;
+    pineBody: FoliageVoice;
+  } | null = null;
+  let brushStridePhase = 0;
+  let nextBushTwig = 0;
+  let nextFernWhip = 0;
+  let nextReedClack = 0;
+  let nextPineFlex = 0;
+  let nextFlowerTick = 0;
+  let panSideToggle = 1;
 
   // Event timers (anchored cleanly to actual `time` on first active update frame!)
   let timersPrimed = false;
@@ -936,6 +964,61 @@ export function createSpatialAudio(
       reverbSend: 0.34,
       nightGain: 0, // roosting
     });
+
+    // --- 9. FIRST-PERSON PER-TYPE VEGETATION BRUSH FOLEY (6 distinct botanical voices!) ---
+    if (isWalker && dryBus && wetBus) {
+      foliageBus = audioCtx.createGain();
+      foliageBus.gain.value = 1.0;
+      const folDry = audioCtx.createGain();
+      folDry.gain.value = 0.92;
+      const folWet = audioCtx.createGain();
+      folWet.gain.value = 0.14;
+      foliageBus.connect(folDry);
+      folDry.connect(dryBus);
+      foliageBus.connect(folWet);
+      folWet.connect(wetBus);
+
+      const makeBrushBed = (
+        buf: AudioBuffer,
+        rate: number,
+        offset: number,
+        bpFreq: number,
+        bpQ: number,
+        hpFreq: number,
+        maxGain: number
+      ): FoliageVoice => {
+        const hp = audioCtx.createBiquadFilter();
+        hp.type = 'highpass';
+        hp.frequency.value = hpFreq;
+        const bp = audioCtx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.value = bpFreq;
+        bp.Q.value = bpQ;
+        const g = audioCtx.createGain();
+        g.gain.value = 0.0001;
+        hp.connect(bp);
+        bp.connect(g);
+        g.connect(foliageBus!);
+        startLoop(audioCtx, buf, offset, hp, rate);
+        return { gain: g, filter: bp, baseFreq: bpFreq, maxGain };
+      };
+
+      foliageVoices = {
+        // Silky meadow grass blades swishing at ankle/shin level
+        grass: makeBrushBed(buffers.leafRustle, 1.36, 0.3, 2850, 0.92, 1150, 0.32),
+        // Wide leathery woodland fern fronds sweeping past
+        fern: makeBrushBed(buffers.leafRustle, 0.84, 1.7, 1080, 0.85, 340, 0.44),
+        // Delicate wildflower petals & light dry stems
+        flower: makeBrushBed(buffers.leafRustle, 1.72, 2.9, 4300, 1.45, 2200, 0.24),
+        // Dry hollow riverbank reeds & cattail stalks
+        reed: makeBrushBed(buffers.crackleNoise, 1.10, 0.9, 1650, 1.85, 620, 0.36),
+        // Dense leafy shrubs & overhanging deciduous limbs
+        bush: makeBrushBed(buffers.leafRustle, 0.98, 3.6, 1420, 0.72, 380, 0.46),
+        // Prickly spruce/pine needle bristle + deeper springy evergreen bough body
+        pine: makeBrushBed(buffers.leafRustle, 1.48, 4.4, 3250, 1.25, 1300, 0.38),
+        pineBody: makeBrushBed(buffers.pineWhisper, 1.15, 2.1, 440, 1.75, 140, 0.34),
+      };
+    }
   }
 
   let preparePromise: Promise<void> | null = null;
@@ -1210,6 +1293,179 @@ export function createSpatialAudio(
     }
   }
 
+  /** Triggers a short stereo-panned tactile botanical foley transient (twig snap, reed clack, fern whip, pine bough flex). */
+  function triggerFoliageImpulse(
+    kind: 'fern' | 'reed' | 'bush' | 'pine' | 'flower',
+    strength: number
+  ): void {
+    if (!ctx || !foliageBus || !buffers) return;
+    const t0 = ctx.currentTime;
+    panSideToggle = -panSideToggle;
+    const pan = ctx.createStereoPanner();
+    pan.pan.value = panSideToggle * (0.24 + nextRand() * 0.28);
+    pan.connect(foliageBus);
+
+    const amp = Math.max(0.04, Math.min(1.0, strength));
+
+    if (kind === 'fern') {
+      // Elastic leathery frond sweep-and-whip chirp
+      const src = ctx.createBufferSource();
+      src.buffer = buffers.leafRustle;
+      src.playbackRate.value = 0.88 + nextRand() * 0.28;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.value = 1.8;
+      bp.frequency.setValueAtTime(1550 + nextRand() * 350, t0);
+      bp.frequency.exponentialRampToValueAtTime(680, t0 + 0.13);
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, t0);
+      env.gain.linearRampToValueAtTime(0.28 * amp, t0 + 0.022);
+      env.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.16);
+      src.connect(bp);
+      bp.connect(env);
+      env.connect(pan);
+      src.start(t0, nextRand() * Math.max(0.1, buffers.leafRustle.duration - 0.25), 0.18);
+    } else if (kind === 'reed') {
+      // Hollow woody cattail/sedge stalks knocking together (dual high-Q resonant clicks)
+      const freqs = [880 + nextRand() * 190, 1420 + nextRand() * 280];
+      for (let i = 0; i < freqs.length; i++) {
+        const dtOff = i * (0.018 + nextRand() * 0.028);
+        const osc = ctx.createOscillator();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freqs[i], t0 + dtOff);
+        osc.frequency.exponentialRampToValueAtTime(freqs[i] * 0.72, t0 + dtOff + 0.045);
+        const bp = ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.value = freqs[i];
+        bp.Q.value = 5.5;
+        const env = ctx.createGain();
+        env.gain.setValueAtTime(0.0001, t0 + dtOff);
+        env.gain.linearRampToValueAtTime(0.13 * amp, t0 + dtOff + 0.004);
+        env.gain.exponentialRampToValueAtTime(0.0001, t0 + dtOff + 0.055);
+        osc.connect(bp);
+        bp.connect(env);
+        env.connect(pan);
+        osc.start(t0 + dtOff);
+        osc.stop(t0 + dtOff + 0.065);
+      }
+    } else if (kind === 'bush') {
+      // Crisp tiny dry twig crackle + leafy burst
+      const src = ctx.createBufferSource();
+      src.buffer = buffers.crackleNoise;
+      src.playbackRate.value = 0.9 + nextRand() * 0.45;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 2150 + nextRand() * 900;
+      bp.Q.value = 2.4;
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, t0);
+      env.gain.linearRampToValueAtTime(0.24 * amp, t0 + 0.005);
+      env.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.055);
+      src.connect(bp);
+      bp.connect(env);
+      env.connect(pan);
+      src.start(t0, nextRand() * Math.max(0.1, buffers.crackleNoise.duration - 0.12), 0.07);
+    } else if (kind === 'pine') {
+      // Springy resinous spruce bough flex (warm woody low-mid thump + dry needle shush)
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(240 + nextRand() * 55, t0);
+      osc.frequency.exponentialRampToValueAtTime(145, t0 + 0.12);
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, t0);
+      env.gain.linearRampToValueAtTime(0.11 * amp, t0 + 0.012);
+      env.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.14);
+      osc.connect(env);
+      env.connect(pan);
+      osc.start(t0);
+      osc.stop(t0 + 0.15);
+
+      const src = ctx.createBufferSource();
+      src.buffer = buffers.leafRustle;
+      src.playbackRate.value = 1.45 + nextRand() * 0.25;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 3400 + nextRand() * 700;
+      bp.Q.value = 1.6;
+      const nEnv = ctx.createGain();
+      nEnv.gain.setValueAtTime(0.0001, t0);
+      nEnv.gain.linearRampToValueAtTime(0.22 * amp, t0 + 0.025);
+      nEnv.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.16);
+      src.connect(bp);
+      bp.connect(nEnv);
+      nEnv.connect(pan);
+      src.start(t0, nextRand() * Math.max(0.1, buffers.leafRustle.duration - 0.25), 0.18);
+    } else {
+      // Delicate light petal / dry wildflower stem whisper tickle
+      const src = ctx.createBufferSource();
+      src.buffer = buffers.leafRustle;
+      src.playbackRate.value = 1.85 + nextRand() * 0.35;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 4600 + nextRand() * 1100;
+      bp.Q.value = 2.2;
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, t0);
+      env.gain.linearRampToValueAtTime(0.14 * amp, t0 + 0.014);
+      env.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.09);
+      src.connect(bp);
+      bp.connect(env);
+      env.connect(pan);
+      src.start(t0, nextRand() * Math.max(0.1, buffers.leafRustle.duration - 0.16), 0.10);
+    }
+  }
+
+  function updateFoliageBrush(contact: FoliageBrushContact, time: number, dt: number): void {
+    if (!started || !ctx || ctx.state !== 'running' || muted || !foliageVoices) return;
+    const now = ctx.currentTime;
+    const spd = contact.speed;
+    // Smooth speed factor: completely silent when standing still, lively when walking/sprinting!
+    const speedFactor = spd < 0.05 ? 0 : Math.min(1.35, Math.pow(spd / 1.35, 0.85));
+
+    // Rhythmic foot-stride cadence modulates grass & flower brush naturally like footsteps parting blades
+    brushStridePhase += Math.min(0.05, Math.max(0, dt)) * spd * 4.4;
+    const strideMod = 0.62 + 0.38 * Math.abs(Math.sin(brushStridePhase));
+
+    const driveVoice = (v: FoliageVoice, density: number, cadence: number) => {
+      const target = Math.max(0.0001, density * speedFactor * cadence * v.maxGain);
+      const tau = target > v.gain.gain.value ? 0.055 : 0.20; // crisp push attack, soft elastic rebound release
+      v.gain.gain.setTargetAtTime(target, now, tau);
+      v.filter.frequency.setTargetAtTime(v.baseFreq * (0.88 + speedFactor * 0.34), now, 0.09);
+    };
+
+    driveVoice(foliageVoices.grass, contact.grass, strideMod);
+    driveVoice(foliageVoices.fern, contact.fern, 0.78 + 0.22 * strideMod);
+    driveVoice(foliageVoices.flower, contact.flower, strideMod);
+    driveVoice(foliageVoices.reed, contact.reed, 0.72 + 0.28 * strideMod);
+    driveVoice(foliageVoices.bush, contact.bush, 0.85 + 0.15 * strideMod);
+    driveVoice(foliageVoices.pine, contact.pine, 0.88 + 0.12 * strideMod);
+    driveVoice(foliageVoices.pineBody, contact.pine, 0.90 + 0.10 * strideMod);
+
+    // Rate-limited tactile transient accents per botanical type while actively brushing through!
+    if (speedFactor > 0.18) {
+      if (contact.fern > 0.22 && time >= nextFernWhip) {
+        triggerFoliageImpulse('fern', contact.fern * speedFactor);
+        nextFernWhip = time + (0.28 + nextRand() * 0.26) / Math.max(0.6, speedFactor);
+      }
+      if (contact.reed > 0.20 && time >= nextReedClack) {
+        triggerFoliageImpulse('reed', contact.reed * speedFactor);
+        nextReedClack = time + (0.22 + nextRand() * 0.24) / Math.max(0.6, speedFactor);
+      }
+      if (contact.bush > 0.24 && time >= nextBushTwig) {
+        triggerFoliageImpulse('bush', contact.bush * speedFactor);
+        nextBushTwig = time + (0.34 + nextRand() * 0.42) / Math.max(0.6, speedFactor);
+      }
+      if (contact.pine > 0.22 && time >= nextPineFlex) {
+        triggerFoliageImpulse('pine', contact.pine * speedFactor);
+        nextPineFlex = time + (0.36 + nextRand() * 0.38) / Math.max(0.6, speedFactor);
+      }
+      if (contact.flower > 0.25 && time >= nextFlowerTick) {
+        triggerFoliageImpulse('flower', contact.flower * speedFactor);
+        nextFlowerTick = time + (0.30 + nextRand() * 0.32) / Math.max(0.6, speedFactor);
+      }
+    }
+  }
+
   function dispose(): void {
     disposed = true;
     for (const n of runningNodes) {
@@ -1219,6 +1475,8 @@ export function createSpatialAudio(
     sources.length = 0;
     treeGroves.length = 0;
     sheepPastures.length = 0;
+    foliageVoices = null;
+    foliageBus = null;
     if (ctx) {
       void ctx.close();
       ctx = null;
@@ -1233,6 +1491,7 @@ export function createSpatialAudio(
     isStarted: () => started,
     getContext: () => ctx,
     update,
+    updateFoliageBrush,
     dispose,
   };
 }
