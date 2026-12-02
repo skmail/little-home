@@ -103,12 +103,60 @@ function sampleWeatheringRamp(t: number): [number, number, number] {
 }
 
 /**
- * Generates painterly, finely-mottled 768x768 wrap-seamless retro rocket fuselage PBR maps
- * (albedo + subtle Sobel normalMap + roughnessMap + metalnessMap):
- *   - Weathered chalky dove-white/grey painted plates with fine multi-frequency stippled patina,
- *     organic vertical charcoal/slate rain-grime streaks, and earthy smoky-umber rust washes
- *   - Oxidized satin-pewter nose cone above v = 0.842 with soft smoky-rust blush at tip & collar seam
- *   - Subtle vertical plate seams & gentle micro-relief so cylindrical studio shading looks tactile & handcrafted
+ * True tileable periodic 2D value-noise FBM (wraps seamlessly at integer periodX in X).
+ * Gives exact 1:1 isotropic physical-meter detail all around a 360° cylinder with ZERO stretching or polar smearing!
+ */
+function periodicHash2(ix: number, iy: number, periodX: number, seed: number): number {
+  const wx = ((ix % periodX) + periodX) % periodX;
+  let h = (wx * 374761393 + iy * 668265263 + seed * 1442695041) | 0;
+  h = ((h ^ (h >>> 13)) * 1274126177) | 0;
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+function periodicValue2D(x: number, y: number, periodX: number, seed: number): number {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const fx = x - ix;
+  const fy = y - iy;
+  const sx = fx * fx * (3 - 2 * fx);
+  const sy = fy * fy * (3 - 2 * fy);
+  const v00 = periodicHash2(ix, iy, periodX, seed);
+  const v10 = periodicHash2(ix + 1, iy, periodX, seed);
+  const v01 = periodicHash2(ix, iy + 1, periodX, seed);
+  const v11 = periodicHash2(ix + 1, iy + 1, periodX, seed);
+  return (v00 + (v10 - v00) * sx) + ((v01 + (v11 - v01) * sx) - (v00 + (v10 - v00) * sx)) * sy;
+}
+
+function periodicFbm2D(
+  u: number,
+  yMeters: number,
+  basePeriodU: number,
+  metersPerCycle: number,
+  octaves: number,
+  seed: number
+): number {
+  let sum = 0;
+  let amp = 0.5;
+  let norm = 0;
+  let pU = Math.max(1, Math.round(basePeriodU));
+  let freqY = 1.0 / Math.max(0.05, metersPerCycle);
+  for (let o = 0; o < octaves; o++) {
+    sum += periodicValue2D(u * pU, yMeters * freqY, pU, seed + o * 97) * amp;
+    norm += amp;
+    amp *= 0.52;
+    pU *= 2;
+    freqY *= 2;
+  }
+  return sum / norm;
+}
+
+/**
+ * Generates crisp, 1024x1024 wrap-seamless ISOTROPIC retro rocket fuselage PBR maps
+ * (albedo + tactile Sobel normalMap + roughnessMap + metalnessMap):
+ *   - True physical-meter isotropic periodic FBM (ZERO vertical stretching or blurry smearing!)
+ *   - Organically chipped weathered dove-white/grey enamel paint with crisp flaked rust boundaries
+ *   - Tactile micro-pitted smoky chestnut-umber iron oxide + fine mineral speckle & soft rain patina
+ *   - Oxidized satin-pewter nose cone above v = 0.842 with crisp pitted collar & tip rust
  */
 function createRocketHullTextures(
   track: <T extends { dispose: () => void }>(obj: T) => T
@@ -118,8 +166,8 @@ function createRocketHullTextures(
   roughnessMap: THREE.CanvasTexture;
   metalnessMap: THREE.CanvasTexture;
 } {
-  const W = 768;
-  const H = 768;
+  const W = 1024;
+  const H = 1024;
   const makeC = () => {
     const c = document.createElement('canvas');
     c.width = W;
@@ -134,104 +182,118 @@ function createRocketHullTextures(
 
   const ringVs = [0.18, 0.42, 0.65, 0.842];
   const strakeCount = 8;
+  const circM = Math.PI * 2 * 1.12; // ~7.04 m circumference
+  const heightM = ROCKET_TOTAL_HEIGHT; // 5.95 m height
 
   for (let py = 0; py < H; py++) {
     const v = 1.0 - py / (H - 1); // v=1 top nose tip, v=0 base
-    const isNoseCone = smoothstep(0.826, 0.858, v);
+    const yM = v * heightM;
+    const isNoseCone = smoothstep(0.832, 0.852, v);
 
     let minRingD = 1.0;
     let ringDrip = 0.0;
     for (const rv of ringVs) {
       const d = Math.abs(v - rv);
       if (d < minRingD) minRingD = d;
-      if (v < rv && rv - v < 0.11) {
-        ringDrip = Math.max(ringDrip, Math.pow(1.0 - (rv - v) / 0.11, 2.0));
+      if (v < rv && rv - v < 0.095) {
+        ringDrip = Math.max(ringDrip, Math.pow(1.0 - (rv - v) / 0.095, 1.9));
       }
     }
-    const hSeam = 1.0 - smoothstep(0.0, 0.0028, minRingD);
+    const hSeam = 1.0 - smoothstep(0.0, 0.0022, minRingD);
 
     for (let px = 0; px < W; px++) {
       const u = px / W;
-      const ang = u * Math.PI * 2;
-      const cx = Math.cos(ang);
-      const cz = Math.sin(ang);
 
-      // Multi-frequency domain-warped mottling + vertical rain streaks + fine mineral stipple
-      const warpX = fbm2D(cx * 2.4 + 1.1, cz * 2.4 + v * 3.8, 3, 179) * 0.36;
-      const warpY = fbm2D(cx * 2.4 - 2.7, cz * 2.4 + v * 3.8 + 4.3, 3, 223) * 0.32;
-      const nCloud = fbm2D(cx * 3.1 + warpX + 3.7, cz * 3.1 + v * 5.2 + warpY, 4, 307);
-      const nMottle = fbm2D(cx * 8.4 - 1.9 + warpX * 0.6, cz * 8.4 + v * 12.5 + 2.4, 4, 521);
-      const nStreak = fbm2D(cx * 11.5 + 4.2, cz * 11.5 + v * 2.4 - 1.1, 3, 733);
-      const nStipple = fbm2D(cx * 22.0 + 1.2, cz * 22.0 + v * 28.0, 3, 919);
+      // Exact 1:1 physical-meter isotropic multi-scale periodic FBM (ZERO stretching!)
+      const warpU = (periodicFbm2D(u, yM, 6, circM / 6, 3, 179) - 0.5) * 0.055;
+      const warpY = (periodicFbm2D(u + 0.37, yM + 2.1, 6, circM / 6, 3, 223) - 0.5) * 0.38;
+      const uW = ((u + warpU) % 1 + 1) % 1;
+      const yW = yM + warpY;
 
-      // Subtle vertical plate panel seams (whisper-soft irregular patina — never uniform corduroy stripes!)
+      const nMacro = periodicFbm2D(uW, yW, 7, circM / 7, 4, 307);        // ~1.0 m broad patina zones
+      const nMed = periodicFbm2D(uW, yW, 18, circM / 18, 4, 521);        // ~0.39 m flaking rust islands
+      const nChip = periodicFbm2D(u, yM, 42, circM / 42, 3, 733);        // ~0.16 m crisp chipped paint detail
+      const nPits = periodicFbm2D(u, yM, 112, circM / 112, 3, 919);      // ~0.06 m oxidized iron pitting!
+      const nGrit = periodicValue2D(u * 256, yM * (256 / circM), 256, 1217); // ~2.7 cm crisp rust grain!
+      const nStreak = periodicFbm2D(u, yM * 0.32, 24, circM / 24, 3, 641); // gentle natural vertical rain runoff
+
+      // Subtle vertical plate panel seams & crisp horizontal rivet rows
       const strakePhase = (u * strakeCount) % 1.0;
       const vDist = Math.min(strakePhase, 1.0 - strakePhase);
-      const vSeam = (1.0 - smoothstep(0.0, 0.0055, vDist)) * (1.0 - isNoseCone * 0.85);
-      const vSeamGrime =
-        (1.0 - smoothstep(0.0, 0.032, vDist)) *
-        smoothstep(0.38, 0.82, nMottle * 0.6 + nStreak * 0.4) *
-        (1.0 - isNoseCone * 0.78);
+      const vSeam = (1.0 - smoothstep(0.0, 0.0045, vDist)) * (1.0 - isNoseCone * 0.85);
+      const vSeamGrime = (1.0 - smoothstep(0.0, 0.026, vDist)) * smoothstep(0.35, 0.80, nMed) * (1.0 - isNoseCone * 0.78);
       const rivetPhaseU = Math.abs(((u * strakeCount * 8) % 1) - 0.5);
-      const rivetDistV = Math.abs(minRingD - 0.009);
-      const rivet = (1.0 - smoothstep(0.06, 0.16, rivetPhaseU)) * (1.0 - smoothstep(0.001, 0.0032, rivetDistV));
+      const rivetDistV = Math.abs(minRingD - 0.0085);
+      const rivet = (1.0 - smoothstep(0.06, 0.15, rivetPhaseU)) * (1.0 - smoothstep(0.0009, 0.0028, rivetDistV));
 
-      // Finely-mottled weathering field w in [0..1]:
-      //  - Rich deep umber rust & grime pooling around lower thruster skirt (v < 0.28)
-      //  - Feathery irregular rust flecks feathering below nose collar (v ~ 0.75..0.86)
-      //  - Organic dappled warm rust patches interwoven across mid-fuselage & along stair/ring seams!
-      const lowerWash = Math.pow(1.0 - smoothstep(0.03, 0.30, v), 1.30) * (0.68 + nMottle * 0.48);
+      // Continuous underlying weathering driver + CRISP chipped paint-to-rust transition!
+      const lowerWash = Math.pow(1.0 - smoothstep(0.03, 0.28, v), 1.25) * (0.72 + nMed * 0.45);
       const collarWash =
-        Math.exp(-Math.pow((v - 0.822) / 0.060, 2)) *
-        smoothstep(0.28, 0.76, nStreak * 0.45 + nMottle * 0.55) *
+        Math.exp(-Math.pow((v - 0.822) / 0.056, 2)) *
+        smoothstep(0.28, 0.74, nMed * 0.62 + nStreak * 0.38) *
         0.78;
-      const seamWash = ringDrip * smoothstep(0.32, 0.76, nStreak * 0.45 + nMottle * 0.55) * 0.50;
-      const midFlecks =
-        Math.pow(smoothstep(0.36, 0.82, nCloud * 0.44 + nMottle * 0.38 + nStipple * 0.18), 1.42) *
-        0.82 *
-        (1.0 - isNoseCone * 0.78);
+      const seamWash = ringDrip * smoothstep(0.34, 0.76, nStreak * 0.55 + nMed * 0.45) * 0.48;
+      const midField =
+        Math.pow(smoothstep(0.38, 0.80, nMacro * 0.48 + nMed * 0.36 + nChip * 0.16), 1.35) *
+        0.78 *
+        (1.0 - isNoseCone * 0.80);
+
+      const rawWeather = Math.max(
+        0,
+        Math.min(1, lowerWash + collarWash + seamWash + midField + (nChip - 0.5) * 0.22 + (nPits - 0.5) * 0.10)
+      );
+      // Sharpened flaked-paint boundary: soft mineral transition on painted steel, crisp jagged edge into pitted rust!
+      const rustMask = smoothstep(0.38, 0.56, rawWeather);
+      const chipEdge = smoothstep(0.34, 0.46, rawWeather) * (1.0 - smoothstep(0.46, 0.58, rawWeather));
       const weatherT = Math.max(
         0,
-        Math.min(1, lowerWash + collarWash + seamWash + midFlecks + (nStipple - 0.5) * 0.16)
+        Math.min(1, rawWeather * (1 - rustMask) * 0.55 + (0.50 + rawWeather * 0.48 + (nPits - 0.5) * 0.26 + (nGrit - 0.5) * 0.14) * rustMask)
       );
 
       let [pR, pG, pB] = sampleWeatheringRamp(weatherT);
 
-      // Authentic dappled charcoal-slate weathering & soft mineral staining across pale painted zones
+      // Dark oxidized undercut rim right along chipped paint edges (makes paint flakes look razor-sharp up close!)
+      pR *= 1.0 - chipEdge * 0.18;
+      pG *= 1.0 - chipEdge * 0.20;
+      pB *= 1.0 - chipEdge * 0.22;
+
+      // Dappled charcoal-slate rainwater patina across pale painted zones
       const rainGrime =
-        (smoothstep(0.44, 0.84, nMottle * 0.62 + nStreak * 0.38) * 0.30 +
-          vSeamGrime * 0.13 +
-          Math.exp(-Math.pow((v - 0.78) / 0.085, 2)) * smoothstep(0.46, 0.82, nMottle * 0.5 + nStreak * 0.5) * 0.24) *
-        (1.0 - smoothstep(0.42, 0.78, weatherT));
-      const gAmt = Math.min(0.48, rainGrime);
+        (smoothstep(0.44, 0.82, nMed * 0.62 + nStreak * 0.38) * 0.28 +
+          vSeamGrime * 0.14 +
+          Math.exp(-Math.pow((v - 0.78) / 0.08, 2)) * smoothstep(0.46, 0.80, nMed) * 0.22) *
+        (1.0 - rustMask * 0.85);
+      const gAmt = Math.min(0.45, rainGrime);
       pR = pR * (1 - gAmt) + 78 * gAmt;
       pG = pG * (1 - gAmt) + 81 * gAmt;
       pB = pB * (1 - gAmt) + 81 * gAmt;
 
-      // Subtle mottled olive-moss damp staining along sheltered lower & mid crevices
+      // Subtle mottled olive-moss damp staining in sheltered crevices
       const mossHint =
-        smoothstep(0.56, 0.86, nCloud * 0.50 + nMottle * 0.50) *
+        smoothstep(0.56, 0.86, nMacro * 0.52 + nMed * 0.48) *
         (1.0 - isNoseCone) *
-        (1.0 - smoothstep(0.45, 0.82, weatherT)) *
-        0.26;
+        (1.0 - rustMask * 0.8) *
+        0.24;
       pR = pR * (1 - mossHint) + 74 * mossHint;
       pG = pG * (1 - mossHint) + 90 * mossHint;
       pB = pB * (1 - mossHint) + 56 * mossHint;
 
-      // Fine dusty stipple brightness micro-variation so surface never looks airbrushed or plastic!
-      const microTone = 0.89 + nStipple * 0.22;
+      // Crisp micro-granular oxidation & paint speckling (stronger crisp grit inside pitted rust!)
+      const pitVar = (nPits - 0.5) * (0.14 + rustMask * 0.24) + (nGrit - 0.5) * (0.07 + rustMask * 0.16);
+      const microTone = 1.0 + pitVar;
       pR *= microTone;
       pG *= microTone;
       pB *= microTone;
 
-      // Oxidized warm satin-pewter nose cone (#9c9a96 .. #747677) with subtle tip patina & feathery collar rust!
+      // Oxidized satin-pewter nose cone with crisp collar & tip pitting
       const noseCollarRust =
-        Math.exp(-Math.pow((v - 0.842) / 0.050, 2)) * smoothstep(0.26, 0.74, nStreak * 0.45 + nMottle * 0.55) * 0.70;
+        Math.exp(-Math.pow((v - 0.842) / 0.048, 2)) * smoothstep(0.28, 0.72, nMed * 0.55 + nChip * 0.45) * 0.72;
       const noseTipRust =
-        smoothstep(0.910, 0.995, v) * smoothstep(0.30, 0.74, nMottle * 0.65 + nCloud * 0.35) * 0.56;
-      const noseRust = Math.min(0.78, noseCollarRust + noseTipRust);
-      const [nrR, nrG, nrB] = sampleWeatheringRamp(0.56 + noseRust * 0.36);
-      const nBase = 0.83 + (nCloud - 0.5) * 0.24 + (nMottle - 0.5) * 0.16 + (nStipple - 0.5) * 0.12;
+        smoothstep(0.912, 0.995, v) * smoothstep(0.30, 0.74, nMed * 0.65 + nChip * 0.35) * 0.56;
+      const noseRustRaw = Math.min(0.82, noseCollarRust + noseTipRust + (nPits - 0.5) * 0.12);
+      const noseRust = smoothstep(0.26, 0.54, noseRustRaw);
+      const [nrR, nrG, nrB] = sampleWeatheringRamp(0.56 + noseRustRaw * 0.36 + (nGrit - 0.5) * 0.14);
+      const nBase = 0.84 + (nMacro - 0.5) * 0.20 + (nMed - 0.5) * 0.14 + (nPits - 0.5) * 0.10 + (nGrit - 0.5) * 0.06;
       const nR = 156 * nBase * (1 - noseRust) + nrR * noseRust;
       const nG = 154 * nBase * (1 - noseRust) + nrG * noseRust;
       const nB = 151 * nBase * (1 - noseRust) + nrB * noseRust;
@@ -240,30 +302,29 @@ function createRocketHullTextures(
       let g = pG * (1 - isNoseCone) + nG * isNoseCone;
       let b = pB * (1 - isNoseCone) + nB * isNoseCone;
 
-      // Soft recessed plate seams (gentle horizontal rings, whisper-subtle vertical seams)
+      // Recessed plate seams
       const seamShade = Math.max(hSeam * 0.24, vSeam * 0.11);
       r *= 1.0 - seamShade;
       g *= 1.0 - seamShade;
       b *= 1.0 - seamShade;
 
-      // Subtle tactile heightfield for Sobel normalMap (flaked paint edges + micro-grain + soft panel lines)
+      // Tactile heightfield for crisp Sobel normalMap: raised paint flakes + recessed pitted rust + micro-grit!
       const hVal =
-        0.54 +
-        (1.0 - smoothstep(0.30, 0.66, weatherT)) * 0.07 +
-        (nStipple - 0.5) * 0.08 +
-        smoothstep(0.45, 0.85, weatherT) * (nMottle - 0.5) * 0.11 -
+        0.55 +
+        (1.0 - rustMask) * 0.12 +
+        (nPits - 0.5) * (0.06 + rustMask * 0.22) +
+        (nGrit - 0.5) * (0.03 + rustMask * 0.14) -
         Math.max(hSeam * 0.22, vSeam * 0.10) +
         rivet * 0.14;
       heights[py * W + px] = Math.max(0, Math.min(1, hVal));
 
-      // Roughness: nose cone warm satin pewter (0.50), painted hull matte chalky metal (0.78), rust velvety matte (0.93)
-      const rustRoughAmt = smoothstep(0.32, 0.78, weatherT);
+      // Roughness: nose cone satin pewter (0.50), painted enamel (0.74), pitted oxide rust (0.94)
+      const effectiveRust = rustMask * (1 - isNoseCone) + noseRust * isNoseCone;
       const roughV =
-        (0.78 * (1 - isNoseCone) + 0.50 * isNoseCone) * (1 - rustRoughAmt) +
-        0.93 * rustRoughAmt +
-        (nStipple - 0.5) * 0.07;
-      // Metalness: nose cone aged oxidized pewter (0.34), painted hull subtle satin (0.09), rust oxide (0.03)
-      const metalV = (0.09 * (1 - isNoseCone) + 0.34 * isNoseCone) * (1 - rustRoughAmt) + 0.03 * rustRoughAmt;
+        (0.74 * (1 - isNoseCone) + 0.50 * isNoseCone) * (1 - effectiveRust) +
+        0.94 * effectiveRust +
+        (nPits - 0.5) * 0.08;
+      const metalV = (0.10 * (1 - isNoseCone) + 0.34 * isNoseCone) * (1 - effectiveRust) + 0.03 * effectiveRust;
 
       const idx = (py * W + px) * 4;
       col.img.data[idx] = Math.max(0, Math.min(255, Math.round(r)));
@@ -288,7 +349,7 @@ function createRocketHullTextures(
   col.ctx.putImageData(col.img, 0, 0);
   rgh.ctx.putImageData(rgh.img, 0, 0);
   mtl.ctx.putImageData(mtl.img, 0, 0);
-  const normCanvas = cylHeightToNormalCanvas(heights, W, H, 1.55);
+  const normCanvas = cylHeightToNormalCanvas(heights, W, H, 1.85);
 
   const prep = (c: HTMLCanvasElement, srgb: boolean) => {
     const t = track(new THREE.CanvasTexture(c));
@@ -312,55 +373,99 @@ function createRocketHullTextures(
 }
 
 /**
- * Generates realistic weathered painted-and-rusted metal textures (albedo + Sobel normalMap)
- * for rocket tail fins: mottled chalky bone-grey center faces blending organically into
- * smoky chestnut-umber rust along the outer leading edges & ground-contact foot!
+ * Generates razor-sharp 512x1024 physical-meter ISOTROPIC PBR textures (albedo + Sobel normalMap + roughnessMap)
+ * for the rocket tail fins (matches the 1.15m x 2.84m fin aspect ratio 1:1 -> ~2.5 mm/texel!).
+ * Crisp chipped-enamel paint transitions + deeply pitted micro-granular chestnut-umber rust!
  */
 function createWeatheredFinTextures(
   track: <T extends { dispose: () => void }>(obj: T) => T
-): { map: THREE.CanvasTexture; normalMap: THREE.CanvasTexture } {
-  const S = 384;
+): { map: THREE.CanvasTexture; normalMap: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture } {
+  const W = 512;
+  const H = 1024;
   const c = document.createElement('canvas');
-  c.width = S;
-  c.height = S;
+  c.width = W;
+  c.height = H;
   const ctx = c.getContext('2d')!;
-  const img = ctx.createImageData(S, S);
-  const heights = new Float32Array(S * S);
+  const img = ctx.createImageData(W, H);
 
-  for (let y = 0; y < S; y++) {
+  const rc = document.createElement('canvas');
+  rc.width = W;
+  rc.height = H;
+  const rctx = rc.getContext('2d')!;
+  const rimg = rctx.createImageData(W, H);
+
+  const heights = new Float32Array(W * H);
+  const finW = 1.24; // meters covered by u in [0..1]
+  const finH = 2.88; // meters covered by v in [0..1]
+
+  for (let y = 0; y < H; y++) {
     // Canvas y=0 corresponds to UV v=1 (top fin shoulder) because CanvasTexture.flipY = true!
-    const v = 1.0 - y / (S - 1);
-    for (let x = 0; x < S; x++) {
-      const u = x / (S - 1); // 0 = inner hull root, 1 = outer fin leading edge!
-      const n1 = fbm2D(u * 3.8 + 2.1, v * 4.4 + 1.3, 4, 419);
-      const n2 = fbm2D(u * 11.5 + 3.7, v * 12.5 - 1.1, 3, 613);
-      const n3 = fbm2D(u * 24.0 + 0.7, v * 24.0 + 5.2, 2, 829);
+    const v = 1.0 - y / (H - 1);
+    const ym = v * finH;
+    for (let x = 0; x < W; x++) {
+      const u = x / (W - 1); // 0 = inner hull root, 1 = outer fin leading edge!
+      const xm = u * finW;
 
-      // Center & upper fin face stay mottled weathered chalky-grey paint;
-      // outer edge (u -> 1) and lower foot (v -> 0) blend organically into smoky chestnut-umber rust!
-      const footRust = Math.pow(1.0 - smoothstep(0.06, 0.44, v), 1.25) * 0.76;
-      const edgeRust = Math.pow(smoothstep(0.56, 0.98, u), 1.30) * 0.62;
-      const patchRust = Math.pow(smoothstep(0.44, 0.84, n1 * 0.55 + n2 * 0.45), 1.45) * 0.48;
-      const wField = Math.max(0, Math.min(1, footRust + edgeRust + patchRust + (n3 - 0.5) * 0.14));
+      // Isotropic physical-meter multi-octave domain-warped rust + crisp flaking & pitting!
+      const wx = (fbm2D(xm * 1.8 + 1.4, ym * 1.8 + 3.1, 3, 271) - 0.5) * 0.22;
+      const wy = (fbm2D(xm * 1.8 - 2.3, ym * 1.8 + 5.7, 3, 331) - 0.5) * 0.22;
+      const nMacro = fbm2D((xm + wx) * 1.9 + 2.1, (ym + wy) * 1.9 + 1.3, 4, 419);
+      const nMed = fbm2D((xm + wx * 0.5) * 5.8 + 3.7, (ym + wy * 0.5) * 5.8 - 1.1, 4, 613);
+      const nChip = fbm2D(xm * 16.0 + 0.7, ym * 16.0 + 5.2, 3, 829);
+      const nPits = fbm2D(xm * 42.0 + 4.3, ym * 42.0 - 2.7, 3, 1063);
+      const nGrit = periodicValue2D(xm * 110.0, ym * 110.0, 256, 1451);
+
+      // Center & upper fin face stay weathered chalky-grey paint;
+      // outer leading edge (u -> 1) and lower foot (v -> 0) flake cleanly into deeply pitted iron-oxide rust!
+      const footRust = Math.pow(1.0 - smoothstep(0.05, 0.44, v), 1.20) * 0.80;
+      const edgeRust = Math.pow(smoothstep(0.56, 0.94, u), 1.25) * 0.62;
+      const patchRust = Math.pow(smoothstep(0.42, 0.80, nMacro * 0.55 + nMed * 0.45), 1.35) * 0.50;
+      const rawW = Math.max(0, Math.min(1, footRust + edgeRust + patchRust + (nChip - 0.5) * 0.24 + (nPits - 0.5) * 0.10));
+
+      // Crisp jagged flaked-paint boundary instead of blurry airbrush smear!
+      const rustMask = smoothstep(0.38, 0.54, rawW);
+      const chipRim = smoothstep(0.34, 0.46, rawW) * (1.0 - smoothstep(0.46, 0.58, rawW));
+      const wField = Math.max(
+        0,
+        Math.min(1, rawW * (1 - rustMask) * 0.52 + (0.50 + rawW * 0.48 + (nPits - 0.5) * 0.28 + (nGrit - 0.5) * 0.16) * rustMask)
+      );
 
       let [r, g, b] = sampleWeatheringRamp(wField);
-      // Subtle cool-charcoal mineral grime mottling in the painted upper-center areas
-      const grime = smoothstep(0.45, 0.80, n2) * (1.0 - smoothstep(0.35, 0.72, wField)) * 0.24;
-      r = (r * (1 - grime) + 74 * grime) * (0.91 + n3 * 0.18);
-      g = (g * (1 - grime) + 78 * grime) * (0.91 + n3 * 0.18);
-      b = (b * (1 - grime) + 79 * grime) * (0.91 + n3 * 0.18);
+      // Dark oxidized undercut along flaked paint border
+      r *= 1.0 - chipRim * 0.20;
+      g *= 1.0 - chipRim * 0.22;
+      b *= 1.0 - chipRim * 0.24;
 
-      const idx = (y * S + x) * 4;
+      // Subtle cool-charcoal mineral grime mottling in painted upper-center areas
+      const grime = smoothstep(0.45, 0.80, nMed) * (1.0 - rustMask * 0.85) * 0.24;
+      const gritTone = 1.0 + (nPits - 0.5) * (0.14 + rustMask * 0.26) + (nGrit - 0.5) * (0.07 + rustMask * 0.18);
+      r = (r * (1 - grime) + 74 * grime) * gritTone;
+      g = (g * (1 - grime) + 78 * grime) * gritTone;
+      b = (b * (1 - grime) + 79 * grime) * gritTone;
+
+      const idx = (y * W + x) * 4;
       img.data[idx] = Math.max(0, Math.min(255, Math.round(r)));
       img.data[idx + 1] = Math.max(0, Math.min(255, Math.round(g)));
       img.data[idx + 2] = Math.max(0, Math.min(255, Math.round(b)));
       img.data[idx + 3] = 255;
 
-      heights[y * S + x] = Math.max(0, Math.min(1, 0.52 + (1 - wField) * 0.08 + (n2 - 0.5) * 0.11));
+      const roughV = 0.72 * (1 - rustMask) + 0.95 * rustMask + (nPits - 0.5) * 0.09;
+      const rByte = Math.max(0, Math.min(255, Math.round(roughV * 255)));
+      rimg.data[idx] = rByte;
+      rimg.data[idx + 1] = rByte;
+      rimg.data[idx + 2] = rByte;
+      rimg.data[idx + 3] = 255;
+
+      // Crisp paint-flake step + deep micro-pitted rust relief for Sobel normalMap
+      heights[y * W + x] = Math.max(
+        0,
+        Math.min(1, 0.50 + (1 - rustMask) * 0.15 + (nPits - 0.5) * (0.06 + rustMask * 0.26) + (nGrit - 0.5) * (0.03 + rustMask * 0.16))
+      );
     }
   }
   ctx.putImageData(img, 0, 0);
-  const normC = cylHeightToNormalCanvas(heights, S, S, 1.4);
+  rctx.putImageData(rimg, 0, 0);
+  const normC = cylHeightToNormalCanvas(heights, W, H, 2.0);
 
   const map = track(new THREE.CanvasTexture(c));
   map.wrapS = map.wrapT = THREE.ClampToEdgeWrapping;
@@ -373,7 +478,12 @@ function createWeatheredFinTextures(
   normalMap.anisotropy = 8;
   normalMap.needsUpdate = true;
 
-  return { map, normalMap };
+  const roughnessMap = track(new THREE.CanvasTexture(rc));
+  roughnessMap.wrapS = roughnessMap.wrapT = THREE.ClampToEdgeWrapping;
+  roughnessMap.anisotropy = 8;
+  roughnessMap.needsUpdate = true;
+
+  return { map, normalMap, roughnessMap };
 }
 
 /**
@@ -508,7 +618,7 @@ export function buildRocketTower(
       color: 0xffffff,
       map: hullTex.map,
       normalMap: hullTex.normalMap,
-      normalScale: new THREE.Vector2(0.42, 0.42),
+      normalScale: new THREE.Vector2(0.56, 0.56),
       roughnessMap: hullTex.roughnessMap,
       roughness: 1.0,
       metalnessMap: hullTex.metalnessMap,
@@ -523,10 +633,11 @@ export function buildRocketTower(
       color: 0xffffff,
       map: finTex.map,
       normalMap: finTex.normalMap,
-      normalScale: new THREE.Vector2(0.38, 0.38),
-      roughness: 0.84,
+      normalScale: new THREE.Vector2(0.55, 0.55),
+      roughnessMap: finTex.roughnessMap,
+      roughness: 1.0,
       metalness: 0.14,
-      envMapIntensity: 0.48,
+      envMapIntensity: 0.50,
     })
   );
 
@@ -676,11 +787,11 @@ export function buildRocketTower(
   // =========================================================================
   // 3. THREE SCULPTED RETRO TAIL FINS (PAINTED + RUSTED) + STOVE EXHAUST STACK
   // =========================================================================
-  // Fuller, gracefully curved retro rocket fin with smooth dorsal spine blending into hull
+  // Fuller, gracefully curved retro rocket fin with smooth C1-continuous aerodynamic leading edge
   const finShape = new THREE.Shape();
   finShape.moveTo(0.86, 2.38);
-  finShape.bezierCurveTo(1.22, 2.02, 1.56, 1.48, 1.66, 0.58);
-  finShape.lineTo(1.66, -0.46);
+  finShape.bezierCurveTo(1.24, 2.02, 1.56, 1.48, 1.65, 0.62);
+  finShape.quadraticCurveTo(1.665, 0.12, 1.66, -0.46);
   finShape.lineTo(1.26, -0.46);
   finShape.quadraticCurveTo(1.20, 0.24, 0.88, 0.54);
   finShape.lineTo(0.72, 0.54);
@@ -689,22 +800,53 @@ export function buildRocketTower(
   const finGeo = track(
     new THREE.ExtrudeGeometry(finShape, {
       depth: 0.16,
+      curveSegments: 28,
       bevelEnabled: true,
-      bevelSegments: 3,
+      bevelSegments: 5,
       steps: 1,
       bevelSize: 0.036,
       bevelThickness: 0.044,
     })
   );
   finGeo.translate(0, 0, -0.08);
-  // Normalize fin UVs to exact [0..1] domain (u: inner root -> outer leading edge, v: ground foot -> top shoulder)
+  finGeo.computeVertexNormals();
+  // Exact 1:1 physical-meter UV projection on BOTH side faces AND curved leading-edge bevels (ZERO stretching!)
+  // Side faces use continuous (x + bevelArc) -> u; front/edge triangles (|nz| < 0.38) project z cleanly across u!
   {
     const fPos = finGeo.attributes.position;
     const fUv = finGeo.attributes.uv;
-    for (let i = 0; i < fPos.count; i++) {
-      const u = Math.max(0, Math.min(1, (fPos.getX(i) - 0.72) / 0.96));
-      const v = Math.max(0, Math.min(1, (fPos.getY(i) + 0.46) / 2.84));
-      fUv.setXY(i, u, v);
+    const a = new THREE.Vector3();
+    const b = new THREE.Vector3();
+    const c = new THREE.Vector3();
+    const ab = new THREE.Vector3();
+    const ac = new THREE.Vector3();
+    const fn = new THREE.Vector3();
+    const halfZ = 0.124;
+    for (let i = 0; i < fPos.count; i += 3) {
+      a.fromBufferAttribute(fPos, i);
+      b.fromBufferAttribute(fPos, i + 1);
+      c.fromBufferAttribute(fPos, i + 2);
+      ab.subVectors(b, a);
+      ac.subVectors(c, a);
+      fn.crossVectors(ab, ac).normalize();
+      const isEdgeFace = Math.abs(fn.z) < 0.38;
+      for (let k = 0; k < 3; k++) {
+        const vi = i + k;
+        const px = fPos.getX(vi);
+        const py = fPos.getY(vi);
+        const pz = fPos.getZ(vi);
+        const v = Math.max(0, Math.min(1, (py + 0.496) / 2.88));
+        let u: number;
+        if (isEdgeFace) {
+          // Leading/trailing/bottom edge: span u across physical Z width (1:1 aspect ratio, zero texel smear!)
+          u = Math.max(0, Math.min(1, 0.78 + (pz + halfZ) / (halfZ * 2) * 0.21));
+        } else {
+          // Side face & smooth bevel shoulder: advance u continuously around bevel thickness!
+          const bevelArc = Math.max(0, halfZ - Math.abs(pz));
+          u = Math.max(0, Math.min(1, (px - 0.72 + bevelArc * 1.15) / 1.24));
+        }
+        fUv.setXY(vi, u, v);
+      }
     }
     fUv.needsUpdate = true;
   }
