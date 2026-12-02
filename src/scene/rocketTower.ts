@@ -2190,10 +2190,17 @@ export function buildRocketTower(
     group.matrixWorld
   );
 
-  // Night-only warm cabin spillover light (kept at 0.0 in daylight so it never splashes fake orange glare onto the metal hull!)
-  const rocketCabinLight = new THREE.PointLight(0xff9c3e, 0.0, 3.6, 2.0);
-  rocketCabinLight.position.set(0.0, 2.6, 1.45);
-  group.add(rocketCabinLight);
+  // Physically anchored night-only marine bulkhead sconce lights (placed right at the two glowing sconces,
+  // with gentle intensity so they illuminate doors & steps warmly without blowing out the metal hull!)
+  const midSconceR = rocketRadiusAtY(2.60) + 0.14;
+  const midSconceLight = new THREE.PointLight(0xffa448, 0.0, 2.8, 1.8);
+  midSconceLight.position.set(Math.sin(0.12) * midSconceR, 2.60, Math.cos(0.12) * midSconceR);
+  group.add(midSconceLight);
+
+  const lowSconceR = rocketRadiusAtY(1.18) + 0.14;
+  const lowSconceLight = new THREE.PointLight(0xffa448, 0.0, 2.6, 1.8);
+  lowSconceLight.position.set(Math.sin(0.16) * lowSconceR, 1.18, Math.cos(0.16) * lowSconceR);
+  group.add(lowSconceLight);
 
   mergeStaticRocketMeshes(group, track);
   mergeStaticRocketMeshes(cragGroup, track);
@@ -2206,18 +2213,19 @@ export function buildRocketTower(
     rocketRadiusAtY,
     setNight: (nightE: number) => {
       nightAmt = nightE;
-      windowGlowMat.emissiveIntensity = 1.12 + nightE * 3.1;
+      windowGlowMat.emissiveIntensity = 1.12 + nightE * 2.8;
       bollardLampMat.emissiveIntensity = 2.2 + nightE * 3.8;
-      rocketCabinLight.intensity = nightE * 3.4;
-      rocketCabinLight.distance = 3.6 + nightE * 3.2;
+      midSconceLight.intensity = nightE * 0.62;
+      lowSconceLight.intensity = nightE * 0.54;
       for (const bl of bollardLights) {
         bl.intensity = 0.22 + nightE * 2.4;
         bl.distance = 2.2 + nightE * 2.2;
       }
     },
     update: (time: number, _dt: number) => {
-      const flicker = 1.0 + Math.sin(time * 2.4) * 0.03 + Math.cos(time * 4.1) * 0.015;
-      rocketCabinLight.intensity = nightAmt * 3.4 * flicker;
+      const flicker = 1.0 + Math.sin(time * 2.4) * 0.025 + Math.cos(time * 4.1) * 0.012;
+      midSconceLight.intensity = nightAmt * 0.62 * flicker;
+      lowSconceLight.intensity = nightAmt * 0.54 * flicker;
     },
   };
 }
