@@ -716,8 +716,8 @@ export function buildVegetation(
     [-0.15, -4.95, 0.75, 0.74, 1.08, 0.23, 0.29, false],
   ];
   if (isModern) {
-    // Leafy framing tree standing on the crag shoulder just behind-right of the rocket tower
-    decSpecs.push([7.85, -1.55, 0.92, 0.82, 1.24, 0.22, 0.30, true]);
+    // Leafy framing tree standing on the crag shoulder just to the right of the rocket tower
+    decSpecs.push([8.04, 0.25, 1.38, 0.96, 1.54, 0.22, 0.28, true]);
   }
 
   const leafSprigGeo = track(createCrossedLeafGeo(0.42));

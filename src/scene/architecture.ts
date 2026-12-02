@@ -15,6 +15,7 @@ import {
 } from './masonrySculpt';
 import { buildCastleBotanicalIvy } from './botanicalIvy';
 import { buildModernBuilding } from './modernBuilding';
+import { buildRocketTower } from './rocketTower';
 import type { ProceduralTextureSet } from './textures';
 import type { SceneVariant } from './params';
 
@@ -2864,6 +2865,10 @@ export function buildArchitecture(
     const modernBldg = buildModernBuilding(scene, textures, track, water, particles);
     modernUpdaters.push(modernBldg.update);
     modernNightHandlers.push(modernBldg.setNight);
+
+    const rocket = buildRocketTower(scene, textures, track);
+    modernUpdaters.push(rocket.update);
+    modernNightHandlers.push(rocket.setNight);
   }
 
   // Helper: exact world Y of arched bridge cobblestone deck for wandering hikers crossing the bridge!
