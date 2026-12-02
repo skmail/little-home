@@ -1,6 +1,7 @@
 // Stills of the aged concrete on the modern building, for a before/after pair.
 // Use: node scratch/building_age_shots.mjs <dist> <outDir> [name:px,py,pz:tx,ty,tz:fov[:night] ...]
 // With views on the command line it shoots only those (any object in the modern scene).
+// The view `default` alone shoots the camera the scene starts with, in orbit control.
 // Also prints the share of rain-run pixels on two concrete crops, so a change in run count has a number.
 // A run pixel is concrete-coloured (warm grey, not foliage or glass) and darker than 0.92 x the median
 // of its row inside an 81 px window: a run is a narrow dark mark on a wall that changes slowly sideways.
@@ -30,6 +31,7 @@ const views = {
 };
 const extra = process.argv.slice(4).map((arg) => {
   const [name, p, t, fov, night] = arg.split(':');
+  if (name === 'default') return [name, { keep: true }];
   return [name, { pos: p.split(',').map(Number), target: t.split(',').map(Number), fov: Number(fov), night: Number(night ?? 0) }];
 });
 if (extra.length) {
@@ -80,12 +82,15 @@ try {
       await route.fulfill({ status: 200, contentType: mime[path.extname(filePath)] || 'application/octet-stream', body: fs.readFileSync(filePath) });
     } else await route.fulfill({ status: 404, body: 'Not found' });
   });
-  await page.goto('http://scene.local/?capture=1&scene=modern&control=first', { waitUntil: 'load' });
+  // The start camera of first-person control is the walker's spawn, so `default` loads orbit control.
+  const control = views.default ? '' : '&control=first';
+  await page.goto('http://scene.local/?capture=1&scene=modern' + control, { waitUntil: 'load' });
   await page.waitForFunction(() => window.__SCENE_READY__ === true, { timeout: 90000 });
   for (const [name, v] of Object.entries(views)) {
     await page.evaluate((v) => {
       window.__SET_NIGHT__(v.night ?? 0);
-      window.__SET_CAMERA__(v.pos[0], v.pos[1], v.pos[2], v.target[0], v.target[1], v.target[2], v.fov);
+      // A view named "default" keeps the camera the scene starts with.
+      if (!v.keep) window.__SET_CAMERA__(v.pos[0], v.pos[1], v.pos[2], v.target[0], v.target[1], v.target[2], v.fov);
       for (let i = 0; i < 3; i++) window.__RENDER_FRAME__();
     }, v);
     const png = await page.screenshot({ type: 'png' });

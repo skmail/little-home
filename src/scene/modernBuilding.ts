@@ -364,7 +364,7 @@ function applyConcreteWeathering(
           float wash = smoothstep(0.42, 0.74, st.g) * (1.0 - smoothstep(0.1, 1.9, drip))
                      * (0.35 + 0.65 * blotch) * smoothstep(0.45, 1.1, vAge.z);
           // Pour joints of a tall face leak. The mask restarts at each joint (v = distance below it),
-          // each joint row starts at its own place, and about a third of the rows stay dry.
+          // each joint row starts at its own place and leaks at its own strength.
           // textureGrad with the gradients of the unbroken coordinate: fract() would give a mip seam.
           float tall = smoothstep(0.45, 1.1, vAge.z);
           float jRun = 0.0;
@@ -376,22 +376,22 @@ function applyConcreteWeathering(
             float jRow = floor(jq);
             vec2 jCont = vec2(vMapUv.x * 0.94, jq * 0.5257);
             vec3 sj = textureGrad(uAgeTex, vec2(jCont.x + jRow * 0.618 + po, dj * 1.4286), dFdx(jCont), dFdy(jCont)).rgb;
-            float jWet = step(0.35, fract(sin(jRow * 91.7 + po * 37.0) * 43758.5453));
+            float jWet = 0.45 + 0.55 * fract(sin(jRow * 91.7 + po * 37.0) * 43758.5453);
             jRun = sj.r * jWet * tall * smoothstep(0.004, 0.012, dj) * (1.0 - smoothstep(0.24, 0.34, dj))
-                 * (0.30 + 0.90 * blotch);
+                 * (0.40 + 0.80 * blotch);
             // Where the wash column is strong the leak carries lime: the run dries pale, not dark.
             lime = jRun * smoothstep(0.56, 0.70, sj.g);
             jRun -= lime;
           }
           #endif
-          float streakRaw = run * 0.90 + lip * 0.60 + wash * 0.40 + jRun * 0.75;
+          float streakRaw = run * 0.90 + lip * 0.60 + wash * 0.40 + jRun * 1.10;
           float streak = wall * smoothstep(0.05, 0.75, streakRaw * (0.35 + 1.3 * grain));
           lime = wall * smoothstep(0.05, 0.60, lime * (0.35 + 1.3 * grain));
 
           // Grime at the foot of a tall piece that stands on a slab: dust and splash-back gather in the
           // corner. Near the ground the soil splash below does this, so the foot band stays out of it.
           float footRaw = (1.0 - clamp((vAge.z - vAge.x) / (0.03 + 0.07 * blotch), 0.0, 1.0))
-                        * tall * smoothstep(0.30, 0.55, vAge.y);
+                        * tall * smoothstep(0.16, 0.30, vAge.y);
           float foot = wall * smoothstep(0.18, 0.80, footRaw * (0.40 + 1.2 * grain) + footRaw * footRaw * 0.35);
 
           // Rain throws soil up the first 20-70 cm of wall: dense at the ground line, specks above.
@@ -401,11 +401,11 @@ function applyConcreteWeathering(
           float pool = top * smoothstep(0.42, 0.75, blotch);
           // Puddles on a flat top dry to a darker patch with a broken tide line; grit collects in specks.
           float tide = (1.0 - smoothstep(0.0, 0.028, abs(blotch - 0.54))) * (0.35 + 0.95 * grain);
-          pool += top * (smoothstep(0.50, 0.58, blotch) * 0.45 + tide * 0.90 + smoothstep(0.66, 0.84, st.b) * 0.50);
+          pool += top * (smoothstep(0.50, 0.58, blotch) * 0.70 + tide * 1.30 + smoothstep(0.62, 0.80, st.b) * 0.80);
 
           vec3 body = diffuseColor.rgb * mix(vec3(1.0), vec3(0.84, 0.81, 0.76), smoothstep(0.25, 0.80, blotch));
           // Soot from the rain is near neutral; the soil at the base is browner and lighter.
-          body = mix(body, body * vec3(0.40, 0.375, 0.34), clamp((streak + foot * 0.75) * uAgeAmt.x + pool * 0.35, 0.0, 1.0));
+          body = mix(body, body * vec3(0.40, 0.375, 0.34), clamp((streak + foot * 0.90) * uAgeAmt.x + pool * 0.35, 0.0, 1.0));
           // Lime bloom is the concrete's own tone, lighter; the cap keeps it under white.
           body = mix(body, min(body * 1.20 + 0.02, vec3(0.90)), lime * 0.55 * uAgeAmt.x);
           body = mix(body, body * vec3(0.52, 0.46, 0.38), clamp(splash * uAgeAmt.y, 0.0, 1.0));
@@ -432,7 +432,7 @@ function applyConcreteWeathering(
         }`
       );
   };
-  mat.customProgramCacheKey = () => 'concrete_weathered_v5';
+  mat.customProgramCacheKey = () => 'concrete_weathered_v7';
 }
 
 /**
@@ -599,6 +599,12 @@ function mergeStaticGroupByMaterial(
   };
   walk(root);
 
+  // Every weathered mesh, for the support ray below.
+  const weatheredMeshes: THREE.Mesh[] = [];
+  for (const b of buckets.values()) if (b.mat.userData.weathered === true) weatheredMeshes.push(...b.meshes);
+  const supportRay = new THREE.Raycaster();
+  const down = new THREE.Vector3(0, -1, 0);
+
   for (const b of buckets.values()) {
     const weathered = b.mat.userData.weathered === true;
     // A weathered material reads `aAge` on every vertex, so a lone mesh takes the same path.
@@ -616,13 +622,23 @@ function mergeStaticGroupByMaterial(
       }
       if (weathered) {
         // x = distance below the top of this cast piece (rain runs start at that edge),
-        // y = height above the terrain (soil splash), z = height of the piece,
+        // y = height above the terrain (soil splash), z = visible height of the piece,
         // w = a fixed random offset for this piece (golden-ratio sequence).
         // Pieces are in root space here, +Y up.
         const pos = g.attributes.position;
         g.computeBoundingBox();
         const topY = g.boundingBox!.max.y;
-        const pieceH = topY - g.boundingBox!.min.y;
+        // A tall piece often starts inside the slab it stands on (a column in the plinth). One ray down
+        // its middle finds the top of that slab; the visible height and the foot are measured from there.
+        let baseY = g.boundingBox!.min.y;
+        if (topY - baseY > 0.45) {
+          g.boundingBox!.getCenter(agePt).applyMatrix4(root.matrixWorld);
+          supportRay.set(agePt, down);
+          supportRay.far = (topY - baseY) * 0.5 + 0.02;
+          const hit = supportRay.intersectObjects(weatheredMeshes.filter((o) => o !== m), false)[0];
+          if (hit) baseY = Math.max(baseY, root.worldToLocal(hit.point).y);
+        }
+        const pieceH = topY - baseY;
         const pieceRnd = (geos.length * 0.6180339887) % 1;
         const age = new Float32Array(pos.count * 4);
         for (let i = 0; i < pos.count; i++) {
