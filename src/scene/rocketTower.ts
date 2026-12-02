@@ -2056,25 +2056,142 @@ export function buildRocketTower(
       pbrSet: textures.pbr.naturalStone,
     }
   );
-  // 7 solid, deeply-bedded mossy fieldstone steps climbing smoothly from the meadow path right up to the door sill!
+  // 7 worn, rounded, hand-hewn mossy fieldstone steps (some naturally cracked/split into two fitted stones!)
+  // bedded organically into a mossy rocky hillside bank right up to the lowered rocket entry door!
+  const makeWornStepStoneGeo = (w: number, d: number, thick: number, seed: number): THREE.BufferGeometry => {
+    const hw = w * 0.5;
+    const hd = d * 0.5;
+    const pts: THREE.Vector2[] = [];
+    const nPts = 28;
+    for (let i = 0; i < nPts; i++) {
+      const a = (i / nPts) * Math.PI * 2;
+      // Softly rounded superellipse contour (n = 3.2 -> worn rounded stone pillow, ZERO sharp 90° corners!)
+      const ca = Math.cos(a);
+      const sa = Math.sin(a);
+      const sx = Math.sign(ca) * Math.pow(Math.abs(ca), 0.62) * hw;
+      const sz = Math.sign(sa) * Math.pow(Math.abs(sa), 0.62) * hd;
+      const wob =
+        1.0 +
+        Math.sin(a * 3.0 + seed) * 0.045 +
+        Math.cos(a * 5.0 - seed * 1.3) * 0.028 +
+        Math.sin(a * 7.0 + seed * 2.1) * 0.016;
+      pts.push(new THREE.Vector2(sx * wob, sz * wob));
+    }
+    const sh = new THREE.Shape(pts);
+    const geo = new THREE.ExtrudeGeometry(sh, {
+      depth: thick,
+      curveSegments: 6,
+      bevelEnabled: true,
+      bevelSize: 0.036,
+      bevelThickness: 0.034,
+      bevelSegments: 4,
+    });
+    geo.rotateX(Math.PI * 0.5);
+    geo.translate(0, thick * 0.5, 0);
+    // Gentle organic hand-hewn surface undulation & slight foot-worn concavity across top tread
+    const pos = geo.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const px = pos.getX(i);
+      const py = pos.getY(i);
+      const pz = pos.getZ(i);
+      const n = (fbm2D(px * 4.5 + seed, pz * 4.5 - seed * 0.7, 3, 409) - 0.5) * 0.022;
+      // Subtle center foot-wear dip on top face
+      const centerWear = py > 0 ? -Math.exp(-((px / Math.max(0.15, hw)) ** 2) * 2.4) * 0.010 : 0;
+      pos.setY(i, py + n + centerWear);
+    }
+    pos.needsUpdate = true;
+    geo.computeVertexNormals();
+    return geo;
+  };
+
   const stepCount = 7;
-  const topStepY = baseY + 0.54; // meets the lower front door threshold stoop (y = 0.56) flush!
-  const botStepY = getTerrainHeight(5.46, 2.84) + 0.04;
+  const topStepY = baseY + 0.52; // meets the lower front door threshold stoop (y = 0.56) cleanly!
+  const botStepY = getTerrainHeight(5.46, 2.86) + 0.035;
+  // Split steps: index 2, 3, 5 are naturally cracked/split into two uneven fitted weathered stone halves!
+  const splitRatios: Record<number, number> = { 2: 0.58, 3: 0.42, 5: 0.54 };
+
   for (let s = 0; s < stepCount; s++) {
     const f = s / (stepCount - 1);
     const sx = 6.02 - f * 0.56 + Math.sin(f * Math.PI) * 0.08;
-    const sz = 1.28 + f * 1.56;
+    const sz = 1.28 + f * 1.58;
     const terrainY = getTerrainHeight(sx, sz);
     const syTop = Math.max(terrainY + 0.045, topStepY + (botStepY - topStepY) * f);
-    const sw = 0.80 + f * 0.22 + (rng() - 0.5) * 0.05;
-    const blockH = 0.46; // deep stone riser embedded solidly into the hillside (ZERO floating corners!)
-    const stGeo = track(new THREE.BoxGeometry(sw, blockH, 0.28));
-    const stMesh = new THREE.Mesh(stGeo, stepMat);
-    stMesh.position.set(sx, syTop - blockH * 0.5, sz);
-    stMesh.rotation.set(0, -0.42 + f * 0.16 + (rng() - 0.5) * 0.04, 0);
-    stMesh.castShadow = true;
-    stMesh.receiveShadow = true;
-    cragGroup.add(stMesh);
+    const sw = 0.78 + f * 0.24 + (rng() - 0.5) * 0.05;
+    const sd = 0.24 + (rng() - 0.5) * 0.03;
+    const yaw = -0.42 + f * 0.16 + (rng() - 0.5) * 0.05;
+    const cosY = Math.cos(yaw);
+    const sinY = Math.sin(yaw);
+
+    // Bedded mossy crag-stone rubble pillow tucked organically underneath each step (eliminates boxy stair sides!)
+    const riseGap = syTop - terrainY;
+    if (riseGap > 0.06) {
+      for (const sideOff of [-sw * 0.28, 0, sw * 0.28]) {
+        const bx = sx + cosY * sideOff;
+        const bz = sz - sinY * sideOff;
+        const subGeo = track(createFracturedRockGeo(1.0, 7400 + s * 31 + Math.round(sideOff * 20), 3, 0.52));
+        const subMesh = new THREE.Mesh(subGeo, cragRockMat);
+        const subH = Math.max(0.14, riseGap * 0.82);
+        subMesh.position.set(bx, syTop - 0.08 - subH * 0.34, bz);
+        subMesh.scale.set(sw * 0.34, subH * 0.72, sd * 0.84);
+        subMesh.rotation.set(0.06 * (rng() - 0.5), yaw + (rng() - 0.5) * 0.5, 0.06 * (rng() - 0.5));
+        subMesh.castShadow = true;
+        subMesh.receiveShadow = true;
+        cragGroup.add(subMesh);
+      }
+    }
+
+    const slabThick = 0.072; // total visual thickness ~0.14m with 0.034m smooth top & bottom bevels!
+    const split = splitRatios[s];
+    if (split !== undefined) {
+      // Naturally cracked/broken step: two organically fitted worn fieldstone pieces with a narrow mossy crack!
+      const crackGap = 0.042;
+      const leftW = sw * split - crackGap * 0.5;
+      const rightW = sw * (1 - split) - crackGap * 0.5;
+      const leftOff = -sw * 0.5 + leftW * 0.5;
+      const rightOff = sw * 0.5 - rightW * 0.5;
+      const pieces: Array<[number, number, number, number]> = [
+        [leftOff, leftW, 0.008, -0.025],
+        [rightOff, rightW, -0.010, 0.032],
+      ];
+      pieces.forEach(([latOff, pw, zShift, tiltZ], pi) => {
+        const pGeo = track(makeWornStepStoneGeo(pw, sd * (0.94 + pi * 0.08), slabThick, 12.7 + s * 6.3 + pi * 3.9));
+        const pMesh = new THREE.Mesh(pGeo, stepMat);
+        const px = sx + cosY * latOff + sinY * zShift;
+        const pz = sz - sinY * latOff + cosY * zShift;
+        pMesh.position.set(px, syTop - slabThick * 0.5 - 0.022 + (pi === 0 ? 0.006 : -0.004), pz);
+        pMesh.rotation.order = 'YXZ';
+        pMesh.rotation.set((rng() - 0.5) * 0.035, yaw + (pi === 0 ? -0.03 : 0.04), tiltZ);
+        pMesh.castShadow = true;
+        pMesh.receiveShadow = true;
+        cragGroup.add(pMesh);
+      });
+    } else {
+      // Single wide worn, rounded weathered fieldstone step slab
+      const stGeo = track(makeWornStepStoneGeo(sw, sd, slabThick, 5.1 + s * 7.4));
+      const stMesh = new THREE.Mesh(stGeo, stepMat);
+      stMesh.position.set(sx, syTop - slabThick * 0.5 - 0.022, sz);
+      stMesh.rotation.order = 'YXZ';
+      stMesh.rotation.set((rng() - 0.5) * 0.03, yaw, (rng() - 0.5) * 0.035);
+      stMesh.castShadow = true;
+      stMesh.receiveShadow = true;
+      cragGroup.add(stMesh);
+    }
+
+    // Tuck subtle mossy flanking stones along the exposed right bank of the upper steps
+    if (s >= 1 && s <= 5 && s % 2 === 1) {
+      const fx = sx + cosY * (sw * 0.52 + 0.10);
+      const fz = sz - sinY * (sw * 0.52 + 0.10);
+      const fGeo = track(createFracturedRockGeo(1.0, 8810 + s * 43, 3, 0.56));
+      const fMesh = new THREE.Mesh(fGeo, cragRockMat);
+      const fy = getTerrainHeight(fx, fz);
+      const fH = Math.max(0.14, (syTop - fy) * 0.72);
+      fMesh.position.set(fx, fy + fH * 0.34, fz);
+      fMesh.scale.set(0.24, fH, 0.24);
+      fMesh.rotation.set(0.1, rng() * Math.PI * 2, 0.1);
+      fMesh.castShadow = true;
+      fMesh.receiveShadow = true;
+      cragGroup.add(fMesh);
+    }
   }
   scene.add(cragGroup);
 
