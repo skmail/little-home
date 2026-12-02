@@ -591,6 +591,100 @@ export function buildModernBuilding(
     }
   };
 
+  /**
+   * Architectural flush oiled-walnut interior passage door mounted on a Z = const wall face (facing `dirZ` = +1 or -1).
+   * Features dark anodized shadow-gap jambs/header, recessed walnut leaf with crisp relief panel stiles,
+   * slim brushed-brass escutcheon & lever handle, and ZERO coplanar face overlaps!
+   */
+  const addInteriorDoorZ = (
+    xCenter: number,
+    floorY: number,
+    zFace: number,
+    doorW: number,
+    doorH: number,
+    dirZ: 1 | -1 = 1
+  ) => {
+    const jW = 0.028; // dark steel jamb width
+    const jD = 0.026; // projection proud of wall
+    const hw = doorW * 0.5;
+    const zNear = zFace + dirZ * 0.002;
+    const zJambFar = zFace + dirZ * (0.002 + jD);
+    const z0J = Math.min(zNear, zJambFar);
+    const z1J = Math.max(zNear, zJambFar);
+    // Left & right vertical dark anodized door jambs + top header (clean 2mm separation at corners!)
+    addBox(xCenter - hw - jW, floorY, z0J, xCenter - hw, floorY + doorH, z1J, steelMat, false, true);
+    addBox(xCenter + hw, floorY, z0J, xCenter + hw + jW, floorY + doorH, z1J, steelMat, false, true);
+    addBox(xCenter - hw - jW, floorY + doorH + 0.002, z0J, xCenter + hw + jW, floorY + doorH + jW, z1J, steelMat, false, true);
+    // Recessed solid oiled-walnut door leaf (clean 4mm shadow gap inside jambs!)
+    const l0 = Math.min(zFace + dirZ * 0.003, zFace + dirZ * 0.021);
+    const l1 = Math.max(zFace + dirZ * 0.003, zFace + dirZ * 0.021);
+    const lx0 = xCenter - hw + 0.004;
+    const lx1 = xCenter + hw - 0.004;
+    addBox(lx0, floorY + 0.003, l0, lx1, floorY + doorH - 0.004, l1, walnutDoorMat, false, true);
+    // Subtle vertical architectural batten stiles on walnut door leaf (depth +6mm proud of leaf -> zero coplanar!)
+    const b0 = Math.min(zFace + dirZ * 0.023, zFace + dirZ * 0.029);
+    const b1 = Math.max(zFace + dirZ * 0.023, zFace + dirZ * 0.029);
+    const insetX = Math.min(0.055, doorW * 0.16);
+    addBox(lx0 + insetX, floorY + 0.036, b0, lx1 - insetX, floorY + 0.052, b1, walnutDoorMat, false, true);
+    addBox(lx0 + insetX, floorY + doorH - 0.056, b0, lx1 - insetX, floorY + doorH - 0.040, b1, walnutDoorMat, false, true);
+    // Brushed-brass architectural escutcheon backplate + lever handle on latch side (+X side of leaf)
+    const hY = floorY + doorH * 0.44;
+    const hX = lx1 - Math.min(0.065, doorW * 0.18);
+    const e0 = Math.min(zFace + dirZ * 0.023, zFace + dirZ * 0.029);
+    const e1 = Math.max(zFace + dirZ * 0.023, zFace + dirZ * 0.029);
+    addBox(hX - 0.011, hY - 0.042, e0, hX + 0.011, hY + 0.042, e1, brassHardwareMat, false, false);
+    const n0 = Math.min(zFace + dirZ * 0.031, zFace + dirZ * 0.045);
+    const n1 = Math.max(zFace + dirZ * 0.031, zFace + dirZ * 0.045);
+    addBox(hX - 0.006, hY - 0.006, n0, hX + 0.006, hY + 0.006, n1, brassHardwareMat, false, false);
+    const lv0 = Math.min(zFace + dirZ * 0.047, zFace + dirZ * 0.057);
+    const lv1 = Math.max(zFace + dirZ * 0.047, zFace + dirZ * 0.057);
+    addBox(hX - 0.068, hY - 0.007, lv0, hX + 0.010, hY + 0.007, lv1, brassHardwareMat, false, false);
+  };
+
+  /**
+   * Architectural flush oiled-walnut interior passage door mounted on an X = const wall face (facing `dirX` = +1 or -1).
+   */
+  const addInteriorDoorX = (
+    zCenter: number,
+    floorY: number,
+    xFace: number,
+    doorW: number,
+    doorH: number,
+    dirX: 1 | -1 = 1
+  ) => {
+    const jW = 0.028;
+    const jD = 0.026;
+    const hw = doorW * 0.5;
+    const xNear = xFace + dirX * 0.002;
+    const xJambFar = xFace + dirX * (0.002 + jD);
+    const x0J = Math.min(xNear, xJambFar);
+    const x1J = Math.max(xNear, xJambFar);
+    addBox(x0J, floorY, zCenter - hw - jW, x1J, floorY + doorH, zCenter - hw, steelMat, false, true);
+    addBox(x0J, floorY, zCenter + hw, x1J, floorY + doorH, zCenter + hw + jW, steelMat, false, true);
+    addBox(x0J, floorY + doorH + 0.002, zCenter - hw - jW, x1J, floorY + doorH + jW, zCenter + hw + jW, steelMat, false, true);
+    const l0 = Math.min(xFace + dirX * 0.003, xFace + dirX * 0.021);
+    const l1 = Math.max(xFace + dirX * 0.003, xFace + dirX * 0.021);
+    const lz0 = zCenter - hw + 0.004;
+    const lz1 = zCenter + hw - 0.004;
+    addBox(l0, floorY + 0.003, lz0, l1, floorY + doorH - 0.004, lz1, walnutDoorMat, false, true);
+    const b0 = Math.min(xFace + dirX * 0.023, xFace + dirX * 0.029);
+    const b1 = Math.max(xFace + dirX * 0.023, xFace + dirX * 0.029);
+    const insetZ = Math.min(0.055, doorW * 0.16);
+    addBox(b0, floorY + 0.036, lz0 + insetZ, b1, floorY + 0.052, lz1 - insetZ, walnutDoorMat, false, true);
+    addBox(b0, floorY + doorH - 0.056, lz0 + insetZ, b1, floorY + doorH - 0.040, lz1 - insetZ, walnutDoorMat, false, true);
+    const hY = floorY + doorH * 0.44;
+    const hZ = lz1 - Math.min(0.065, doorW * 0.18);
+    const e0 = Math.min(xFace + dirX * 0.023, xFace + dirX * 0.029);
+    const e1 = Math.max(xFace + dirX * 0.023, xFace + dirX * 0.029);
+    addBox(e0, hY - 0.042, hZ - 0.011, e1, hY + 0.042, hZ + 0.011, brassHardwareMat, false, false);
+    const n0 = Math.min(xFace + dirX * 0.031, xFace + dirX * 0.045);
+    const n1 = Math.max(xFace + dirX * 0.031, xFace + dirX * 0.045);
+    addBox(n0, hY - 0.006, hZ - 0.006, n1, hY + 0.006, hZ + 0.006, brassHardwareMat, false, false);
+    const lv0 = Math.min(xFace + dirX * 0.047, xFace + dirX * 0.057);
+    const lv1 = Math.max(xFace + dirX * 0.047, xFace + dirX * 0.057);
+    addBox(lv0, hY - 0.007, hZ - 0.068, lv1, hY + 0.007, hZ + 0.010, brassHardwareMat, false, false);
+  };
+
   // Helper: green-roof parapet tray with dark anodized aluminum top drip-edge coping cap!
   interface GreenRoofBed {
     x0: number;
@@ -677,12 +771,15 @@ export function buildModernBuilding(
       addBox(dx1 - sW, y0 + 0.040, dz - 0.015, dx1, y1 - 0.044, dz + 0.015, steelMat);
       addBox(dx0 + sW + 0.002, y0 + 0.042, dz - 0.012, dx1 - sW - 0.002, y0 + 0.072, dz + 0.012, steelMat);
       addBox(dx0 + sW + 0.002, y1 - 0.074, dz - 0.012, dx1 - sW - 0.002, y1 - 0.046, dz + 0.012, steelMat);
-      // Slim vertical brushed-brass architectural pull handles cleanly clear of standoffs
+      // Slim vertical brushed-brass architectural pull handles on BOTH exterior & interior sides of sliding door!
       const hMidY = y0 + (y1 - y0) * 0.44;
       const hX = dx0 + sW + 0.024;
       addBox(hX - 0.008, hMidY - 0.14, dz + 0.026, hX + 0.008, hMidY + 0.14, dz + 0.040, brassHardwareMat, false, false);
       addBox(hX - 0.005, hMidY - 0.11, dz + 0.014, hX + 0.005, hMidY - 0.095, dz + 0.024, brassHardwareMat, false, false);
       addBox(hX - 0.005, hMidY + 0.095, dz + 0.014, hX + 0.005, hMidY + 0.11, dz + 0.024, brassHardwareMat, false, false);
+      addBox(hX - 0.008, hMidY - 0.14, dz - 0.040, hX + 0.008, hMidY + 0.14, dz - 0.026, brassHardwareMat, false, false);
+      addBox(hX - 0.005, hMidY - 0.11, dz - 0.024, hX + 0.005, hMidY - 0.095, dz - 0.014, brassHardwareMat, false, false);
+      addBox(hX - 0.005, hMidY + 0.095, dz - 0.024, hX + 0.005, hMidY + 0.11, dz - 0.014, brassHardwareMat, false, false);
       // Door glass pane
       const dg = addBox(dx0 + sW + 0.002, y0 + 0.074, dz - 0.004, dx1 - sW - 0.002, y1 - 0.076, dz + 0.004, glassMat, false, false);
       dg.renderOrder = 3;
@@ -719,12 +816,15 @@ export function buildModernBuilding(
       addBox(dx - 0.015, y0 + 0.040, dz1 - sW, dx + 0.015, y1 - 0.044, dz1, steelMat);
       addBox(dx - 0.012, y0 + 0.042, dz0 + sW + 0.002, dx + 0.012, y0 + 0.072, dz1 - sW - 0.002, steelMat);
       addBox(dx - 0.012, y1 - 0.074, dz0 + sW + 0.002, dx + 0.012, y1 - 0.046, dz1 - sW - 0.002, steelMat);
-      // Slim vertical brushed-brass pull bar cleanly clear of standoffs
+      // Slim vertical brushed-brass pull bars on BOTH exterior & interior sides cleanly clear of standoffs
       const hMidY = y0 + (y1 - y0) * 0.44;
       const hZ = dz1 - sW - 0.024;
       addBox(dx - 0.040, hMidY - 0.14, hZ - 0.008, dx - 0.026, hMidY + 0.14, hZ + 0.008, brassHardwareMat, false, false);
       addBox(dx - 0.024, hMidY - 0.11, hZ - 0.005, dx - 0.014, hMidY - 0.095, hZ + 0.005, brassHardwareMat, false, false);
       addBox(dx - 0.024, hMidY + 0.095, hZ - 0.005, dx - 0.014, hMidY + 0.11, hZ + 0.005, brassHardwareMat, false, false);
+      addBox(dx + 0.026, hMidY - 0.14, hZ - 0.008, dx + 0.040, hMidY + 0.14, hZ + 0.008, brassHardwareMat, false, false);
+      addBox(dx + 0.014, hMidY - 0.11, hZ - 0.005, dx + 0.024, hMidY - 0.095, hZ + 0.005, brassHardwareMat, false, false);
+      addBox(dx + 0.014, hMidY + 0.095, hZ - 0.005, dx + 0.024, hMidY + 0.11, hZ + 0.005, brassHardwareMat, false, false);
       const dg = addBox(dx - 0.004, y0 + 0.074, dz0 + sW + 0.002, dx + 0.004, y1 - 0.076, dz1 - sW - 0.002, glassMat, false, false);
       dg.renderOrder = 3;
     }
@@ -783,9 +883,12 @@ export function buildModernBuilding(
   addBox(-1.70, 0.376, -1.35, 0.28, 1.318, -1.26, lowerInteriorMat, false, true);
   // Architectural baseboard shadow reveal & recessed ceiling wash strip in lower studio
   addBox(-1.68, 1.322, -1.24, 0.22, 1.366, 0.62, lowerInteriorMat, false, false);
+  // Architectural oiled-walnut interior passage doors connecting Ground Studio to rear hall & entry foyer!
+  addInteriorDoorZ(-0.56, 0.375, -1.260, 0.44, 0.84, 1);
+  addInteriorDoorX(-0.18, 0.375, 0.326, 0.42, 0.84, -1);
   // Lower-floor architectural glazing + operable courtyard sliding glass door (+Z face), cleanly butt-jointed!
   addSlidingCurtainWallX(-1.314, 0.614, 0.342, 1.376, -1.86, 3, { mullionW: 0.034 });
-  addSlidingCurtainWallZ(-1.714, 0.28, 0.342, 1.376, 0.80, 3, { mullionW: 0.034, doorBay: 1, doorSlide: -0.06 });
+  addSlidingCurtainWallZ(-1.714, 0.28, 0.342, 1.376, 0.80, 3, { mullionW: 0.034, doorBay: 1, doorSlide: -0.14 });
 
   // Clean recessed dark-concrete cantilevered foundation plinth (zero fake culvert / dry-grass waterfall!)
   const waterExcl = new Set<THREE.Object3D>();
@@ -804,8 +907,11 @@ export function buildModernBuilding(
   addBox(-1.990, 1.596, -1.794, 0.314, 2.416, -1.66, interiorWallMat, false, true);
   addBox(0.320, 1.596, -1.656, 0.436, 2.416, 0.72, interiorWallMat, false, true);
   addBox(-1.990, 2.420, -1.794, 0.436, 2.468, 0.850, interiorWallMat, false, false);
-  // Architectural vertical acoustic oak slat accent panel along rear feature wall + recessed ceiling LED cove strip
+  // Architectural vertical acoustic oak slat accent panel along rear feature wall + interior passage doors!
   addAcousticSlatsZ(-1.82, -0.58, 1.602, 2.410, -1.654, 16);
+  // Flush walnut rear gallery door (+Z) & stairwell hallway door (-X) connecting Level-2 to the central core!
+  addInteriorDoorZ(-0.14, 1.595, -1.660, 0.44, 0.75, 1);
+  addInteriorDoorX(-0.24, 1.595, 0.320, 0.46, 0.75, -1);
   // Subtle slim interior steel structural post inside room for architectural depth
   addBox(-0.62, 1.596, -0.58, -0.54, 2.416, -0.50, steelMat);
   // Warm architectural recessed ceiling downlights + linear cove wash bar
@@ -940,8 +1046,9 @@ export function buildModernBuilding(
   addBox(1.186, 1.776, 0.084, 1.26, 2.576, 1.964, interiorWallMat, false, true);
   addBox(1.186, 1.776, -0.034, 2.390, 2.576, 0.080, interiorWallMat, false, true);
   addBox(1.186, 2.580, -0.034, 2.390, 2.628, 1.970, interiorWallMat, false, false);
-  // Vertical acoustic oak slats along back wall of right wing
+  // Vertical acoustic oak slats along back wall of right wing + stairwell passage door on left wall (+X)!
   addAcousticSlatsZ(1.36, 2.34, 1.782, 2.564, 0.086, 12);
+  addInteriorDoorX(1.04, 1.775, 1.260, 0.46, 0.74, 1);
   for (const [lx, lz] of [[1.62, 1.05], [2.14, 1.05]]) {
     const dl = new THREE.Mesh(track(new THREE.CylinderGeometry(0.050, 0.050, 0.018, 10)), downlightMat);
     dl.position.set(lx, 2.570, lz);
@@ -978,8 +1085,10 @@ export function buildModernBuilding(
   addBox(0.346, 2.902, -1.552, 1.530, 3.376, -1.44, interiorWallMat, false, true);
   addBox(0.346, 2.902, -1.436, 0.430, 3.376, -0.490, interiorWallMat, false, true);
   addBox(0.346, 3.380, -1.552, 1.530, 3.428, -0.490, interiorWallMat, false, false);
+  // Flush walnut penthouse access door connecting directly to the stair core!
+  addInteriorDoorZ(0.96, 2.901, -1.440, 0.36, 0.43, 1);
   // Operable sliding glass terrace doors — clean corner butt joint at (1.58, -0.44)
-  addSlidingCurtainWallZ(0.346, 1.530, 2.869, 3.436, -0.44, 3, { mullionW: 0.032, doorBay: 1, doorSlide: -0.08 });
+  addSlidingCurtainWallZ(0.346, 1.530, 2.869, 3.436, -0.44, 3, { mullionW: 0.032, doorBay: 1, doorSlide: -0.14 });
   addSlidingCurtainWallX(-1.552, -0.490, 2.869, 3.436, 1.58, 2, { mullionW: 0.032 });
   // Top penthouse green roof tray seated cleanly above walls at y = 3.442..3.72 with balanced architectural eaves
   addGreenRoofTray(-0.26, -2.16, 1.84, -0.18, 3.442, 3.72, 0.15, 1.25);
