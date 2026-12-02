@@ -10,6 +10,8 @@ import { createBotanicalIvyLeafMaterial, createBotanicalIvySprigGeo } from './bo
 export interface RocketTowerHandle {
   group: THREE.Group;
   chimneyTopWorld: THREE.Vector3;
+  /** On the viewing balcony deck, right of the hatch door: origin on the deck, +Z is where a seated figure looks. */
+  balconySeat: THREE.Object3D;
   rocketRadiusAtY: (y: number) => number;
   update: (time: number, dt: number) => void;
   setNight: (nightE: number) => void;
@@ -1793,6 +1795,8 @@ export function buildRocketTower(
   // =========================================================================
   // 5. UPPER-LEFT VIEWING BALCONY + BOLTED NOSE SERVICE HATCH + REAL CURVED LADDER
   // =========================================================================
+  const balconySeat = new THREE.Group();
+  balconySeat.name = 'rocketBalconySeat';
   {
     const balcY = 4.02;
     const balcAng = -1.46;
@@ -1804,6 +1808,12 @@ export function buildRocketTower(
     const deckOuter = rHull + 0.66;
     const deckW = 0.92;
     const hw = deckW * 0.5;
+
+    // The +X half of the deck is free: the vent and the ladder are on -X, the door is at X = 0.
+    // 0.034 is the top of the deck plate. The seat looks out over the rail, turned a little to the door side.
+    balconySeat.position.set(0.24, 0.034, rHull + 0.36);
+    balconySeat.rotation.y = -0.3;
+    bg.add(balconySeat);
 
     // 1) Hull-conforming extruded balcony deck plate (inner edge follows exact circle r = rHull - 0.05!)
     const deckShape = new THREE.Shape();
@@ -2735,6 +2745,7 @@ export function buildRocketTower(
   return {
     group,
     chimneyTopWorld,
+    balconySeat,
     rocketRadiusAtY,
     setNight: (nightE: number) => {
       nightAmt = nightE;

@@ -290,7 +290,8 @@ async function assembleBuiltScene(
     arch.getBridgeDeckY,
     track,
     variant,
-    arch.smokePlumes
+    arch.smokePlumes,
+    arch.villagerSeat
   );
   const farmyard = isModern
     ? { update: () => {}, setNight: () => {}, attachWalkGrid: () => {} }
@@ -459,7 +460,8 @@ function assembleBuiltSceneSync(
     arch.getBridgeDeckY,
     track,
     variant,
-    arch.smokePlumes
+    arch.smokePlumes,
+    arch.villagerSeat
   );
   const farmyard = isModern
     ? { update: () => {}, setNight: () => {}, attachWalkGrid: () => {} }

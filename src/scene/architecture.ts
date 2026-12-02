@@ -44,6 +44,8 @@ export interface ArchitectureRefs {
   chimney1Top: THREE.Vector3;
   chimney2Top: THREE.Vector3;
   smokePlumes?: SmokePlumeConfig[];
+  /** Modern scene: where the seated villager goes (the rocket's viewing balcony). */
+  villagerSeat?: THREE.Object3D;
   update: (time: number, dt: number) => void;
   setNight: (nightE: number) => void;
   getBridgeDeckY: (wx: number, wz: number) => number | null;
@@ -3021,6 +3023,7 @@ export function buildArchitecture(
   const smokePlumes: SmokePlumeConfig[] = [];
   const modernUpdaters: Array<(time: number, dt: number) => void> = [];
   const modernNightHandlers: Array<(nightE: number) => void> = [];
+  let villagerSeat: THREE.Object3D | undefined;
 
   if (isModern) {
     const modernBldg = buildModernBuilding(scene, textures, track, water, particles);
@@ -3030,6 +3033,7 @@ export function buildArchitecture(
     const rocket = buildRocketTower(scene, textures, track);
     modernUpdaters.push(rocket.update);
     modernNightHandlers.push(rocket.setNight);
+    villagerSeat = rocket.balconySeat;
     // Soft wispy woodsmoke curling up-right from the rocket's fin-side stove chimney!
     smokePlumes.push({
       origin: rocket.chimneyTopWorld,
@@ -3066,6 +3070,7 @@ export function buildArchitecture(
     chimney1Top,
     chimney2Top,
     smokePlumes: isModern ? smokePlumes : undefined,
+    villagerSeat,
     getBridgeDeckY,
     setNight: (nightE: number) => {
       nightAmt = nightE;

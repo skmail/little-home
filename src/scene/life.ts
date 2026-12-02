@@ -357,6 +357,8 @@ interface VillagerRig {
   group: THREE.Group;
   headGroup: THREE.Group;
   pipeEmberMat: THREE.MeshStandardMaterial;
+  /** The glowing tobacco in the pipe bowl: pipe smoke starts here. */
+  pipeEmber: THREE.Mesh;
 }
 
 function createTurnedSpindleGeo(
@@ -828,7 +830,7 @@ function buildSeatedGrandfather(
 
   g.add(headGroup);
 
-  return { group: g, headGroup, pipeEmberMat: matPipeEmber };
+  return { group: g, headGroup, pipeEmberMat: matPipeEmber, pipeEmber };
 }
 
 /**
@@ -1043,7 +1045,8 @@ export function buildLifeAndAtmosphere(
   _getBridgeDeckY: (wx: number, wz: number) => number | null,
   track: <T extends { dispose: () => void }>(obj: T) => T,
   variant: SceneVariant = 'classic',
-  customSmokePlumes?: SmokePlumeConfig[]
+  customSmokePlumes?: SmokePlumeConfig[],
+  villagerSeat?: THREE.Object3D
 ): LifeSystem {
   const isModern = variant === 'modern';
   // =========================================================================
@@ -1475,13 +1478,17 @@ export function buildLifeAndAtmosphere(
   // =========================================================================
   let lifeNightAmt = 0;
   let updateRockingChair = (_time: number) => {};
-  if (!isModern) {
+  // Set when the villager sits on a given seat: the world position of his pipe bowl at rest.
+  let pipeSmokeOrigin: THREE.Vector3 | null = null;
+  if (!isModern || villagerSeat) {
     const rockerRoot = new THREE.Group();
     rockerRoot.name = 'villagerRockingChair';
-    const rcX = -2.6, rcZ = 0.3;
-    const rcY = getTerrainHeight(rcX, rcZ) + 0.005;
-    rockerRoot.position.set(rcX, rcY, rcZ);
-    rockerRoot.rotation.y = 0.78; // facing warmly out toward the bridge, river & sunlit meadow!
+    if (!villagerSeat) {
+      const rcX = -2.6, rcZ = 0.3;
+      const rcY = getTerrainHeight(rcX, rcZ) + 0.005;
+      rockerRoot.position.set(rcX, rcY, rcZ);
+      rockerRoot.rotation.y = 0.78; // facing warmly out toward the bridge, river & sunlit meadow!
+    }
 
     const rockerPivot = new THREE.Group();
     const chair = buildRockingChair(textures, track);
@@ -1491,7 +1498,13 @@ export function buildLifeAndAtmosphere(
     rockerPivot.add(villagerRig.group);
 
     rockerRoot.add(rockerPivot);
-    scene.add(rockerRoot);
+    if (villagerSeat) {
+      villagerSeat.add(rockerRoot);
+      rockerRoot.updateWorldMatrix(true, true);
+      pipeSmokeOrigin = villagerRig.pipeEmber.getWorldPosition(new THREE.Vector3());
+    } else {
+      scene.add(rockerRoot);
+    }
 
     updateRockingChair = (time: number) => {
       // Natural soothing rocking motion with subtle roll-forward shift along the curved rockers!
@@ -1562,6 +1575,8 @@ export function buildLifeAndAtmosphere(
     for (const sp of customSmokePlumes) {
       addPlume(sp.origin, sp.count, sp.maxH, sp.driftX, sp.driftZ, sp.baseRadius, sp.maxOpacity, sp.seedBase);
     }
+    // A thin wisp from the pipe. After the chimney plumes, so that the bounds stay centred on a chimney.
+    if (pipeSmokeOrigin) addPlume(pipeSmokeOrigin, 26, 0.40, 0.10, -0.03, 0.012, 0.26, 1201);
   } else if (!isModern) {
     // Main cottage hearth chimney (tall, airy billowing woodsmoke curling warmly on the breeze!)
     addPlume(chimney1Top, 112, 3.85, 1.38, -0.22, 0.21, 0.165, 101);
@@ -1655,14 +1670,17 @@ export function buildLifeAndAtmosphere(
         float windEff = max(0.35, uWindStrength * (1.0 + travelGust * 0.34 + puffGust));
 
         // Cross-wind von Karman vortex shedding + buoyant helical eddies (organic curling S-ribbons!)
+        // The curl sizes below are in world units for a chimney plume. A plume under 1.5 units tall
+        // (the pipe wisp) scales them down with its height; the chimneys are all taller and keep 1.0.
+        float plumeScale = min(1.0, maxH / 1.5);
         float swirlFreq = 5.8 + fract(seed * 0.71) * 2.6;
-        float swirlR = (0.012 + pow(t, 1.30) * (0.30 + 0.14 * windEff)) * (0.72 + 0.55 * fract(seed * 0.37));
+        float swirlR = (0.012 + pow(t, 1.30) * (0.30 + 0.14 * windEff)) * (0.72 + 0.55 * fract(seed * 0.37)) * plumeScale;
         float ang = t * swirlFreq + seed * 6.2831;
         float crossWave = (sin(t * 5.2 - uTime * 1.35 + gustPhase * 0.5) * 0.22 + cos(t * 3.1 - uTime * 0.72) * 0.12) * pow(t, 1.25) * windEff;
         vec2 curlXZ = vec2(
-          cos(ang) * swirlR + sin(t * 10.2 + seed * 3.1) * 0.05 * t,
-          sin(ang) * swirlR + cos(t * 8.8 + seed * 2.3) * 0.05 * t
-        ) + windPerp * crossWave;
+          cos(ang) * swirlR + sin(t * 10.2 + seed * 3.1) * 0.05 * t * plumeScale,
+          sin(ang) * swirlR + cos(t * 8.8 + seed * 2.3) * 0.05 * t * plumeScale
+        ) + windPerp * crossWave * plumeScale;
 
         // Buoyant rise clears the flue vertically, then bends smoothly along uWindDir; strong gusts lean the plume lower!
         float riseLean = mix(1.0, 0.80, clamp((windEff - 0.65) * 0.85, 0.0, 1.0));
