@@ -43,6 +43,23 @@ export const TAILRACE: ReadonlyArray<[number, number]> = [
 // Half-width of the tailrace water ribbon. The carved channel is narrower, so the ground closes over its edges.
 export const TAILRACE_HALF_WIDTH = 0.30;
 
+// Continuous natural side brook for `?scene=modern` (replaces the split mill headrace/wheelpit/tailrace
+// with one seamless curving stream that stays cleanly clear of the modern building's front steps!).
+export const MODERN_BROOK: ReadonlyArray<[number, number]> = [
+  [2.72, -5.95],
+  [1.92, -5.12],
+  [1.05, -3.95],
+  [0.32, -2.75],
+  [-0.06, -1.80],
+  [-0.22, -1.04],
+  [-0.04, -0.40],
+  [0.42, -0.06],
+  [1.00, -0.14],
+  [1.52, -0.30],
+  [1.86, -0.40],
+];
+export const MODERN_BROOK_HALF_WIDTH = 0.33;
+
 /** Signed-box test in a landmark's local frame (same convention as Object3D.rotation.y). */
 export function insideFootprint(
   x: number,

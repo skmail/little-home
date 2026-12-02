@@ -916,20 +916,20 @@ export function buildModernBuilding(
     addBox(1.135, 0.94, 0.865, 1.17, 0.965, 0.905, downlightMat, false, false);
   }
 
-  // 6 wide floating pale-concrete garden steps anchored cleanly along terrain with subtle under-nose LED accent!
+  // 5 wide floating pale-concrete garden steps anchored cleanly on dry terrain (well clear of the curving garden brook!)
   group.updateMatrixWorld(true);
-  const stepCount = 6;
+  const stepCount = 5;
   const stepPositions: Array<{ sx: number; sy: number; sz: number; sw: number }> = [];
   for (let s = 0; s < stepCount; s++) {
     const f = s / (stepCount - 1);
-    const sx = 0.72 + f * 0.12;
-    const sz = 1.24 + s * 0.28;
-    const sw = 0.96 + f * 0.18;
+    const sx = 0.70 + f * 0.06;
+    const sz = 1.24 + s * 0.25;
+    const sw = 0.94 + f * 0.14;
     const wp = new THREE.Vector3(sx, 0, sz).applyMatrix4(group.matrixWorld);
     const groundLocalY = getTerrainHeight(wp.x, wp.z) - baseY;
-    const sy = Math.max(groundLocalY + 0.09, 0.20 - f * 0.36);
+    const sy = Math.max(groundLocalY + 0.085, 0.20 - f * 0.30);
     stepPositions.push({ sx, sy, sz, sw });
-    addBox(sx - sw * 0.5, sy - 0.075, sz - 0.115, sx + sw * 0.5, sy, sz + 0.115, concreteMat);
+    addBox(sx - sw * 0.5, sy - 0.075, sz - 0.11, sx + sw * 0.5, sy, sz + 0.11, concreteMat);
     addBox(sx - sw * 0.44, sy - 0.18, sz - 0.08, sx + sw * 0.44, sy - 0.075, sz + 0.05, darkConcreteMat);
     // Warm recessed under-step architectural accent strip
     addBox(sx - sw * 0.38, sy - 0.088, sz + 0.055, sx + sw * 0.38, sy - 0.076, sz + 0.078, downlightMat, false, false);

@@ -3,7 +3,7 @@ import { SCENE_PARAMS, type SceneVariant } from './params';
 import { createProceduralTextures, type ProceduralTextureSet } from './textures';
 import { createProceduralTexturesAsync } from './textureLoader';
 import { buildPlateAndTable } from './plateAndTable';
-import { buildTerrain, getTerrainHeight } from './terrain';
+import { buildTerrain, getTerrainHeight, setTerrainVariant } from './terrain';
 import { buildRiver } from './river';
 import { buildArchitecture } from './architecture';
 import { buildVegetation } from './vegetation';
@@ -127,6 +127,7 @@ export async function buildSceneAsync(
   opts: BuildSceneOptions = {}
 ): Promise<BuiltScene> {
   const { onProgress, yieldFrames = true, maxAnisotropy = 8, variant = 'classic' } = opts;
+  setTerrainVariant(variant);
   const maybeYield = async () => {
     if (yieldFrames) await nextPaintFrame();
   };
@@ -162,6 +163,7 @@ async function assembleBuiltScene(
   variant: SceneVariant = 'classic'
 ): Promise<BuiltScene> {
   const isModern = variant === 'modern';
+  setTerrainVariant(variant);
   const disposables: Array<{ dispose: () => void }> = [];
   const track = <T extends { dispose: () => void }>(obj: T): T => {
     disposables.push(obj);
@@ -345,6 +347,7 @@ function assembleBuiltSceneSync(
   variant: SceneVariant = 'classic'
 ): BuiltScene {
   const isModern = variant === 'modern';
+  setTerrainVariant(variant);
   const disposables: Array<{ dispose: () => void }> = [];
   const track = <T extends { dispose: () => void }>(obj: T): T => {
     disposables.push(obj);

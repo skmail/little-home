@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { distanceToPolyline, mulberry32 } from './noise';
-import { HEADRACE, LAYOUT, MILL_POND, TAILRACE, insideFootprint } from './layout';
+import { HEADRACE, LAYOUT, MILL_POND, MODERN_BROOK, TAILRACE, insideFootprint } from './layout';
 import { createSoilMaterial, getIslandRadiusAtAngle, getPathMask, getRiverSample, getSoilWallPoint, getTerrainHeight, getTurfLipPoint } from './terrain';
 import { createCrossedLeafGeo } from './architecture';
 import { applyWindSway } from './wind';
@@ -791,11 +791,9 @@ export function buildVegetation(
     if (Math.hypot(x - LAYOUT.eddy.x, z - LAYOUT.eddy.z) < 1.08) return false;
     if (insideFootprint(x, z, LAYOUT.bridge, 2.05, 0.78)) return false;
     if (isModern) {
-      if (insideFootprint(x, z, LAYOUT.modernBuilding, 2.85, 2.25)) return false;
+      if (insideFootprint(x, z, LAYOUT.modernBuilding, 2.85, 2.62)) return false;
       if (insideFootprint(x, z, LAYOUT.rocket, 1.85, 1.85)) return false;
-      if (Math.hypot(x - MILL_POND.x, z - MILL_POND.z) < MILL_POND.r * 0.96) return false;
-      if (distanceToPolyline(x, z, TAILRACE).dist < 0.42) return false;
-      if (distanceToPolyline(x, z, HEADRACE).dist < 0.46) return false;
+      if (distanceToPolyline(x, z, MODERN_BROOK).dist < 0.46) return false;
     } else {
       if (insideFootprint(x, z, LAYOUT.mainHouse, 1.2, 0.88)) return false;
       if (insideFootprint(x, z, LAYOUT.cottage, 0.95, 0.75)) return false;
@@ -919,7 +917,11 @@ export function buildVegetation(
       const pRiv = getRiverSample(px, pz);
       if (pRiv.dist < pRiv.halfWidth * 1.06 || pRiv.inEddy > 0.06) continue;
       if (Math.hypot(px - LAYOUT.eddy.x, pz - LAYOUT.eddy.z) < 1.02) continue;
-      if (Math.hypot(px - MILL_POND.x, pz - MILL_POND.z) < MILL_POND.r * 0.94) continue;
+      if (isModern) {
+        if (distanceToPolyline(px, pz, MODERN_BROOK).dist < 0.44) continue;
+      } else {
+        if (Math.hypot(px - MILL_POND.x, pz - MILL_POND.z) < MILL_POND.r * 0.94) continue;
+      }
 
       // Ground every individual puff to the EXACT terrain height at (px, pz) -> ZERO floating bushes over banks!
       const puffGroundY = getTerrainHeight(px, pz);
@@ -1324,13 +1326,20 @@ export function buildVegetation(
     const nearRiverBank = riv.dist >= riv.halfWidth * 0.92 && riv.dist <= riv.halfWidth * 1.34;
     const dEddy = Math.hypot(x - LAYOUT.eddy.x, z - LAYOUT.eddy.z);
     const nearEddyRim = dEddy >= 1.24 && dEddy <= 1.58;
-    const nearTailrace = distanceToPolyline(x, z, TAILRACE).dist >= 0.28 && distanceToPolyline(x, z, TAILRACE).dist <= 0.62;
+    const nearTailrace = isModern
+      ? (distanceToPolyline(x, z, MODERN_BROOK).dist >= 0.34 && distanceToPolyline(x, z, MODERN_BROOK).dist <= 0.66)
+      : (distanceToPolyline(x, z, TAILRACE).dist >= 0.28 && distanceToPolyline(x, z, TAILRACE).dist <= 0.62);
     if (!nearRiverBank && !nearEddyRim && !nearTailrace) continue;
     if (riv.dist < riv.halfWidth * 0.90 || riv.inEddy > 0.06 || dEddy < 1.22) continue;
     if (insideFootprint(x, z, LAYOUT.bridge, 2.15, 0.92)) continue;
-    if (insideFootprint(x, z, LAYOUT.mill, 1.55, 0.85)) continue;
-    if (Math.hypot(x - MILL_POND.x, z - MILL_POND.z) < MILL_POND.r * 0.92) continue;
-    if (distanceToPolyline(x, z, HEADRACE).dist < 0.56) continue;
+    if (isModern) {
+      if (insideFootprint(x, z, LAYOUT.modernBuilding, 2.85, 2.25)) continue;
+      if (distanceToPolyline(x, z, MODERN_BROOK).dist < 0.34) continue;
+    } else {
+      if (insideFootprint(x, z, LAYOUT.mill, 1.55, 0.85)) continue;
+      if (Math.hypot(x - MILL_POND.x, z - MILL_POND.z) < MILL_POND.r * 0.92) continue;
+      if (distanceToPolyline(x, z, HEADRACE).dist < 0.56) continue;
+    }
     if (getPathMask(x, z) > 0.48) continue;
     const y = getTerrainHeight(x, z) - 0.02;
     const sc = 0.68 + botRng() * 0.56;

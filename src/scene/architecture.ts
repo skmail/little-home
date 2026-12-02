@@ -1,8 +1,17 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { distanceToPolyline, fbm2D, mulberry32, smoothstep } from './noise';
-import { getHeadraceWaterY, getTailraceWaterY, getTerrainHeight } from './terrain';
-import { HEADRACE, HEADRACE_HALF_WIDTH, LAYOUT, MILL_POND, TAILRACE, TAILRACE_HALF_WIDTH } from './layout';
+import { getHeadraceWaterY, getModernBrookWaterY, getTailraceWaterY, getTerrainHeight } from './terrain';
+import {
+  HEADRACE,
+  HEADRACE_HALF_WIDTH,
+  LAYOUT,
+  MILL_POND,
+  MODERN_BROOK,
+  MODERN_BROOK_HALF_WIDTH,
+  TAILRACE,
+  TAILRACE_HALF_WIDTH,
+} from './layout';
 import { addWaterAttributes, type WaterMaterial } from './water';
 import type { ParticleField } from './particles';
 import { applyTriplanarPBR, createFracturedRockGeo } from './triplanarPBR';
@@ -1484,6 +1493,146 @@ export function buildArchitecture(
   wheelCenterW = mill.localToWorld(new THREE.Vector3(wmW * 0.5 + 0.195, 0.52, 0.06));
   } // end if (!isModern) village cottages & watermill
 
+  const tp = new THREE.Vector3();
+  const tt = new THREE.Vector3();
+  const ts = new THREE.Vector3();
+  const tailStoneGeo = track(createFracturedRockGeo(0.11, 653, 3, 0.62));
+  const tailStoneMats: THREE.Matrix4[] = [];
+
+  if (isModern) {
+    // === SINGLE CONTINUOUS NATURAL GARDEN BROOK FOR `?scene=modern` ===
+    // Flows uninterrupted from the upper river past the wooden sluice gate, curving smoothly clear of the
+    // modern building's front steps and rejoining the lower river above the stone arch bridge (ZERO dry gap!).
+    const brookCurve = new THREE.CatmullRomCurve3(MODERN_BROOK.map(([px, pz]) => new THREE.Vector3(px, 0, pz)));
+    const brookSegs = 68;
+    const brookCols = 10;
+    const bPos: number[] = [];
+    const bUvs: number[] = [];
+    const bIdx: number[] = [];
+
+    for (let i = 0; i <= brookSegs; i++) {
+      const t = i / brookSegs;
+      brookCurve.getPoint(t, tp);
+      brookCurve.getTangent(t, tt).normalize();
+      ts.set(-tt.z, 0, tt.x);
+      const mbS = distanceToPolyline(tp.x, tp.z, MODERN_BROOK);
+      const wy = getModernBrookWaterY(mbS.t);
+      // Tuck outer ribbon edges cleanly inside the mossy carved banks so zero hard quad edge ever appears
+      const halfW = MODERN_BROOK_HALF_WIDTH * 1.44;
+      for (let j = 0; j <= brookCols; j++) {
+        const f = j / brookCols;
+        const lat = (f - 0.5) * 2 * halfW;
+        bPos.push(tp.x + ts.x * lat, wy + 0.002, tp.z + ts.z * lat);
+        bUvs.push(f, t * 7.2);
+      }
+      if (i < brookSegs) {
+        for (let j = 0; j < brookCols; j++) {
+          const a = i * (brookCols + 1) + j;
+          const b = a + 1;
+          const c = a + (brookCols + 1);
+          const d = c + 1;
+          bIdx.push(a, b, c, b, d, c);
+        }
+      }
+      // Natural mossy stream granite pebbles framing BOTH banks all the way around the bend!
+      if (i >= 5 && i <= brookSegs - 4 && i % 3 === 0) {
+        for (const sgn of [-1, 1]) {
+          const jitt = Math.sin(i * 4.3 + sgn * 1.9) * 0.03;
+          const sx = tp.x + ts.x * sgn * (MODERN_BROOK_HALF_WIDTH * 1.08 + jitt);
+          const sz = tp.z + ts.z * sgn * (MODERN_BROOK_HALF_WIDTH * 1.08 + jitt);
+          const sy = getTerrainHeight(sx, sz);
+          dummy.position.set(sx, sy - 0.018, sz);
+          dummy.rotation.set(0.14 * Math.sin(i * 1.9 + sgn), i * 1.3 + sgn, 0.10 * Math.cos(i * 2.3));
+          const sc = 0.72 + ((i * 5 + (sgn > 0 ? 2 : 0)) % 4) * 0.16;
+          dummy.scale.set(sc * 1.12, sc * 0.64, sc * 0.94);
+          dummy.updateMatrix();
+          tailStoneMats.push(dummy.matrix.clone());
+        }
+      }
+    }
+
+    const brookGeo = track(new THREE.BufferGeometry());
+    brookGeo.setAttribute('position', new THREE.Float32BufferAttribute(bPos, 3));
+    brookGeo.setAttribute('uv', new THREE.Float32BufferAttribute(bUvs, 2));
+    brookGeo.setIndex(bIdx);
+    brookGeo.computeVertexNormals();
+    addWaterAttributes(brookGeo, {
+      turb: (along) => {
+        const f = along / 7.2;
+        const riffle = 0.18 * Math.exp(-Math.pow((f - 0.62) / 0.14, 2));
+        return 0.11 + riffle;
+      },
+      depth: 0.22,
+      width: MODERN_BROOK_HALF_WIDTH * 2.1,
+      length: brookCurve.getLength() / 7.2,
+    });
+    {
+      const pAttr = brookGeo.attributes.position;
+      const uAttr = brookGeo.attributes.uv;
+      const dAttr = brookGeo.attributes.aDepth as THREE.BufferAttribute;
+      for (let k = 0; k < pAttr.count; k++) {
+        const bx = pAttr.getX(k);
+        const by = pAttr.getY(k);
+        const bz = pAttr.getZ(k);
+        const along = uAttr.getY(k) / 7.2;
+        const bed = getTerrainHeight(bx, bz);
+        const dRaw = Math.max(-0.18, by - bed);
+        const intakeFade = smoothstep(0.0, 0.09, along);
+        const outletFade = 1.0 - smoothstep(0.89, 1.0, along);
+        const endMask = intakeFade * outletFade;
+        const dOut = dRaw > 0 ? (-0.06 * (1 - endMask) + dRaw * endMask) : dRaw;
+        dAttr.setX(k, dOut);
+      }
+      dAttr.needsUpdate = true;
+    }
+    const brookMesh = new THREE.Mesh(brookGeo, millWaterMat);
+    brookMesh.name = 'modernGardenBrook';
+    brookMesh.receiveShadow = true;
+    brookMesh.renderOrder = 0;
+    scene.add(brookMesh);
+
+    // Rustic weathered oak sluice headgate straddling the upper intake just past the upper river junction
+    const gt = 0.115;
+    brookCurve.getPoint(gt, tp);
+    brookCurve.getTangent(gt, tt).normalize();
+    ts.set(-tt.z, 0, tt.x);
+    const gAng = Math.atan2(tt.x, tt.z);
+    const gY = getModernBrookWaterY(gt);
+    const gateGroup = new THREE.Group();
+    gateGroup.name = 'millRiverIntakeGate';
+    gateGroup.position.set(tp.x, gY, tp.z);
+    gateGroup.rotation.y = gAng;
+    const gPostL = new THREE.Mesh(unitBoxGeo, frameWoodMat);
+    gPostL.scale.set(0.056, 0.44, 0.056);
+    gPostL.position.set(-0.24, 0.10, 0);
+    gPostL.castShadow = true;
+    const gPostR = new THREE.Mesh(unitBoxGeo, frameWoodMat);
+    gPostR.scale.set(0.056, 0.44, 0.056);
+    gPostR.position.set(0.24, 0.10, 0);
+    gPostR.castShadow = true;
+    const gBeam = new THREE.Mesh(unitBoxGeo, frameWoodMat);
+    gBeam.scale.set(0.58, 0.052, 0.064);
+    gBeam.position.set(0, 0.30, 0);
+    gBeam.castShadow = true;
+    const gBoard = new THREE.Mesh(unitBoxGeo, frameWoodMat);
+    gBoard.scale.set(0.42, 0.16, 0.028);
+    gBoard.position.set(0, 0.14, 0);
+    const gRod = new THREE.Mesh(unitBoxGeo, ironMat);
+    gRod.scale.set(0.016, 0.24, 0.016);
+    gRod.position.set(0, 0.30, 0);
+    gateGroup.add(gPostL, gPostR, gBeam, gBoard, gRod);
+    scene.add(gateGroup);
+
+    for (const sgn of [-1, 1]) {
+      const gx = tp.x + ts.x * sgn * 0.31;
+      const gz = tp.z + ts.z * sgn * 0.31;
+      dummy.position.set(gx, getTerrainHeight(gx, gz) - 0.01, gz);
+      dummy.rotation.set(0.12 * sgn, gAng + sgn * 0.8, 0.08);
+      dummy.scale.set(1.05, 0.72, 0.96);
+      dummy.updateMatrix();
+      tailStoneMats.push(dummy.matrix.clone());
+    }
+  } else {
   // Unified seamless MILLPOND BASIN (under the spinning waterwheel) -> TAILRACE STREAM -> RIVER!
   // Built as ONE continuous subdivided water mesh so pond & stream fuse with ZERO seam and ZERO z-fighting!
   const tailPts = [
@@ -1495,11 +1644,6 @@ export function buildArchitecture(
   const tailPos: number[] = [];
   const tailUvs: number[] = [];
   const tailIdx: number[] = [];
-  const tp = new THREE.Vector3();
-  const tt = new THREE.Vector3();
-  const ts = new THREE.Vector3();
-  const tailStoneGeo = track(createFracturedRockGeo(0.11, 653, 3, 0.62));
-  const tailStoneMats: THREE.Matrix4[] = [];
 
   for (let i = 0; i <= tailSegs; i++) {
     const f = i / tailSegs;
@@ -1741,6 +1885,7 @@ export function buildArchitecture(
       tailStoneMats.push(dummy.matrix.clone());
     }
   }
+  } // end if (isModern) continuous garden brook else classic millrace
 
   const tailStonesInst = new THREE.InstancedMesh(tailStoneGeo, streamRockMat, tailStoneMats.length);
   tailStonesInst.name = 'millTailraceRocks';

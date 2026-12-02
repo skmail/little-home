@@ -1,11 +1,25 @@
 import * as THREE from 'three';
 import { cellular2DWrapped, clamp, distanceToPolyline, fbm2D, lerp, ridged2D, smoothstep } from './noise';
-import { SCENE_PARAMS } from './params';
+import { SCENE_PARAMS, type SceneVariant } from './params';
 import { plateTopHeightAt } from './plateAndTable';
 import type { ProceduralTextureSet } from './textures';
-import { HEADRACE, HEADRACE_HALF_WIDTH, LAYOUT, MILL_POND, TAILRACE, TAILRACE_HALF_WIDTH } from './layout';
+import {
+  HEADRACE,
+  HEADRACE_HALF_WIDTH,
+  LAYOUT,
+  MILL_POND,
+  MODERN_BROOK,
+  MODERN_BROOK_HALF_WIDTH,
+  TAILRACE,
+  TAILRACE_HALF_WIDTH,
+} from './layout';
 import { setGlobalTerrainGroundMap } from './triplanarPBR';
 import { WATER_ENV_UNIFORMS } from './water';
+
+let activeTerrainVariant: SceneVariant = 'classic';
+export function setTerrainVariant(variant: SceneVariant): void {
+  activeTerrainVariant = variant;
+}
 
 // S-curve river centerline aligned from iter15 silhouette_iou (lower reach +0.28 right to fix lower_river dxPx=-13.7!)
 export const RIVER_CENTERLINE: ReadonlyArray<[number, number]> = [
@@ -246,8 +260,38 @@ export function getHeadraceWaterY(t: number): number {
   return lerp(startY, endY, clamp(t, 0, 1));
 }
 
+/** Water level of the continuous modern garden brook at polyline parameter t (0 upper river .. 1 lower river). */
+export function getModernBrookWaterY(t: number): number {
+  const startY = getRiverSample(MODERN_BROOK[0][0], MODERN_BROOK[0][1]).waterY - 0.008;
+  const last = MODERN_BROOK[MODERN_BROOK.length - 1];
+  const endY = getRiverSample(last[0], last[1]).waterY - 0.006;
+  const u = clamp(t, 0, 1);
+  // Gentle upper glide + natural rocky riffle drop through the mid bend (t ~ 0.48..0.82) into lower river
+  const profile = u * 0.55 + smoothstep(0.35, 0.85, u) * 0.45;
+  return lerp(startY, endY, profile);
+}
+
 export function getTerrainHeight(x: number, z: number): number {
   let h = groundBeforeTailrace(x, z);
+  if (activeTerrainVariant === 'modern') {
+    // Single continuous carved brook bed along MODERN_BROOK (eliminates classic wheelpit gap & stays clear of modern steps!)
+    const mb = distanceToPolyline(x, z, MODERN_BROOK);
+    if (mb.dist < MODERN_BROOK_HALF_WIDTH * 2.5) {
+      const wY = getModernBrookWaterY(mb.t);
+      const bankEnv = smoothstep(MODERN_BROOK_HALF_WIDTH * 0.85, MODERN_BROOK_HALF_WIDTH * 1.40, mb.dist)
+                    * (1 - smoothstep(MODERN_BROOK_HALF_WIDTH * 1.40, MODERN_BROOK_HALF_WIDTH * 2.45, mb.dist))
+                    * smoothstep(0.04, 0.12, mb.t)
+                    * (1 - smoothstep(0.88, 0.98, mb.t));
+      const minEmbankY = wY + 0.10;
+      if (h < minEmbankY) h = lerp(h, minEmbankY, bankEnv * 0.88);
+      if (mb.dist < MODERN_BROOK_HALF_WIDTH * 1.30) {
+        const bed = wY - 0.24;
+        const chan = 1 - smoothstep(0.16, MODERN_BROOK_HALF_WIDTH * 1.30, mb.dist);
+        if (bed < h) h = lerp(h, bed, chan);
+      }
+    }
+    return h;
+  }
   // 8a. Carved mill headrace leat from the upper river (above upper waterfall) straight to the waterwheel chute!
   const hr = distanceToPolyline(x, z, HEADRACE);
   if (hr.dist < HEADRACE_HALF_WIDTH * 2.5) {
@@ -590,16 +634,26 @@ export function buildTerrain(
     const pathM = getPathMask(x, z);
     tmp.lerp(cPathOchre, pathM * (0.78 + 0.2 * n2));
 
-    // Wet dark banks and submerged bright limestone riverbed (river, eddy cove, millpond & tailrace!)
+    // Wet dark banks and submerged bright limestone riverbed (river, eddy cove & brook/millrace)
     const riv = getRiverSample(x, z);
-    const pondD = Math.hypot(x - MILL_POND.x, z - MILL_POND.z);
-    const pondBedM = 1 - smoothstep(MILL_POND.r * 0.46, MILL_POND.r * 0.96, pondD);
-    const pondWetM = 1 - smoothstep(MILL_POND.r * 0.72, MILL_POND.r * 1.28, pondD);
-    const trC = distanceToPolyline(x, z, TAILRACE);
-    const tailBedM = 1 - smoothstep(TAILRACE_HALF_WIDTH * 0.45, TAILRACE_HALF_WIDTH * 1.05, trC.dist);
-    const tailWetM = 1 - smoothstep(TAILRACE_HALF_WIDTH * 0.72, TAILRACE_HALF_WIDTH * 1.48, trC.dist);
-    const wetMask = Math.max(1 - smoothstep(riv.halfWidth * 0.72, riv.halfWidth * 1.38, riv.dist), pondWetM, tailWetM);
-    const bedMask = Math.max(1 - smoothstep(riv.halfWidth * 0.35, riv.halfWidth * 0.95, riv.dist), pondBedM, tailBedM * 0.92);
+    let sideBedM = 0;
+    let sideWetM = 0;
+    if (activeTerrainVariant === 'modern') {
+      const mbC = distanceToPolyline(x, z, MODERN_BROOK);
+      sideBedM = 1 - smoothstep(MODERN_BROOK_HALF_WIDTH * 0.42, MODERN_BROOK_HALF_WIDTH * 1.05, mbC.dist);
+      sideWetM = 1 - smoothstep(MODERN_BROOK_HALF_WIDTH * 0.72, MODERN_BROOK_HALF_WIDTH * 1.50, mbC.dist);
+    } else {
+      const pondD = Math.hypot(x - MILL_POND.x, z - MILL_POND.z);
+      const pondBedM = 1 - smoothstep(MILL_POND.r * 0.46, MILL_POND.r * 0.96, pondD);
+      const pondWetM = 1 - smoothstep(MILL_POND.r * 0.72, MILL_POND.r * 1.28, pondD);
+      const trC = distanceToPolyline(x, z, TAILRACE);
+      const tailBedM = 1 - smoothstep(TAILRACE_HALF_WIDTH * 0.45, TAILRACE_HALF_WIDTH * 1.05, trC.dist);
+      const tailWetM = 1 - smoothstep(TAILRACE_HALF_WIDTH * 0.72, TAILRACE_HALF_WIDTH * 1.48, trC.dist);
+      sideBedM = Math.max(pondBedM, tailBedM * 0.92);
+      sideWetM = Math.max(pondWetM, tailWetM);
+    }
+    const wetMask = Math.max(1 - smoothstep(riv.halfWidth * 0.72, riv.halfWidth * 1.38, riv.dist), sideWetM);
+    const bedMask = Math.max(1 - smoothstep(riv.halfWidth * 0.35, riv.halfWidth * 0.95, riv.dist), sideBedM);
     tmp.lerp(cWetBank, wetMask * 0.55);
     tmp.lerp(cRiverBed, Math.max(bedMask * 0.86, riv.inEddy * 0.85));
   };
@@ -659,20 +713,29 @@ export function buildTerrain(
 
       terrainColorAt(x, z);
 
-      // Compute damp shoreline wetness margin (river, mill tailrace & eddy pool) for capillary darkened wet-earth bank transition!
+      // Compute damp shoreline wetness margin for capillary darkened wet-earth bank transition!
       const rivW = getRiverSample(x, z);
       let wBank = (1 - smoothstep(rivW.waterY + 0.02, rivW.waterY + 0.22, y)) * (1 - smoothstep(rivW.halfWidth * 0.75, rivW.halfWidth * 1.55, rivW.dist));
-      const trW = distanceToPolyline(x, z, TAILRACE);
-      if (trW.dist < TAILRACE_HALF_WIDTH * 1.65) {
-        const twy = getTailraceWaterY(trW.t);
-        const wTail = (1 - smoothstep(twy + 0.01, twy + 0.14, y)) * (1 - smoothstep(TAILRACE_HALF_WIDTH * 0.55, TAILRACE_HALF_WIDTH * 1.55, trW.dist));
-        wBank = Math.max(wBank, wTail);
-      }
-      const pondWDist = Math.hypot(x - MILL_POND.x, z - MILL_POND.z);
-      if (pondWDist < MILL_POND.r * 1.35) {
-        const pwy = getTailraceWaterY(0.0);
-        const wPond = (1 - smoothstep(pwy + 0.01, pwy + 0.16, y)) * (1 - smoothstep(MILL_POND.r * 0.65, MILL_POND.r * 1.32, pondWDist));
-        wBank = Math.max(wBank, wPond);
+      if (activeTerrainVariant === 'modern') {
+        const mbW = distanceToPolyline(x, z, MODERN_BROOK);
+        if (mbW.dist < MODERN_BROOK_HALF_WIDTH * 1.65) {
+          const bwy = getModernBrookWaterY(mbW.t);
+          const wBrook = (1 - smoothstep(bwy + 0.01, bwy + 0.15, y)) * (1 - smoothstep(MODERN_BROOK_HALF_WIDTH * 0.55, MODERN_BROOK_HALF_WIDTH * 1.55, mbW.dist));
+          wBank = Math.max(wBank, wBrook);
+        }
+      } else {
+        const trW = distanceToPolyline(x, z, TAILRACE);
+        if (trW.dist < TAILRACE_HALF_WIDTH * 1.65) {
+          const twy = getTailraceWaterY(trW.t);
+          const wTail = (1 - smoothstep(twy + 0.01, twy + 0.14, y)) * (1 - smoothstep(TAILRACE_HALF_WIDTH * 0.55, TAILRACE_HALF_WIDTH * 1.55, trW.dist));
+          wBank = Math.max(wBank, wTail);
+        }
+        const pondWDist = Math.hypot(x - MILL_POND.x, z - MILL_POND.z);
+        if (pondWDist < MILL_POND.r * 1.35) {
+          const pwy = getTailraceWaterY(0.0);
+          const wPond = (1 - smoothstep(pwy + 0.01, pwy + 0.16, y)) * (1 - smoothstep(MILL_POND.r * 0.65, MILL_POND.r * 1.32, pondWDist));
+          wBank = Math.max(wBank, wPond);
+        }
       }
       if (rivW.inEddy > 0.01) {
         wBank = Math.max(wBank, (1 - smoothstep(0.58, 0.74, y)) * rivW.inEddy);
