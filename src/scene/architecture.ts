@@ -2053,7 +2053,8 @@ export function buildArchitecture(
   const archInnerW = 1.24;
   const soffitAt = (u: number) => -0.26 + Math.pow(Math.sin(u * Math.PI), 0.82) * (archRise + 0.24);
   const paraTopAt = (u: number) => {
-    const endFlare = Math.pow(Math.abs(u - 0.5) * 2, 4.2) * 0.14;
+    // A slight upturn into the end piers. At 0.14 it read as a hump on the wall.
+    const endFlare = Math.pow(Math.abs(u - 0.5) * 2, 4.2) * 0.02;
     return deckAt(u) + 0.27 + endFlare;
   };
 
@@ -2114,10 +2115,15 @@ export function buildArchitecture(
   bridge.add(bridgeMesh);
 
   // 4 sculpted flared stone abutment corner piers sharing bridgeMasonryMat (bases melt organically into riverbank grass!)
-  const pierGeo = track(createSculptedMasonryBox(0.24, 0.70, 0.24, {
+  // A pier top clears the parapet crest where the parapet enters the pier (crest = top + 0.03 there);
+  // level with it, the two surfaces cut through each other and left slits. The relief is half of the
+  // walls': on a block this small, 0.018 swelled each face into a cushion.
+  const pierBot = -0.07;
+  const pierTop = paraTopAt(0.09 / span) + 0.042;
+  const pierGeo = track(createSculptedMasonryBox(0.24, pierTop - pierBot, 0.24, {
     courseH: 0.088,
     stoneW: 0.14,
-    relief: 0.018,
+    relief: 0.009,
     mossTop: 0.52,
     seed: 517,
     stepDens: 0.036,
@@ -2125,7 +2131,7 @@ export function buildArchitecture(
   for (const sx of [-1, 1]) {
     for (const sz of [-1, 1]) {
       const pier = new THREE.Mesh(pierGeo, bridgeMasonryMat);
-      pier.position.set(sx * (halfSpan + 0.03), 0.28, sz * (archW * 0.5 - 0.075));
+      pier.position.set(sx * (halfSpan + 0.03), (pierBot + pierTop) * 0.5, sz * (archW * 0.5 - 0.075));
       pier.castShadow = true;
       pier.receiveShadow = true;
       bridge.add(pier);

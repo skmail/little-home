@@ -1,0 +1,202 @@
+diff --git a/src/scene/architecture.ts b/src/scene/architecture.ts
+index 439f7bc..2a24f86 100644
+--- a/src/scene/architecture.ts
++++ b/src/scene/architecture.ts
+@@ -17,6 +17,7 @@ import type { ParticleField } from './particles';
+ import { applyTriplanarPBR, createFracturedRockGeo } from './triplanarPBR';
+ import {
+   createChiseledStoneBlockGeo,
++  createDressedStoneBlockGeo,
+   createSculptedArchBridgeGeometry,
+   createSculptedArchWall,
+   createSculptedMasonryBox,
+@@ -2052,10 +2053,9 @@ export function buildArchitecture(
+   const deckAt = (u: number) => deckBase + Math.pow(Math.sin(u * Math.PI), 1.05) * archRise;
+   const archInnerW = 1.24;
+   const soffitAt = (u: number) => -0.26 + Math.pow(Math.sin(u * Math.PI), 0.82) * (archRise + 0.24);
+-  const paraTopAt = (u: number) => {
+-    const endFlare = Math.pow(Math.abs(u - 0.5) * 2, 4.2) * 0.14;
+-    return deckAt(u) + 0.27 + endFlare;
+-  };
++  // The parapet top runs parallel to the deck. It once swelled 0.14 upward at each end, which read
++  // as a hump on the wall; the end piers below now mark the ends.
++  const paraTopAt = (u: number) => deckAt(u) + 0.27;
+ 
+   // Dedicated weathered river-stone bridge material:
+   // - Warm limestone palette harmonized with cottage & castle stonework (ZERO sterile cold grey!)
+@@ -2113,22 +2113,108 @@ export function buildArchitecture(
+   bridgeMesh.receiveShadow = true;
+   bridge.add(bridgeMesh);
+ 
+-  // 4 sculpted flared stone abutment corner piers sharing bridgeMasonryMat (bases melt organically into riverbank grass!)
+-  const pierGeo = track(createSculptedMasonryBox(0.24, 0.70, 0.24, {
+-    courseH: 0.088,
+-    stoneW: 0.14,
+-    relief: 0.018,
+-    mossTop: 0.52,
+-    seed: 517,
+-    stepDens: 0.036,
+-  }));
++  // Dressed stone for the parts a mason cuts one by one: the coping course and the end piers.
++  // Each stone is its own mesh block, so its edges and joints are real at walking distance.
++  const bridgeDressedMat = applyTriplanarPBR(
++    track(new THREE.MeshStandardMaterial({
++      color: 0xd6cdbd,
++      roughness: 0.88,
++      metalness: 0.0,
++      envMapIntensity: 0.34,
++    })),
++    {
++      procMode: 'rock',
++      scale: walkerScale ? 2.6 : 1.5,
++      topScaleRatio: 1.0,
++      bumpStrength: 0.92,
++      pbrNormalScale: 0.98,
++      pbrGain: 1.16,
++      topMoss: walkerScale ? 0.0 : 0.14,
++      mossSlope: 0.74,
++      microGrain: 0.32,
++      mossColor: [0.16, 0.23, 0.05],
++      groundBlend: 0.92,
++      groundBlendHeight: 0.28,
++      pbrSet: textures.pbr.naturalStone,
++    }
++  );
++  const dressRng = mulberry32(7719);
++  const addDressedStone = (
++    cx: number, cy: number, cz: number,
++    w: number, h: number, d: number,
++    rotY: number, rotZ: number, arris: number
++  ) => {
++    const stone = new THREE.Mesh(track(createDressedStoneBlockGeo(w, h, d, arris)), bridgeDressedMat);
++    stone.position.set(cx, cy, cz);
++    stone.rotation.set(0, rotY, rotZ);
++    stone.castShadow = true;
++    stone.receiveShadow = true;
++    bridge.add(stone);
++  };
++
++  // 4 squared end piers: five dressed courses and a cap stone. A pier stands 0.07 above the parapet and
++  // 0.02 proud of the coping on each face, so no pier surface shares a plane with the parapet.
++  const pierW = 0.24;
++  const pierZ = archW * 0.5 - 0.085; // the parapet's centre line
++  const pierBot = -0.07;
++  const pierTop = paraTopAt(0) + 0.07;
++  const pierCourses = 5;
++  const courseH = (pierTop - pierBot) / pierCourses;
+   for (const sx of [-1, 1]) {
+     for (const sz of [-1, 1]) {
+-      const pier = new THREE.Mesh(pierGeo, bridgeMasonryMat);
+-      pier.position.set(sx * (halfSpan + 0.03), 0.28, sz * (archW * 0.5 - 0.075));
+-      pier.castShadow = true;
+-      pier.receiveShadow = true;
+-      bridge.add(pier);
++      const px = sx * (halfSpan + 0.03);
++      for (let c = 0; c < pierCourses; c++) {
++        // Hand-set: each course differs by a few millimetres and a small turn (quantised steps).
++        const jw = pierW + (Math.floor(dressRng() * 3) - 1) * 0.005;
++        const turn = (Math.floor(dressRng() * 3) - 1) * 0.018;
++        addDressedStone(px, pierBot + (c + 0.5) * courseH, sz * pierZ, jw, courseH + 0.004, jw, turn, 0, 0.008);
++      }
++      addDressedStone(px, pierTop + 0.022, sz * pierZ, pierW + 0.044, 0.052, pierW + 0.044, 0, 0, 0.012);
++    }
++  }
++
++  // Coping course: separate stones along each parapet top, from pier to pier. Each stone follows the
++  // slope of the top at its place, sits 0.012 into the wall and overhangs each face by 0.015.
++  {
++    const copeH = 0.056;
++    const copeD = 0.17 + 0.03;
++    const xa = -halfSpan + 0.085; // 0.005 inside each pier face
++    const xb = halfSpan - 0.085;
++    const N = 240;
++    const arc: number[] = [0];
++    for (let i = 1; i <= N; i++) {
++      const x0 = xa + ((i - 1) / N) * (xb - xa), x1 = xa + (i / N) * (xb - xa);
++      arc.push(arc[i - 1] + Math.hypot(x1 - x0, paraTopAt((x1 + halfSpan) / span) - paraTopAt((x0 + halfSpan) / span)));
++    }
++    const xAtArc = (sArc: number) => {
++      let i = 1;
++      while (i < N && arc[i] < sArc) i++;
++      const t = (sArc - arc[i - 1]) / Math.max(1e-6, arc[i] - arc[i - 1]);
++      return xa + ((i - 1 + t) / N) * (xb - xa);
++    };
++    for (const side of [1, -1]) {
++      // Stone lengths from a mason's few sizes, then scaled a little so the course ends at the pier.
++      const lens: number[] = [];
++      let sum = 0;
++      while (sum < arc[N] - 0.08) {
++        const l = 0.13 + Math.floor(dressRng() * 4) * 0.02;
++        lens.push(l);
++        sum += l;
++      }
++      const fit = arc[N] / sum;
++      let s0 = 0;
++      for (const l0 of lens) {
++        const l = l0 * fit;
++        const x0 = xAtArc(s0), x1 = xAtArc(s0 + l);
++        const y0 = paraTopAt((x0 + halfSpan) / span), y1 = paraTopAt((x1 + halfSpan) / span);
++        const lift = Math.floor(dressRng() * 3) * 0.003;
++        addDressedStone(
++          (x0 + x1) * 0.5, (y0 + y1) * 0.5 - 0.012 + copeH * 0.5 + lift, side * pierZ,
++          Math.hypot(x1 - x0, y1 - y0) - 0.003, copeH, copeD + (Math.floor(dressRng() * 3) - 1) * 0.004,
++          0, Math.atan2(y1 - y0, x1 - x0), 0.007
++        );
++        s0 += l;
++      }
+     }
+   }
+ 
+@@ -2154,7 +2240,7 @@ export function buildArchitecture(
+     const x = -halfSpan + u * span;
+     const onFront = brRng() > 0.38;
+     const zMid = (onFront ? 1 : -1) * (archW * 0.5 - 0.085);
+-    const yBase = paraTopAt(u) + 0.016;
++    const yBase = paraTopAt(u) + 0.048; // on top of the coping stones
+     const sc = 0.44 + brRng() * 0.46;
+     dummy.position.set(x, yBase, zMid + (brRng() - 0.5) * 0.11);
+     dummy.rotation.set((brRng() - 0.5) * 0.25, brRng() * Math.PI * 2, (brRng() - 0.5) * 0.25);
+diff --git a/src/scene/masonrySculpt.ts b/src/scene/masonrySculpt.ts
+index adf2ec0..5e2e07c 100644
+--- a/src/scene/masonrySculpt.ts
++++ b/src/scene/masonrySculpt.ts
+@@ -338,6 +338,39 @@ export function createChiseledStoneBlockGeo(opts: {
+   return weldSmoothGeometry(geo, 2e-4);
+ }
+ 
++/**
++ * A dressed (sawn and tooled) stone block: flat faces and a small worn arris of fixed size `arris`
++ * on every edge. Use it where a mason sets cut stones one by one (coping courses, pier quoins, caps).
++ * createChiseledStoneBlockGeo rounds each edge by a share of the block's size, so a small or long
++ * block comes out as a pillow; here the arris stays a few millimetres whatever the block's size.
++ */
++export function createDressedStoneBlockGeo(w: number, h: number, d: number, arris: number): THREE.BufferGeometry {
++  const geo = new THREE.BoxGeometry(w, h, d, 3, 3, 3);
++  const pos = geo.attributes.position;
++  const half = [w * 0.5, h * 0.5, d * 0.5];
++  const c = Math.min(arris, half[0] * 0.45, half[1] * 0.45, half[2] * 0.45);
++  const p = [0, 0, 0];
++  const q = [0, 0, 0];
++  for (let i = 0; i < pos.count; i++) {
++    p[0] = pos.getX(i); p[1] = pos.getY(i); p[2] = pos.getZ(i);
++    let len2 = 0;
++    for (let a = 0; a < 3; a++) {
++      // The inner grid lines move to `c` from each face, so the outer ring of quads is the arris.
++      const onFace = Math.abs(Math.abs(p[a]) - half[a]) < 1e-6;
++      q[a] = Math.sign(p[a]) * (half[a] - c);
++      if (!onFace) p[a] = q[a];
++      len2 += (p[a] - q[a]) * (p[a] - q[a]);
++    }
++    // Push each face vertex out from the inner box by exactly `c`: an edge vertex lands on the 45 degree cut.
++    const k = len2 > 0 ? c / Math.sqrt(len2) : 0;
++    pos.setXYZ(i, q[0] + (p[0] - q[0]) * k, q[1] + (p[1] - q[1]) * k, q[2] + (p[2] - q[2]) * k);
++  }
++  // BoxGeometry keeps each of the 6 faces as its own vertex group: normals stay split along the
++  // middle of every arris (a crisp line) and blend inside a face (a soft, worn shoulder).
++  geo.computeVertexNormals();
++  return geo;
++}
++
+ export interface ArchWindowHole {
+   x: number;
+   y: number; // center Y of the window opening (measured from wall base y = 0)
