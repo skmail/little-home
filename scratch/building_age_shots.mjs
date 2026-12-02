@@ -1,5 +1,5 @@
 // Stills of the aged concrete on the modern building, for a before/after pair.
-// Use: node scratch/building_age_shots.mjs <dist> <outDir> [name:px,py,pz:tx,ty,tz:fov ...]
+// Use: node scratch/building_age_shots.mjs <dist> <outDir> [name:px,py,pz:tx,ty,tz:fov[:night] ...]
 // With views on the command line it shoots only those (any object in the modern scene).
 // Also prints the share of rain-run pixels on two concrete crops, so a change in run count has a number.
 // A run pixel is concrete-coloured (warm grey, not foliage or glass) and darker than 0.92 x the median
@@ -29,8 +29,8 @@ const views = {
   cleanFaceWide: { pos: [-3.66, 1.9, 4.6], target: [-3.674, 1.83, 1.896], fov: 62 },
 };
 const extra = process.argv.slice(4).map((arg) => {
-  const [name, p, t, fov] = arg.split(':');
-  return [name, { pos: p.split(',').map(Number), target: t.split(',').map(Number), fov: Number(fov) }];
+  const [name, p, t, fov, night] = arg.split(':');
+  return [name, { pos: p.split(',').map(Number), target: t.split(',').map(Number), fov: Number(fov), night: Number(night ?? 0) }];
 });
 if (extra.length) {
   for (const k of Object.keys(views)) delete views[k];
@@ -84,7 +84,7 @@ try {
   await page.waitForFunction(() => window.__SCENE_READY__ === true, { timeout: 90000 });
   for (const [name, v] of Object.entries(views)) {
     await page.evaluate((v) => {
-      window.__SET_NIGHT__(0);
+      window.__SET_NIGHT__(v.night ?? 0);
       window.__SET_CAMERA__(v.pos[0], v.pos[1], v.pos[2], v.target[0], v.target[1], v.target[2], v.fov);
       for (let i = 0; i < 3; i++) window.__RENDER_FRAME__();
     }, v);

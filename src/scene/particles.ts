@@ -325,9 +325,10 @@ export function createParticleField(): ParticleField {
               a = clamp(core + halo, 0.0, 1.0);
               col = mix(col * 0.75, vec3(2.25, 2.05, 0.92), smoothstep(0.22, 0.85, core));
             }
-            // Dim daytime water spray/mist/leaves naturally into cool moonlit tones at night (never chalk-white in the dark!)
+            // Night: spray, mist and leaves have no light to make them white. At x0.30-0.58 the mist was
+            // still the brightest thing on the river, so it goes down to the tone of the night foam.
             if (vKind < 1.5 || (vKind > 2.5 && vKind < 3.5)) {
-              col *= mix(vec3(1.0), vec3(0.24, 0.36, 0.54), uNight * 0.92);
+              col *= mix(vec3(1.0), vec3(0.12, 0.17, 0.27), uNight);
             }
             gl_FragColor = vec4(col, vTint.a * a);
           }

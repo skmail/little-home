@@ -315,7 +315,8 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
         float aeratedVeil = smoothstep(0.10, 0.72, turb) * smoothstep(0.32, 0.78, foamPattern + turb * 0.22) * 0.62
                           + smoothstep(0.36, 0.92, turb) * 0.34;
         aeratedVeil = clamp(aeratedVeil * flowMask, 0.0, 0.78);
-        vec3 veilCol = mix(uShallow, uFoam, 0.65) * mix(vec3(1.0), vec3(0.45, 0.64, 0.85), uNight * 0.72);
+        // Night: aerated water is a little lighter than the body (x0.22-0.46), not a pale sheet on it.
+        vec3 veilCol = mix(uShallow, uFoam, 0.65) * mix(vec3(1.0), vec3(0.26, 0.36, 0.52), uNight);
         body = mix(body, veilCol, aeratedVeil);
 
         float laceFw = max(fwidth(lace), 0.002);
@@ -353,7 +354,8 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
 
         // 3D bubble-shaded seafoam (aqua-tinted bubble troughs -> crisp ivory sunlit crests, moonlit at Night!)
         vec3 frothBase = mix(vec3(0.74, 0.90, 0.92), uFoam, smoothstep(0.18, 0.82, grain));
-        vec3 froth = frothBase * mix(vec3(1.0), vec3(0.48, 0.62, 0.84), uNight * 0.72);
+        // Night: foam has no light to make it white. It stays the lightest tone of the water, as dim moonlit blue.
+        vec3 froth = frothBase * mix(vec3(1.0), vec3(0.30, 0.40, 0.56), uNight);
         diffuseColor.rgb = mix(body, froth, foam);
 
         // TRUE SINGLE-LAYER LIQUID GLASS ALPHA:
@@ -529,21 +531,19 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
           vec3 sssCol = mix(vec3(0.04, 0.24, 0.23), vec3(0.008, 0.035, 0.068), uNight);
           reflectedLight.indirectDiffuse += sssCol * subScatter * backLit;
 
-          // 5. Night Magic: Warm Shimmering Mill/Cottage Lantern Reflections + Subtle Bioluminescent Aqua Rapids!
+          // 5. Night: warm lantern spill near the mill. The water emits nothing (a glow on the rapids and
+          //    falls made them the brightest thing in the night scene).
           if (uNight > 0.02) {
             vec3 toMillLantern = vec3(-1.55, 1.75, 0.35) - vWorldPos;
             float millDist = length(toMillLantern);
             // Warm lantern spill only, no mirror lobe: the lobe made broad orange sheets across the pond.
             float lanternDiff = smoothstep(3.2, 0.5, millDist) * 0.08;
             reflectedLight.directDiffuse += vec3(1.45, 0.72, 0.22) * lanternDiff * uNight * (1.0 - foam * 0.55);
-
-            float bioMask = (smoothstep(0.28, 0.88, turb) * smoothstep(0.42, 0.82, lace) + vFall * 0.55) * uNight;
-            reflectedLight.indirectDiffuse += vec3(0.025, 0.20, 0.25) * bioMask;
           }
         }`
       );
   };
-  material.customProgramCacheKey = () => 'water_glass_v6';
+  material.customProgramCacheKey = () => 'water_glass_v7';
 
   return {
     material,

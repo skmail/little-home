@@ -5,7 +5,7 @@ import { clamp, distanceToPolyline, fbm2D, mulberry32, ridged2D, smoothstep } fr
 import { applyTriplanarPBR, createFracturedRockGeo } from './triplanarPBR';
 import type { ProceduralTextureSet } from './textures';
 import { HEADRACE, HEADRACE_HALF_WIDTH, LAYOUT } from './layout';
-import type { WaterMaterial } from './water';
+import { WATER_ENV_UNIFORMS, type WaterMaterial } from './water';
 import type { ParticleField } from './particles';
 
 export interface RiverSystem {
@@ -510,7 +510,7 @@ export function buildRiver(
   }
 
   const sprayMat = track(new THREE.ShaderMaterial({
-    uniforms: { uMap: { value: textures.smokeSprite } },
+    uniforms: { uMap: { value: textures.smokeSprite }, uNight: WATER_ENV_UNIFORMS.uWaterNight },
     transparent: true,
     depthWrite: false,
     vertexShader: /* glsl */ `
@@ -526,6 +526,7 @@ export function buildRiver(
     `,
     fragmentShader: /* glsl */ `
       uniform sampler2D uMap;
+      uniform float uNight;
       varying float vAlpha;
       void main() {
         vec4 tex = texture2D(uMap, gl_PointCoord);
@@ -533,6 +534,8 @@ export function buildRiver(
         if (a < 0.02) discard;
         // Soft sunlit whitewater spray tint (subtle cool aqua edge, bright frothy white core)
         vec3 col = mix(vec3(0.84, 0.93, 0.94), vec3(1.0, 1.0, 0.99), tex.a);
+        // This material is unlit, so at night it stayed full white. It takes the tone of the night mist.
+        col *= mix(vec3(1.0), vec3(0.12, 0.17, 0.27), uNight);
         gl_FragColor = vec4(col, a);
       }
     `,
