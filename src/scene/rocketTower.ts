@@ -1099,14 +1099,14 @@ export function buildRocketTower(
   const addRocketWindow = (y: number, theta: number, w: number, h: number) => {
     const cr = Math.min(w, h) * 0.24;
 
-    // 1) Riveted outer mounting flange collar hugging the curved rocket skin
+    // 1) Riveted outer mounting flange collar hugging the curved rocket skin (cleanly behind bezel — zero coplanar overlap!)
     const flangeShape = new THREE.Shape(roundedRectPoints(w + 0.125, h + 0.125, cr + 0.045, false, 6, 6));
-    flangeShape.holes.push(new THREE.Path(roundedRectPoints(w - 0.01, h - 0.01, Math.max(0.02, cr - 0.005), true, 6, 6)));
+    flangeShape.holes.push(new THREE.Path(roundedRectPoints(w + 0.036, h + 0.036, Math.max(0.02, cr + 0.012), true, 6, 6)));
     const flangeGeo = new THREE.ExtrudeGeometry(flangeShape, {
-      depth: 0.022,
+      depth: 0.016,
       bevelEnabled: true,
-      bevelSize: 0.007,
-      bevelThickness: 0.007,
+      bevelSize: 0.005,
+      bevelThickness: 0.005,
       bevelSegments: 2,
     });
     flangeGeo.translate(0, 0, -0.006);
@@ -1120,13 +1120,13 @@ export function buildRocketTower(
     const bezelShape = new THREE.Shape(roundedRectPoints(w + 0.068, h + 0.068, cr + 0.026, false, 6, 6));
     bezelShape.holes.push(new THREE.Path(roundedRectPoints(w, h, cr, true, 6, 6)));
     const bezelGeo = new THREE.ExtrudeGeometry(bezelShape, {
-      depth: 0.046,
+      depth: 0.042,
       bevelEnabled: true,
       bevelSize: 0.010,
-      bevelThickness: 0.012,
+      bevelThickness: 0.010,
       bevelSegments: 3,
     });
-    bezelGeo.translate(0, 0, 0.006);
+    bezelGeo.translate(0, 0, 0.016);
     conformGeoToRocketHull(bezelGeo, y, theta);
     const bezelMesh = new THREE.Mesh(track(bezelGeo), weatheredSteelMat);
     bezelMesh.castShadow = true;
@@ -1226,14 +1226,14 @@ export function buildRocketTower(
   ) => {
     const cr = Math.min(w * 0.24, 0.095);
 
-    // 1) Riveted bulkhead mounting flange wrapping cleanly around the curved hull
+    // 1) Riveted bulkhead mounting flange wrapping cleanly around the curved hull (non-overlapping inner cutout!)
     const flShape = new THREE.Shape(roundedRectPoints(w + 0.13, h + 0.13, cr + 0.05, false, 6, 6));
-    flShape.holes.push(new THREE.Path(roundedRectPoints(w - 0.01, h - 0.01, Math.max(0.02, cr - 0.005), true, 6, 6)));
+    flShape.holes.push(new THREE.Path(roundedRectPoints(w + 0.040, h + 0.040, Math.max(0.02, cr + 0.014), true, 6, 6)));
     const flGeo = new THREE.ExtrudeGeometry(flShape, {
-      depth: 0.020,
+      depth: 0.016,
       bevelEnabled: true,
-      bevelSize: 0.006,
-      bevelThickness: 0.006,
+      bevelSize: 0.005,
+      bevelThickness: 0.005,
       bevelSegments: 2,
     });
     flGeo.translate(0, 0, -0.006);
@@ -1243,17 +1243,17 @@ export function buildRocketTower(
     flMesh.receiveShadow = true;
     group.add(flMesh);
 
-    // 2) Heavy chamfered rounded-corner bulkhead coaming frame (zero boxy sticks!)
+    // 2) Heavy chamfered rounded-corner bulkhead coaming frame (zero boxy sticks, zero coplanar overlap with flange!)
     const frShape = new THREE.Shape(roundedRectPoints(w + 0.072, h + 0.072, cr + 0.028, false, 6, 6));
     frShape.holes.push(new THREE.Path(roundedRectPoints(w, h, cr, true, 6, 6)));
     const frGeo = new THREE.ExtrudeGeometry(frShape, {
-      depth: 0.054,
+      depth: 0.048,
       bevelEnabled: true,
       bevelSize: 0.010,
-      bevelThickness: 0.012,
+      bevelThickness: 0.010,
       bevelSegments: 3,
     });
-    frGeo.translate(0, 0, 0.004);
+    frGeo.translate(0, 0, 0.016);
     conformGeoToRocketHull(frGeo, y, theta);
     const frMesh = new THREE.Mesh(track(frGeo), weatheredSteelMat);
     frMesh.castShadow = true;
@@ -1398,14 +1398,14 @@ export function buildRocketTower(
     }
   };
 
-  // Lower front entry bulkhead hatch door seated cleanly RIGHT AT THE BOTTOM above the engine flange (y = 0.94, sill = 0.56!)
-  addHatchDoor(0.94, -0.18, 0.46, 0.72, { transomGlow: true });
+  // Lower front entry bulkhead hatch door seated cleanly RIGHT ABOVE the threshold stoop (y = 1.00, flange clears stoop top 0.57!)
+  addHatchDoor(1.00, -0.18, 0.46, 0.72, { transomGlow: true });
   // Mid-right weathered bulkhead hatch door opening onto curved mid-right landing (theta = 0.42)
-  addHatchDoor(2.40, 0.42, 0.46, 0.68);
+  addHatchDoor(2.42, 0.42, 0.46, 0.68);
   // Upper-right bulkhead hatch door with machined porthole & curved sheet-metal rain visor (theta = 1.18)
-  addHatchDoor(4.32, 1.18, 0.38, 0.62, { portholeGlow: true, awning: true });
-  // Upper-left viewing balcony bulkhead door with glowing machined porthole (theta = -1.46, sill flush at y=4.02!)
-  addHatchDoor(4.34, -1.46, 0.38, 0.60, { portholeGlow: true });
+  addHatchDoor(4.36, 1.18, 0.38, 0.62, { portholeGlow: true, awning: true });
+  // Upper-left viewing balcony bulkhead door with glowing machined porthole (theta = -1.46, flange clears deck cleanly!)
+  addHatchDoor(4.40, -1.46, 0.38, 0.60, { portholeGlow: true });
 
   // Caged marine brass bulkhead porch sconce lamps beside the lower entry & mid-right stairwell doors!
   const addBulkheadSconce = (y: number, theta: number) => {
@@ -1508,14 +1508,14 @@ export function buildRocketTower(
     deckMesh.receiveShadow = true;
     bg.add(deckMesh);
 
-    // 2) Perimeter dark-steel C-channel edge trim & clean angled I-strut knee braces with hull mounting pads
-    const frontTrim = new THREE.Mesh(track(new THREE.BoxGeometry(deckW + 0.02, 0.064, 0.024)), weatheredSteelMat);
-    frontTrim.position.set(0, 0.0, deckOuter + 0.006);
+    // 2) Proud perimeter dark-steel C-channel edge trim (cleanly taller than deck ±0.034 & non-overlapping corners!)
+    const frontTrim = new THREE.Mesh(track(new THREE.BoxGeometry(deckW + 0.048, 0.080, 0.024)), weatheredSteelMat);
+    frontTrim.position.set(0, 0.0, deckOuter + 0.018);
     bg.add(frontTrim);
-    for (const sx of [-hw, hw]) {
-      const zIn = Math.sqrt(Math.max(0.04, rHull * rHull - sx * sx)) - 0.02;
-      const sideLen = deckOuter - zIn;
-      const sideTrim = new THREE.Mesh(track(new THREE.BoxGeometry(0.024, 0.064, sideLen)), weatheredSteelMat);
+    for (const sx of [-hw - 0.014, hw + 0.014]) {
+      const zIn = Math.sqrt(Math.max(0.04, rHull * rHull - hw * hw)) - 0.02;
+      const sideLen = Math.max(0.05, deckOuter + 0.004 - zIn);
+      const sideTrim = new THREE.Mesh(track(new THREE.BoxGeometry(0.024, 0.080, sideLen)), weatheredSteelMat);
       sideTrim.position.set(sx, 0.0, zIn + sideLen * 0.5);
       bg.add(sideTrim);
     }
@@ -1913,10 +1913,10 @@ export function buildRocketTower(
     const lowRailSegs = 6;
     for (let i = 0; i < lowRailSegs; i++) {
       const th = lowTh0 + (lowTh1 - lowTh0) * (i / lowRailSegs);
-      const rOut = rocketRadiusAtY(lowY) + 0.012 + treadWidthAt(th);
+      const rOut = rocketRadiusAtY(lowY) + 0.018 + treadWidthAt(th);
       outerRailPts.push(new THREE.Vector3(Math.sin(th) * rOut, lowY + railH, Math.cos(th) * rOut));
       midRailPts.push(new THREE.Vector3(Math.sin(th) * rOut, lowY + railH * 0.5, Math.cos(th) * rOut));
-      stringerPts.push(new THREE.Vector3(Math.sin(th) * rOut, lowY - 0.014, Math.cos(th) * rOut));
+      stringerPts.push(new THREE.Vector3(Math.sin(th) * rOut, lowY - 0.022, Math.cos(th) * rOut));
       if (i % 2 === 0) pushPost(th, rOut, lowY);
     }
 
