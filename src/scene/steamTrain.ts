@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { RAIL_TOP_OFFSET, TRACK_GAUGE, type TrainTrackSystem } from './trainTrack';
+import { TRAIN_EVENT, TRAIN_SOUND, pushTrainEvent } from './trainSoundEvents';
 import { WIND_UNIFORMS } from './wind';
 import type { ProceduralTextureSet } from './textures';
 
@@ -2871,6 +2872,23 @@ export function buildSteamTrain(
   let tunnelDarkness = trackSys.isInsideTunnelU(currentU) ? 1 : 0;
   const CRUISE_SPEED_MPS = 1.45;
 
+  // Sound: four exhaust beats per driving-wheel turn (two double-acting cylinders), and a clack
+  // from every axle as it crosses a rail joint. Rails are ~7 m (2.3 units) long, a whole number
+  // of them round the loop so the joints stay put as the train laps.
+  const railCount = Math.round(trackSys.trackLength / 2.3);
+  const railLen = trackSys.trackLength / railCount;
+  const BEAT = Math.PI * 0.5;
+  let lastBeat = Math.floor(distTraveled / driveR / BEAT);
+  // Arc position of the lead car's centre, unwrapped so joint indices only ever count up.
+  const arcBase = trackSys.heroLocomotiveU * trackSys.trackLength;
+  const lastJoint = new Float64Array(cars.length * 2);
+  for (let i = 0; i < cars.length; i++) {
+    for (let k = 0; k < 2; k++) {
+      lastJoint[i * 2 + k] = Math.floor((arcBase + distTraveled - cars[i].arcOffset + (k === 0 ? 1 : -1) * cars[i].halfWheelbase) / railLen);
+    }
+  }
+  const jointPos = new THREE.Vector3();
+
   return {
     group,
     setNight: (nightE: number) => {
@@ -2900,6 +2918,27 @@ export function buildSteamTrain(
       cylSteamAnchor.updateMatrixWorld(false);
       stackTipAnchor.getWorldPosition(stackWorld);
       cylSteamAnchor.getWorldPosition(cylWorld);
+
+      TRAIN_SOUND.stackX = stackWorld.x;
+      TRAIN_SOUND.stackY = stackWorld.y;
+      TRAIN_SOUND.stackZ = stackWorld.z;
+      const beat = Math.floor(distTraveled / driveR / BEAT);
+      if (beat !== lastBeat) {
+        const ago = (distTraveled - beat * BEAT * driveR) / CRUISE_SPEED_MPS;
+        pushTrainEvent(TRAIN_EVENT.chuff, ago, stackWorld.x, stackWorld.y, stackWorld.z, ((beat % 4) + 4) % 4);
+        lastBeat = beat;
+      }
+      for (let i = 0; i < cars.length; i++) {
+        for (let k = 0; k < 2; k++) {
+          const sAxle = arcBase + distTraveled - cars[i].arcOffset + (k === 0 ? 1 : -1) * cars[i].halfWheelbase;
+          const j = Math.floor(sAxle / railLen);
+          if (j === lastJoint[i * 2 + k]) continue;
+          lastJoint[i * 2 + k] = j;
+          const uJ = (((j % railCount) + railCount) % railCount) / railCount;
+          trackSys.trackCurve.getPointAt(uJ, jointPos);
+          pushTrainEvent(TRAIN_EVENT.clack, (sAxle - j * railLen) / CRUISE_SPEED_MPS, jointPos.x, jointPos.y + RAIL_TOP_OFFSET, jointPos.z, i);
+        }
+      }
 
       fireboxMat.emissiveIntensity = (1.85 + nightLevel * 1.6) * (0.92 + 0.08 * Math.sin(time * 9.3) + 0.05 * Math.cos(time * 14.7));
 

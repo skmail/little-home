@@ -4,6 +4,8 @@ import type { ControlMode, SceneVariant } from './params';
 import { WIND_UNIFORMS } from './wind';
 import { FOLIAGE_SWINGS, clearSwingSum, emptyFamilySwings, type FamilySwings, type FoliageSwingSum } from '../foliageSprings';
 import { FOLIAGE_FAMILIES, FOLIAGE_VARIANTS, renderFoliageEvent, type FoliageFamily, type FoliagePhase } from './foliageFoley';
+import { CHUFF_VARIANTS, CLACK_VARIANTS, renderChuff, renderRailClack } from './trainFoley';
+import { TRAIN_EVENT, TRAIN_EVENT_STRIDE, TRAIN_SOUND } from './trainSoundEvents';
 import {
   float32ToMonoAudioBuffer,
   float32ToStereoAudioBuffer,
@@ -101,6 +103,20 @@ const RUSTLE_MAX_VOICES = 12;
 const RUSTLE_PUSH_TRAVEL = 0.45;
 const RUSTLE_BACK_TRAVEL = 0.3;
 
+// Steam train (?scene=train). Level per voice before distance; the chuff pattern is the uneven
+// beat of one wheel turn (two cylinders, valves never set quite evenly): chuff-chuff-chuff-chuff.
+const CHUFF_GAIN = 0.68;
+const CHUFF_BEAT_LEVEL = [1, 0.8, 0.93, 0.74];
+const CLACK_GAIN = 0.32;
+// Events are scheduled this far ahead, minus how long ago in the frame they happened, so they
+// keep their spacing; the train's step is clamped to 50 ms, so this never clamps to "now".
+const TRAIN_LEAD_SEC = 0.06;
+// Sound travel: 1 unit is ~3.2 m, so a joint 20 m off is heard ~60 ms late.
+const SOUND_SEC_PER_UNIT = 3.2 / 343;
+const TRAIN_MAX_VOICES = 24;
+// Beyond this a clack is under the beds anyway; no voice is made.
+const CLACK_MAX_DIST = 30;
+
 export function createSpatialAudio(
   variant: SceneVariant = 'classic',
   controlMode: ControlMode = 'orbit'
@@ -169,6 +185,15 @@ export function createSpatialAudio(
     FamilySwings
   >;
   let rustleVoices = 0;
+
+  // Steam train: one source rides the chimney (chuffs), clacks get a short-lived panner at the joint.
+  let trainBus: GainNode | null = null;
+  let locoSpatial: SpatialSource | null = null;
+  const chuffBank: AudioBuffer[] = [];
+  const clackBank: AudioBuffer[] = [];
+  let trainVoices = 0;
+  let lastChuff = -1;
+  let lastClack = -1;
 
   // Event timers (anchored cleanly to actual `time` on first active update frame!)
   let timersPrimed = false;
@@ -939,6 +964,8 @@ export function createSpatialAudio(
     };
     bakeNext();
 
+    if (variant === 'train' && dryBus && wetBus) buildTrainAudio(audioCtx);
+
     // --- 9. FIRST-PERSON FOLEY BUS (plant rustle, wading) ---
     if (isWalker && dryBus && wetBus) {
       foliageBus = audioCtx.createGain();
@@ -960,6 +987,120 @@ export function createSpatialAudio(
       folWet.connect(wetBus);
 
     }
+  }
+
+  function buildTrainAudio(audioCtx: AudioContext): void {
+    trainBus = audioCtx.createGain();
+    const dry = audioCtx.createGain();
+    dry.gain.value = 0.9;
+    const wet = audioCtx.createGain();
+    wet.gain.value = 0.22;
+    trainBus.connect(dry);
+    dry.connect(dryBus!);
+    trainBus.connect(wet);
+    wet.connect(wetBus!);
+    locoSpatial = makeSpatialSource(audioCtx, TRAIN_SOUND.stackX, TRAIN_SOUND.stackY, TRAIN_SOUND.stackZ, {
+      refDistance: 3.0,
+      rolloff: 1.0,
+      baseGain: 1.0,
+      minCutoff: 1800,
+      maxCutoff: 9000,
+      nearDist: 1.0,
+      farDist: 25.0,
+      reverbSend: 0.22,
+    });
+    // makeSpatialSource feeds the shared dry bus; the train's own bus carries the joint voices.
+    // ~1.5 ms a sound: one per task so the first frames after start stay smooth.
+    const sr = audioCtx.sampleRate;
+    let job = 0;
+    const bakeNext = () => {
+      if (disposed) return;
+      if (job < CHUFF_VARIANTS) chuffBank.push(float32ToMonoAudioBuffer(audioCtx, renderChuff(job + 1, sr), sr));
+      else if (job < CHUFF_VARIANTS + CLACK_VARIANTS) clackBank.push(float32ToMonoAudioBuffer(audioCtx, renderRailClack(job - CHUFF_VARIANTS + 1, sr), sr));
+      else return;
+      job++;
+      setTimeout(bakeNext, 0);
+    };
+    bakeNext();
+  }
+
+  function pickVariant(n: number, last: number): number {
+    let v = Math.floor(nextRand() * n);
+    if (v === last) v = (v + 1) % n;
+    return v;
+  }
+
+  /** Plays the train's events of this frame: chuffs into the chimney source, clacks at their joint. */
+  function drainTrain(now: number): void {
+    const n = TRAIN_SOUND.n;
+    TRAIN_SOUND.n = 0;
+    if (!ctx || !trainBus || !locoSpatial) return;
+    const loco = locoSpatial;
+    loco.pos.set(TRAIN_SOUND.stackX, TRAIN_SOUND.stackY, TRAIN_SOUND.stackZ);
+    loco.panner.positionX.setTargetAtTime(loco.pos.x, now, 0.03);
+    loco.panner.positionY.setTargetAtTime(loco.pos.y, now, 0.03);
+    loco.panner.positionZ.setTargetAtTime(loco.pos.z, now, 0.03);
+    const ev = TRAIN_SOUND.ev;
+    for (let i = 0; i < n; i++) {
+      if (trainVoices >= TRAIN_MAX_VOICES) break;
+      const o = i * TRAIN_EVENT_STRIDE;
+      const kind = ev[o];
+      const x = ev[o + 2], y = ev[o + 3], z = ev[o + 4];
+      const d = Math.hypot(x - camPos.x, y - camPos.y, z - camPos.z);
+      const when = now + Math.max(0, TRAIN_LEAD_SEC - ev[o + 1] + d * SOUND_SEC_PER_UNIT);
+      if (kind === TRAIN_EVENT.chuff) {
+        if (chuffBank.length === 0) continue;
+        lastChuff = pickVariant(chuffBank.length, lastChuff);
+        playTrainVoice(chuffBank[lastChuff], CHUFF_GAIN * CHUFF_BEAT_LEVEL[ev[o + 5] & 3], when, loco.clarityLP, null);
+      } else if (kind === TRAIN_EVENT.clack) {
+        if (clackBank.length === 0 || d > CLACK_MAX_DIST) continue;
+        lastClack = pickVariant(clackBank.length, lastClack);
+        playTrainVoice(clackBank[lastClack], CLACK_GAIN, when, trainBus, [x, y, z, d]);
+      }
+    }
+  }
+
+  /** One train voice; `at` = [x, y, z, distance] gives it its own panner and air absorption. */
+  function playTrainVoice(buf: AudioBuffer, gain: number, when: number, dest: AudioNode, at: [number, number, number, number] | null): void {
+    const audioCtx = ctx!;
+    const src = audioCtx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = 0.97 + nextRand() * 0.06;
+    const g = audioCtx.createGain();
+    g.gain.value = gain;
+    src.connect(g);
+    let lp: BiquadFilterNode | null = null;
+    let panner: PannerNode | null = null;
+    if (at) {
+      lp = audioCtx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.Q.value = 0.5;
+      // Same air absorption curve as the loco source: 9 kHz close, 1.8 kHz at 25 units.
+      const t = Math.max(0, Math.min(1, (at[3] - 1) / 24));
+      lp.frequency.value = 9000 / Math.pow(5, t * 0.92);
+      panner = audioCtx.createPanner();
+      panner.panningModel = 'HRTF';
+      panner.distanceModel = 'inverse';
+      panner.refDistance = 3.0 * REF_DISTANCE_SCALE;
+      panner.rolloffFactor = 1.0;
+      panner.positionX.value = at[0];
+      panner.positionY.value = at[1];
+      panner.positionZ.value = at[2];
+      g.connect(lp);
+      lp.connect(panner);
+      panner.connect(dest);
+    } else {
+      g.connect(dest);
+    }
+    trainVoices++;
+    src.onended = () => {
+      trainVoices--;
+      src.disconnect();
+      g.disconnect();
+      lp?.disconnect();
+      panner?.disconnect();
+    };
+    src.start(when);
   }
 
   let preparePromise: Promise<void> | null = null;
@@ -1035,7 +1176,10 @@ export function createSpatialAudio(
   }
 
   function update(camera: THREE.Camera, time: number, _dt: number, nightBlend: number): void {
-    if (!started || !ctx || ctx.state !== 'running' || muted) return;
+    if (!started || !ctx || ctx.state !== 'running' || muted) {
+      TRAIN_SOUND.n = 0;
+      return;
+    }
 
     // Beds (wheel, hearth) come in with the swell; character events wait until it is half up.
     if (!timersPrimed) {
@@ -1070,6 +1214,7 @@ export function createSpatialAudio(
       listener.setPosition(camPos.x, camPos.y, camPos.z);
       listener.setOrientation(camFwd.x, camFwd.y, camFwd.z, camUp.x, camUp.y, camUp.z);
     }
+    drainTrain(now);
 
     // 2. Move soaring sky-bird audio source along the exact flock orbit
     if (birdSkySpatial) {
@@ -1341,6 +1486,8 @@ export function createSpatialAudio(
     sheepPastures.length = 0;
     rustleBank = null;
     foliageBus = null;
+    trainBus = null;
+    locoSpatial = null;
     if (ctx) {
       void ctx.close();
       ctx = null;
