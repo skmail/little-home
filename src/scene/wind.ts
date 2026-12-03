@@ -133,17 +133,21 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
             #endif
             vec3 relP = wPos0.xyz - instOrigin;
 
-            // The body is the segment from the walker to its lagging trail point: plants stay parted
-            // sideways along the wake and close in as the trail catches up. uPlayerPos is damped and
-            // trails the feet by ~v/14 s, so lead it by the same amount or plants react after contact.
-            vec2 bodyA = uPlayerPos.xz + uPlayerVel.xz * 0.07;
+            // The body is a segment from just ahead of the walker back to its lagging trail point.
+            // At eye height 0.5 the plants at the feet are out of view, so while moving the segment
+            // reaches 0.55 ahead: plants in front part sideways into a corridor you can see, stay
+            // parted along the wake, and close in as the trail catches up. uPlayerPos is damped and
+            // trails the feet by ~v/14 s, so it is also led by that lag.
+            float moving = smoothstep(0.15, 0.9, uPlayerVel.y);
+            vec2 heading = uPlayerVel.xz / max(uPlayerVel.y, 1e-4);
+            vec2 bodyA = uPlayerPos.xz + uPlayerVel.xz * 0.07 + heading * (0.55 * moving);
             vec2 bodyAB = uPlayerTrailPos.xz - bodyA;
             float along = clamp(dot(wPos0.xz - bodyA, bodyAB) / max(dot(bodyAB, bodyAB), 1e-5), 0.0, 1.0);
             vec2 dBody = wPos0.xz - (bodyA + bodyAB * along);
             float rBody = length(dBody);
 
             // Contact radius = body (0.14) + how far a plant of this kind reaches into you.
-            float reach = (uWindCanopy > 0.5 ? 0.50 : (uRadialPush > 0.5 ? 0.40 : 0.34)) * (1.0 - 0.35 * along);
+            float reach = (uWindCanopy > 0.5 ? 0.58 : (uRadialPush > 0.5 ? 0.48 : 0.42)) * (1.0 - 0.35 * along);
             float wReach = 1.0 - smoothstep(0.0, reach, rBody);
             // Only what is level with the body is touched (feet to just above the head, eye is 0.5).
             float feetY = uPlayerPos.y - 0.30;
