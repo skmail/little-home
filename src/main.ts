@@ -1,4 +1,5 @@
 import './style.css';
+import { loadLog } from './loadLog';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
@@ -67,6 +68,7 @@ const loaderStatusEl = document.getElementById('loader-status');
 const setLoaderProgress = (pct: number, label: string) => {
   if (loaderBarEl) loaderBarEl.style.width = `${Math.max(4, Math.min(100, Math.round(pct)))}%`;
   if (loaderStatusEl) loaderStatusEl.textContent = label;
+  loadLog?.phase(label);
 };
 
 const dismissLoader = (immediate = false) => {
@@ -118,7 +120,7 @@ async function boot(): Promise<void> {
   const t0 = performance.now();
   // Kick off off-screen audio DSP synthesis in parallel with procedural texture worker!
   if (!isCapture) {
-    void prewarmAudioBuffersAsync();
+    void prewarmAudioBuffersAsync().then(() => loadLog?.mark('audio bake done'));
   }
   const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
   const built = await buildSceneAsync(initSize.w / initSize.h, renderer, {
@@ -1219,6 +1221,7 @@ window.__RENDERER_INFO__ = {
   programs: renderer.info.programs?.length ?? 0,
 };
 window.__SCENE_READY__ = true;
+loadLog?.ready(renderer);
 
 let prev = performance.now();
 let liveFrameIdx = 0;
