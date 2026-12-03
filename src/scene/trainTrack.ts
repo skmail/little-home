@@ -1,0 +1,1836 @@
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { getRiverSample, getTerrainHeight } from './terrain';
+import { mulberry32 } from './noise';
+import { applyTriplanarPBR } from './triplanarPBR';
+import type { ProceduralTextureSet } from './textures';
+
+export interface PortalFrame {
+  pos: THREE.Vector3;
+  tangent: THREE.Vector3; // points OUT of the tunnel along track direction
+  right: THREE.Vector3;
+  up: THREE.Vector3;
+  u: number;
+}
+
+export interface TrainTrackSystem {
+  group: THREE.Group;
+  /** Unified continuous closed 3D grand railway loop connecting high viaduct, mountain tunnel, river trestle & forest climb. */
+  trackCurve: THREE.CatmullRomCurve3;
+  trackLength: number;
+  /** Backwards-compatible aliases pointing to the unified loop. */
+  upperCurve: THREE.CatmullRomCurve3;
+  upperLength: number;
+  /** Exact normalized arc-length parameter u on trackCurve where the hero locomotive nose sits at t = 0. */
+  heroLocomotiveU: number;
+  tunnelFrontPortal: PortalFrame;
+  tunnelRearPortal: PortalFrame;
+  /** Centerline polyline samples inside the mountain tunnel (from rear portal through bore to front portal). */
+  tunnelSamples: THREE.Vector3[];
+  /** Distance from any 3D point to the tunnel bore centerline (used to carve the mountain cleanly!). */
+  getTunnelBoreDist: (x: number, y: number, z: number) => number;
+  /** Returns true when normalized parameter u is inside the mountain tunnel bore. */
+  isInsideTunnelU: (u: number) => boolean;
+  setNight: (nightE: number) => void;
+}
+
+// =========================================================================
+// TRACK CONSTANTS & UNIFIED GRAND LOOP CURVE (Single source of truth!)
+// =========================================================================
+export const TRACK_GAUGE = 0.34;
+export const RAIL_TOP_OFFSET = 0.068; // vertical offset from curve centerline (sleeper top) to rail running top
+
+// Mountain core center (replaces classic castle / modern rocket on LAYOUT.crag)
+export const MOUNTAIN_CENTER = { x: 6.08, z: -0.95 } as const;
+
+// Unified Continuous Closed 3D Double-Coil Railway Loop (~73m total, 1 grade-separated overpass with >= 1.31m clearance!)
+// Clockwise grand tour traversed by the single 6-car steam train:
+//   Leg 1: High diagonal hero viaduct over river & stone pier -> OVER-CROSSING (+1.38m above foreground trestle!)
+//   Leg 2: Outer-left horseshoe -> back forest perimeter -> behind upper waterfall & upper river
+//   Leg 3: Through the craggy mountain stone tunnel (rear portal -> vaulted stone bore -> front-right portal)
+//   Leg 4: Far-right rocky cove -> wildflower sweep -> foreground X-braced wooden river trestle -> UNDER-CROSSING!
+//   Leg 5: Scenic inner-left forest clearing climb -> high back-ridge lattice viaduct -> back onto Leg 1!
+const MASTER_TRACK_PTS: ReadonlyArray<[number, number, number]> = [
+  // Leg 1: Hero High River Viaduct
+  [ 4.25, 3.78, -2.35], // 0: smooth back-right bend behind mountain shoulder
+  [ 3.18, 3.56, -0.62], // 1: right lattice viaduct pier (rear coach at t=0)
+  [ 1.55, 3.28,  0.98], // 2: mid viaduct spanning river above stone arch bridge
+  [-0.22, 3.04,  2.46], // 3: hero locomotive nose at t=0
+  [-1.12, 2.96,  3.25], // 4: hero dressed-stone masonry viaduct pier
+  [-3.32, 2.90,  4.68], // 5: OVER-CROSSING (+1.38m above Leg 4 foreground trestle!)
+
+  // Leg 2: Outer-Left Horseshoe -> Back Forest Perimeter -> Behind Upper River
+  [-5.92, 2.74,  4.25], // 6: outer-left front curve
+  [-7.80, 2.52,  1.95], // 7: far-left horseshoe apex
+  [-7.45, 2.38, -0.60], // 8: outer-left heading back
+  [-5.95, 2.28, -3.15], // 9: back-left pines perimeter
+  [-3.65, 2.20, -5.25], // 10: deep back-left perimeter
+  [-0.35, 2.14, -6.22], // 11: behind back forest & upper waterfall
+  [ 3.52, 2.10, -5.15], // 12: behind upper river toward rear of mountain
+
+  // Leg 3: Mountain Stone Tunnel (Rear Portal -> Vaulted Bore -> Front Portal)
+  [ 5.88, 2.06, -3.08], // 13: rear stone tunnel portal entrance
+  [ 6.72, 2.04, -1.96], // 14: inside curved vaulted mountain bore
+  [ 7.36, 2.02, -0.78], // 15: front-right stone tunnel portal exit!
+
+  // Leg 4: Far-Right Cove -> Wildflowers -> Foreground Wooden River Trestle -> Under-Crossing
+  [ 7.36, 1.84,  1.78], // 16: far-right cove timber trestle
+  [ 5.02, 1.64,  4.62], // 17: front-right wildflower sweep
+  [ 2.08, 1.54,  5.60], // 18: front-center-right sweep in front of stone bridge
+  [-0.58, 1.52,  5.22], // 19: foreground lower river X-braced timber trestle!
+  [-3.32, 1.52,  4.24], // 20: UNDER-CROSSING (-1.38m cleanly under Leg 1 viaduct!)
+  [-5.45, 1.80,  2.60], // 21: sweeping behind front-left pines (beginning climb)
+
+  // Leg 5: Scenic Inner-Left Forest Clearing Climb -> High Back Ridge -> Back to Hero Viaduct
+  [-5.82, 2.34,  0.35], // 22: inner-left west clearing (clears watchtower at -4.72, 0.22!)
+  [-4.95, 2.94, -1.80], // 23: inner-left forest clearing curve
+  [-3.68, 3.52, -3.55], // 24: climbing smoothly onto high back-left ridge
+  [-2.05, 4.06, -4.55], // 25: high back-left crest
+  [-0.05, 4.34, -4.78], // 26: high back-center crest
+  [ 2.15, 4.20, -4.42], // 27: high back-right span over upper river
+  [ 3.65, 4.02, -3.65], // 28: smooth sweeping turn behind mountain shoulder
+];
+
+// Cached unified curve for fast spatial queries from vegetation.ts before/during build
+let cachedMasterCurve: THREE.CatmullRomCurve3 | null = null;
+let cachedMasterPts2D: Array<[number, number, number]> | null = null;
+
+function ensureTrackCurve(): THREE.CatmullRomCurve3 {
+  if (!cachedMasterCurve) {
+    cachedMasterCurve = new THREE.CatmullRomCurve3(
+      MASTER_TRACK_PTS.map(([x, y, z]) => new THREE.Vector3(x, y, z)),
+      true,
+      'centripetal',
+      0.5
+    );
+  }
+  return cachedMasterCurve;
+}
+
+/**
+ * Fast 2D clearance check used by vegetation.ts so no tree trunk or tall pine clips through
+ * any segment of the unified railway loop, trestle piers, or the mountain rock mass.
+ */
+export function isNearTrainTrack2D(x: number, z: number, pad = 0.72): boolean {
+  const curve = ensureTrackCurve();
+  if (!cachedMasterPts2D) {
+    cachedMasterPts2D = [];
+    for (let i = 0; i < 320; i++) {
+      const p = curve.getPointAt(i / 320);
+      cachedMasterPts2D.push([p.x, p.y, p.z]);
+    }
+  }
+  const padSq = pad * pad;
+  for (let i = 0; i < cachedMasterPts2D.length; i++) {
+    const dx = x - cachedMasterPts2D[i][0];
+    const dz = z - cachedMasterPts2D[i][2];
+    if (dx * dx + dz * dz < padSq) return true;
+  }
+  return false;
+}
+
+/** Returns true if (x, z) is inside the mountain footprint (keeps random vegetation off the sheer rock face). */
+export function isInsideTrainMountain2D(x: number, z: number, radius = 2.35): boolean {
+  const dx = (x - MOUNTAIN_CENTER.x) * 0.92;
+  const dz = (z - MOUNTAIN_CENTER.z) * 1.05;
+  return dx * dx + dz * dz < radius * radius;
+}
+
+/** Stable world-up-locked track frame (zero banking twist, smooth pitch along grades). */
+export function sampleTrackFrame(
+  curve: THREE.CatmullRomCurve3,
+  u: number,
+  outPos = new THREE.Vector3(),
+  outTan = new THREE.Vector3(),
+  outRight = new THREE.Vector3(),
+  outUp = new THREE.Vector3()
+): { pos: THREE.Vector3; tan: THREE.Vector3; right: THREE.Vector3; up: THREE.Vector3 } {
+  const uw = ((u % 1) + 1) % 1;
+  curve.getPointAt(uw, outPos);
+  curve.getTangentAt(uw, outTan).normalize();
+  outRight.set(-outTan.z, 0, outTan.x);
+  if (outRight.lengthSq() < 1e-6) outRight.set(1, 0, 0);
+  else outRight.normalize();
+  outUp.crossVectors(outRight, outTan).normalize();
+  return { pos: outPos, tan: outTan, right: outRight, up: outUp };
+}
+
+/**
+ * Builds a single closed swept tubular geometry from a 2D cross-section profile along a closed 3D curve.
+ * Profile points are [rightOffset, upOffset] ordered counter-clockwise looking along +tangent.
+ */
+function buildSweptRailGeo(
+  curve: THREE.CatmullRomCurve3,
+  segments: number,
+  profiles: ReadonlyArray<ReadonlyArray<[number, number]>>,
+  uvScale = 1.0
+): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  const totalLen = curve.getLength();
+  const pos = new THREE.Vector3();
+  const tan = new THREE.Vector3();
+  const right = new THREE.Vector3();
+  const up = new THREE.Vector3();
+  const nTmp = new THREE.Vector3();
+
+  // Pre-sample frames along closed loop (segments + 1 rings, last == first)
+  const ringPos: THREE.Vector3[] = [];
+  const ringRight: THREE.Vector3[] = [];
+  const ringUp: THREE.Vector3[] = [];
+  for (let s = 0; s <= segments; s++) {
+    const u = (s % segments) / segments;
+    sampleTrackFrame(curve, u, pos, tan, right, up);
+    ringPos.push(pos.clone());
+    ringRight.push(right.clone());
+    ringUp.push(up.clone());
+  }
+
+  let vertBase = 0;
+  for (const prof of profiles) {
+    const m = prof.length;
+    // Emit each profile face with crisp flat normals per side (faceted rail/girder edges, zero mushy shading!)
+    for (let e = 0; e < m; e++) {
+      const a = prof[e];
+      const b = prof[(e + 1) % m];
+      const dr = b[0] - a[0];
+      const du = b[1] - a[1];
+      const edgeLen = Math.hypot(dr, du) || 1;
+      // Outward 2D normal for CCW profile in (right, up) plane: (du, -dr)
+      const nr2 = du / edgeLen;
+      const nu2 = -dr / edgeLen;
+
+      for (let s = 0; s <= segments; s++) {
+        const rp = ringPos[s];
+        const rr = ringRight[s];
+        const ru = ringUp[s];
+        const vCoord = (s / segments) * totalLen * uvScale;
+
+        nTmp.set(
+          rr.x * nr2 + ru.x * nu2,
+          rr.y * nr2 + ru.y * nu2,
+          rr.z * nr2 + ru.z * nu2
+        ).normalize();
+
+        // Vertex A
+        positions.push(
+          rp.x + rr.x * a[0] + ru.x * a[1],
+          rp.y + rr.y * a[0] + ru.y * a[1],
+          rp.z + rr.z * a[0] + ru.z * a[1]
+        );
+        normals.push(nTmp.x, nTmp.y, nTmp.z);
+        uvs.push(0, vCoord);
+
+        // Vertex B
+        positions.push(
+          rp.x + rr.x * b[0] + ru.x * b[1],
+          rp.y + rr.y * b[0] + ru.y * b[1],
+          rp.z + rr.z * b[0] + ru.z * b[1]
+        );
+        normals.push(nTmp.x, nTmp.y, nTmp.z);
+        uvs.push(1, vCoord);
+      }
+
+      for (let s = 0; s < segments; s++) {
+        const i0 = vertBase + s * 2;
+        const i1 = i0 + 1;
+        const i2 = i0 + 2;
+        const i3 = i0 + 3;
+        // Outward winding checked against (right x up = -tan) -> (i0, i2, i1), (i1, i2, i3)
+        indices.push(i0, i2, i1, i1, i2, i3);
+      }
+      vertBase += (segments + 1) * 2;
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  return geo;
+}
+
+/** Helper to push an oriented box strut from point A to point B into an instance matrix array. */
+function pushStrutMatrix(
+  out: THREE.Matrix4[],
+  a: THREE.Vector3,
+  b: THREE.Vector3,
+  thickX: number,
+  thickZ: number
+): void {
+  const dir = b.clone().sub(a);
+  const len = dir.length();
+  if (len < 1e-4) return;
+  const mid = a.clone().add(b).multiplyScalar(0.5);
+  const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.divideScalar(len));
+  const m = new THREE.Matrix4().compose(mid, q, new THREE.Vector3(thickX, len, thickZ));
+  out.push(m);
+}
+
+export function buildTrainTrack(
+  scene: THREE.Scene,
+  textures: ProceduralTextureSet,
+  track: <T extends { dispose: () => void }>(obj: T) => T
+): TrainTrackSystem {
+  const trackCurve = ensureTrackCurve();
+  const trackLength = trackCurve.getLength();
+  const rng = mulberry32(91427);
+
+  const group = new THREE.Group();
+  group.name = 'trainRailwaySystem';
+
+  // =========================================================================
+  // 1. TUNNEL PORTAL FRAMES & BORE DISTANCE FUNCTION (for Mountain Carving!)
+  // =========================================================================
+  // Along trackCurve:
+  //   Leg 1 (u ~ 0.00..0.15): Hero high river viaduct
+  //   Leg 2 (u ~ 0.15..0.44): Outer-left horseshoe & back forest perimeter
+  //   Leg 3 (u ~ 0.44..0.49): Mountain stone tunnel (rear portal -> vaulted bore -> front portal)
+  //   Leg 4 (u ~ 0.49..0.76): Far-right cove, wildflowers & foreground river timber trestle (passes under Leg 1!)
+  //   Leg 5 (u ~ 0.76..1.00): Scenic inner-left forest climb -> high back-ridge lattice viaduct!
+  const findClosestU = (curve: THREE.CatmullRomCurve3, target: THREE.Vector3, samples = 640): number => {
+    let bestU = 0;
+    let bestD = Infinity;
+    const p = new THREE.Vector3();
+    for (let i = 0; i < samples; i++) {
+      const u = i / samples;
+      curve.getPointAt(u, p);
+      const d = p.distanceToSquared(target);
+      if (d < bestD) { bestD = d; bestU = u; }
+    }
+    return bestU;
+  };
+
+  const frontPortalU = findClosestU(trackCurve, new THREE.Vector3(7.36, 2.02, -0.78));
+  const rearPortalU = findClosestU(trackCurve, new THREE.Vector3(5.94, 2.06, -3.02));
+  const heroLocomotiveU = findClosestU(trackCurve, new THREE.Vector3(0.05, 3.10, 2.25));
+
+  const fp = sampleTrackFrame(trackCurve, frontPortalU);
+  const tunnelFrontPortal: PortalFrame = {
+    pos: fp.pos.clone(),
+    tangent: fp.tan.clone(), // points OUT of front portal (forward along track!)
+    right: fp.right.clone(),
+    up: fp.up.clone(),
+    u: frontPortalU,
+  };
+
+  const rp = sampleTrackFrame(trackCurve, rearPortalU);
+  const tunnelRearPortal: PortalFrame = {
+    pos: rp.pos.clone(),
+    tangent: rp.tan.clone().negate(), // points OUT of rear portal (backward along track!)
+    right: rp.right.clone().negate(),
+    up: rp.up.clone(),
+    u: rearPortalU,
+  };
+
+  // Wrap-safe arc interval check from rearPortalU -> frontPortalU
+  const isInsideTunnelU = (u: number): boolean => {
+    const uw = ((u % 1) + 1) % 1;
+    if (rearPortalU > frontPortalU) {
+      return uw >= rearPortalU || uw <= frontPortalU;
+    }
+    return uw >= rearPortalU && uw <= frontPortalU;
+  };
+
+  // tunnelSamples: STRICTLY inside the tunnel from rearPortalU to frontPortalU (ZERO protrusion past either stone arch!)
+  const tunnelSamples: THREE.Vector3[] = [];
+  const tunnelSpan = rearPortalU > frontPortalU ? (1.0 - rearPortalU) + frontPortalU : (frontPortalU - rearPortalU);
+  for (let i = 0; i <= 20; i++) {
+    const frac = i / 20;
+    const u = (rearPortalU + frac * tunnelSpan + 1) % 1;
+    tunnelSamples.push(trackCurve.getPointAt(u));
+  }
+
+  // boreCarveSamples: extends slightly past both portals so the mountain SDF carves cleanly through the full portal arch openings!
+  const boreCarveSamples: THREE.Vector3[] = [];
+  const carvePadU = 0.014;
+  let bMinX = Infinity, bMaxX = -Infinity, bMinY = Infinity, bMaxY = -Infinity, bMinZ = Infinity, bMaxZ = -Infinity;
+  for (let i = 0; i <= 18; i++) {
+    const frac = i / 18;
+    const u = ((rearPortalU - carvePadU) + frac * (tunnelSpan + carvePadU * 2) + 1) % 1;
+    const pt = trackCurve.getPointAt(u);
+    boreCarveSamples.push(pt);
+    if (pt.x < bMinX) bMinX = pt.x; if (pt.x > bMaxX) bMaxX = pt.x;
+    if (pt.y < bMinY) bMinY = pt.y; if (pt.y > bMaxY) bMaxY = pt.y;
+    if (pt.z < bMinZ) bMinZ = pt.z; if (pt.z > bMaxZ) bMaxZ = pt.z;
+  }
+  bMinX -= 1.15; bMaxX += 1.15;
+  bMinY -= 0.75; bMaxY += 1.72;
+  bMinZ -= 1.15; bMaxZ += 1.15;
+
+  const getTunnelBoreDist = (x: number, y: number, z: number): number => {
+    if (x < bMinX || x > bMaxX || y < bMinY || y > bMaxY || z < bMinZ || z > bMaxZ) return 9.9;
+    let minDSq = Infinity;
+    for (let i = 0; i < boreCarveSamples.length - 1; i++) {
+      const a = boreCarveSamples[i];
+      const b = boreCarveSamples[i + 1];
+      const abx = b.x - a.x, aby = b.y - a.y, abz = b.z - a.z;
+      const apx = x - a.x, apy = y - a.y, apz = z - a.z;
+      const abLenSq = abx * abx + aby * aby + abz * abz + 1e-8;
+      const t = Math.max(0, Math.min(1, (apx * abx + apy * aby + apz * abz) / abLenSq));
+      const cx = a.x + abx * t;
+      const cy = a.y + aby * t + 0.50; // full-clearance center of taller locomotive tunnel bore!
+      const cz = a.z + abz * t;
+      const dx = x - cx;
+      const dy = (y - cy) * 0.80; // taller vertical oval matching springY=0.62 + archR=0.485!
+      const dz = z - cz;
+      const dSq = dx * dx + dy * dy + dz * dz;
+      if (dSq < minDSq) minDSq = dSq;
+    }
+    return Math.sqrt(minDSq);
+  };
+
+  // =========================================================================
+  // 2. PROCEDURAL MATERIALS (Burnished Steel Rails, Sunlit Oak & Riveted Iron!)
+  // =========================================================================
+  const railSteelMat = track(new THREE.MeshStandardMaterial({
+    color: 0x86817a,
+    roughness: 0.28,
+    metalness: 0.84,
+    envMapIntensity: 1.15,
+  }));
+
+  const tiePlateIronMat = track(new THREE.MeshLambertMaterial({
+    color: 0x3b3835,
+  }));
+
+  const girderMat = track(new THREE.MeshLambertMaterial({
+    color: 0xa68664,
+    map: textures.woodColor,
+  }));
+
+  // Matte weathered oak sleepers & timber trestles use MeshLambertMaterial (zero Cook-Torrance/IBL/3-tap bump overhead!)
+  const sleeperMat = track(new THREE.MeshLambertMaterial({
+    color: 0xc8a47e,
+    map: textures.woodColor,
+  }));
+
+  const ironLatticeMat = track(new THREE.MeshLambertMaterial({
+    color: 0x9c8b78,
+  }));
+
+  const timberTrestleMat = track(new THREE.MeshLambertMaterial({
+    color: 0x8e6b4c,
+    map: textures.woodColor,
+  }));
+
+  const pierStoneMat = applyTriplanarPBR(
+    track(new THREE.MeshStandardMaterial({
+      color: 0xb9b09f,
+      roughness: 0.87,
+      metalness: 0.02,
+      envMapIntensity: 0.34,
+    })),
+    {
+      procMode: 'masonry',
+      scale: 2.15,
+      topScaleRatio: 0.9,
+      masonryMood: 0.22,
+      bumpStrength: 0.95,
+      pbrNormalScale: 0.95,
+      pbrGain: 1.20,
+      topMoss: 0.14,
+      mossSlope: 0.65,
+      microGrain: 0.32,
+      pbrSet: textures.pbr.stoneWall,
+      topPbrSet: textures.pbr.stoneFlagstone,
+    }
+  );
+
+  // =========================================================================
+  // 3. CONTINUOUS SWEPT VIGNOLES I-BEAM STEEL RAILS + FLANGED DECK GIRDERS
+  // =========================================================================
+  const halfG = TRACK_GAUGE * 0.5;
+  // Authentic 10-point Vignoles T-rail cross-section:
+  //   flat wide base foot (resting on cast-iron tie plates at y=0.025) -> narrow vertical web -> crowned steel running head (y=0.068)!
+  const makeRailProfile = (cx: number): Array<[number, number]> => [
+    [cx - 0.019,  0.025], // bottom-left foot flange
+    [cx + 0.019,  0.025], // bottom-right foot flange
+    [cx + 0.019,  0.031], // top-right foot edge
+    [cx + 0.0055, 0.035], // lower-right web fillet
+    [cx + 0.0055, 0.052], // upper-right web fillet
+    [cx + 0.0125, 0.055], // lower-right railhead cheek
+    [cx + 0.0125, 0.064], // upper-right railhead shoulder
+    [cx + 0.0095, 0.068], // crowned running top right (RAIL_TOP_OFFSET = 0.068!)
+    [cx - 0.0095, 0.068], // crowned running top left
+    [cx - 0.0125, 0.064], // upper-left railhead shoulder
+    [cx - 0.0125, 0.055], // lower-left railhead cheek
+    [cx - 0.0055, 0.052], // upper-left web fillet
+    [cx - 0.0055, 0.035], // lower-left web fillet
+    [cx - 0.019,  0.031], // top-left foot edge
+  ];
+  const railProfiles = [makeRailProfile(-halfG), makeRailProfile(halfG)];
+
+  // Flanged twin longitudinal bridge deck girders strictly BELOW sleepers (y = -0.175 .. -0.022)
+  // + outer bolted timber wheel-guard curbs strictly ON TOP OF sleepers (y = +0.022 .. +0.056) -> ZERO interpenetration!
+  const makeFlangedGirderProfile = (cx: number, webW: number, flangeW: number, y0: number, y1: number): Array<[number, number]> => {
+    const hw = webW * 0.5;
+    const hf = flangeW * 0.5;
+    const ft = 0.024;
+    return [
+      [cx - hf, y0],
+      [cx + hf, y0],
+      [cx + hf, y0 + ft],
+      [cx + hw, y0 + ft + 0.008],
+      [cx + hw, y1 - ft - 0.008],
+      [cx + hf, y1 - ft],
+      [cx + hf, y1],
+      [cx - hf, y1],
+      [cx - hf, y1 - ft],
+      [cx - hw, y1 - ft - 0.008],
+      [cx - hw, y0 + ft + 0.008],
+      [cx - hf, y0 + ft],
+    ];
+  };
+  const makeGuardTimberProfile = (cx: number, w: number, y0: number, y1: number): Array<[number, number]> => {
+    const hw = w * 0.5;
+    const ch = 0.006;
+    return [
+      [cx - hw, y0],
+      [cx + hw, y0],
+      [cx + hw, y1 - ch],
+      [cx + hw - ch, y1],
+      [cx - hw + ch, y1],
+      [cx - hw, y1 - ch],
+    ];
+  };
+  const masterGirderProfiles = [
+    makeFlangedGirderProfile(-0.175, 0.056, 0.104, -0.175, -0.022),
+    makeFlangedGirderProfile( 0.175, 0.056, 0.104, -0.175, -0.022),
+    // Outer chamfered timber wheel-guard curbs resting cleanly ON TOP OF the oak sleepers!
+    makeGuardTimberProfile(-0.268, 0.044, 0.022, 0.056),
+    makeGuardTimberProfile( 0.268, 0.044, 0.022, 0.056),
+  ];
+
+  const masterRailsMesh = new THREE.Mesh(
+    track(buildSweptRailGeo(trackCurve, 340, railProfiles, 0.5)),
+    railSteelMat
+  );
+  masterRailsMesh.name = 'unifiedTrackRails';
+  masterRailsMesh.castShadow = true;
+  masterRailsMesh.receiveShadow = true;
+
+  const masterGirdersMesh = new THREE.Mesh(
+    track(buildSweptRailGeo(trackCurve, 300, masterGirderProfiles, 0.35)),
+    girderMat
+  );
+  masterGirdersMesh.name = 'unifiedTrackGirders';
+  masterGirdersMesh.castShadow = true;
+  masterGirdersMesh.receiveShadow = true;
+
+  group.add(masterRailsMesh, masterGirdersMesh);
+
+  // =========================================================================
+  // 4. BEVELED OAK CROSSTIES + CAST-IRON TIE PLATES, HOOK CLAMPS & FLOOR DIAPHRAGMS
+  // =========================================================================
+  const sleeperSpacing = 0.155;
+  const totalTies = Math.round(trackLength / sleeperSpacing);
+
+  // Chamfered-top oak sleeper profile (36 tris/tie vs 108 tris RoundedBox -> -33.7k tris with crisp beveled top edges!)
+  const sleeperShape = new THREE.Shape();
+  const sHW = 0.32, sHH = 0.022, sC = 0.0055;
+  sleeperShape.moveTo(-sHW, -sHH);
+  sleeperShape.lineTo( sHW, -sHH);
+  sleeperShape.lineTo( sHW,  sHH - sC);
+  sleeperShape.lineTo( sHW - sC,  sHH);
+  sleeperShape.lineTo(-sHW + sC,  sHH);
+  sleeperShape.lineTo(-sHW,  sHH - sC);
+  sleeperShape.closePath();
+  const sleeperGeo = track(new THREE.ExtrudeGeometry(sleeperShape, { depth: 0.088, bevelEnabled: false }));
+  sleeperGeo.translate(0, 0, -0.044);
+  const sleeperInst = new THREE.InstancedMesh(sleeperGeo, sleeperMat, totalTies);
+  sleeperInst.name = 'railwaySleepers';
+  sleeperInst.castShadow = true;
+  sleeperInst.receiveShadow = true;
+
+  // Cast-iron tie plates, guard-timber lag bolts & under-tie girder hook-clamps (72 tris/tie -> -22.5k sub-pixel tris!)
+  const plateGeoParts: THREE.BufferGeometry[] = [];
+  const plateBase = new THREE.BoxGeometry(0.066, 0.011, 0.082);
+  const guardBolt = new THREE.BoxGeometry(0.018, 0.011, 0.018);
+  const hookClamp = new THREE.BoxGeometry(0.022, 0.032, 0.024);
+  const pushNormPart = (target: THREE.BufferGeometry[], src: THREE.BufferGeometry, px: number, py: number, pz: number) => {
+    const g = src.index ? src.toNonIndexed() : src.clone();
+    if (!g.attributes.normal) g.computeVertexNormals();
+    if (!g.attributes.uv) g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+    for (const k of Object.keys(g.attributes)) if (k !== 'position' && k !== 'normal' && k !== 'uv') g.deleteAttribute(k);
+    g.translate(px, py, pz);
+    target.push(g);
+  };
+  for (const s of [-1, 1]) {
+    const rx = s * halfG;
+    pushNormPart(plateGeoParts, plateBase, rx, 0.026, 0);
+    // Forged washer-head lag-bolt fastening outer wheel-guard timber down onto the oak sleeper!
+    pushNormPart(plateGeoParts, guardBolt, s * 0.268, 0.061, 0);
+    // Forged iron bridge-tie hook clamp securing the oak sleeper onto the longitudinal girder top flange!
+    pushNormPart(plateGeoParts, hookClamp, s * 0.232, -0.028, 0);
+  }
+  plateBase.dispose();
+  guardBolt.dispose();
+  hookClamp.dispose();
+  const tieHardwareGeo = track(mergeGeometries(plateGeoParts, false)!);
+  for (const g of plateGeoParts) g.dispose();
+
+  const tieHardwareInst = new THREE.InstancedMesh(tieHardwareGeo, tiePlateIronMat, totalTies);
+  tieHardwareInst.name = 'railwayTiePlatesAndSpikes';
+  tieHardwareInst.castShadow = false; // 1cm spikes/plates seated flush on sleepers don't cast visible exterior shadows
+  tieHardwareInst.receiveShadow = true;
+
+  // Transverse Bridge Deck Floor Diaphragms + Vertical Girder Web Stiffener Ribs (36 tris/instance vs 324 -> -45k tris!)
+  const diaphParts: THREE.BufferGeometry[] = [];
+  const crossBeam = new THREE.BoxGeometry(0.32, 0.115, 0.036);
+  const webStiff = new THREE.BoxGeometry(0.024, 0.132, 0.032);
+  pushNormPart(diaphParts, crossBeam, 0, -0.098, 0);
+  for (const s of [-1, 1]) {
+    // Exterior vertical girder web stiffener brackets seated cleanly between top & bottom girder flanges!
+    pushNormPart(diaphParts, webStiff, s * 0.212, -0.098, 0);
+  }
+  crossBeam.dispose();
+  webStiff.dispose();
+  const diaphGeo = track(mergeGeometries(diaphParts, false)!);
+  for (const g of diaphParts) g.dispose();
+
+  const diaphStep = 3;
+  const diaphCount = Math.ceil(totalTies / diaphStep);
+  const diaphInst = new THREE.InstancedMesh(diaphGeo, tiePlateIronMat, diaphCount);
+  diaphInst.name = 'railwayDeckDiaphragms';
+  diaphInst.castShadow = true;
+  diaphInst.receiveShadow = true;
+
+  const pos = new THREE.Vector3();
+  const tan = new THREE.Vector3();
+  const negTan = new THREE.Vector3();
+  const right = new THREE.Vector3();
+  const up = new THREE.Vector3();
+  const rotMat = new THREE.Matrix4();
+  const instMat = new THREE.Matrix4();
+  const tieCol = new THREE.Color();
+
+  let dIdx = 0;
+  for (let i = 0; i < totalTies; i++) {
+    const u = i / totalTies;
+    sampleTrackFrame(trackCurve, u, pos, tan, right, up);
+    // CRITICAL: right x up = -tan, so makeBasis(right, up, -tan) guarantees a RIGHT-HANDED matrix (det = +1)
+    // and prevents backface-culling / inside-out shading on sleepers, tie plates, and deck diaphragms!
+    negTan.copy(tan).negate();
+    rotMat.makeBasis(right, up, negTan);
+    instMat.copy(rotMat);
+    instMat.setPosition(pos.x, pos.y, pos.z);
+    sleeperInst.setMatrixAt(i, instMat);
+    tieHardwareInst.setMatrixAt(i, instMat);
+    if (i % diaphStep === 0 && dIdx < diaphCount) {
+      diaphInst.setMatrixAt(dIdx++, instMat);
+    }
+    const shade = 0.72 + rng() * 0.34;
+    tieCol.setRGB(shade * 1.0, shade * 0.92, shade * 0.84);
+    sleeperInst.setColorAt(i, tieCol);
+  }
+  sleeperInst.instanceMatrix.needsUpdate = true;
+  if (sleeperInst.instanceColor) sleeperInst.instanceColor.needsUpdate = true;
+  tieHardwareInst.instanceMatrix.needsUpdate = true;
+  diaphInst.instanceMatrix.needsUpdate = true;
+  group.add(sleeperInst, tieHardwareInst, diaphInst);
+
+  // =========================================================================
+  // 5. HERO STONE MASONRY PIER + STEEL LATTICE TOWERS + TIMBER TRESTLES
+  // =========================================================================
+  const ironStrutMatrices: THREE.Matrix4[] = [];
+  const timberStrutMatrices: THREE.Matrix4[] = [];
+  const footingMatrices: THREE.Matrix4[] = [];
+
+  // Dense centerline lookup used to ensure NO pier or trestle bent EVER drops through a lower track crossing!
+  const crossCheckSamples: THREE.Vector3[] = [];
+  for (let i = 0; i < 360; i++) crossCheckSamples.push(trackCurve.getPointAt(i / 360));
+  const hasLowerTrackBeneath = (x: number, z: number, topY: number, minPad = 0.78): boolean => {
+    const padSq = minPad * minPad;
+    for (let i = 0; i < crossCheckSamples.length; i++) {
+      const s = crossCheckSamples[i];
+      if (topY - s.y > 0.35) {
+        const dx = x - s.x;
+        const dz = z - s.z;
+        if (dx * dx + dz * dz < padSq) return true;
+      }
+    }
+    return false;
+  };
+
+  // 5a. Hero Dressed-Stone Masonry Viaduct Pier with Beveled Corbels, Cast-Iron Bridge Bearing Shoes & Arch Skewbacks!
+  const stonePierU = findClosestU(trackCurve, new THREE.Vector3(-1.12, 2.96, 3.25));
+  const spFrame = sampleTrackFrame(trackCurve, stonePierU);
+  const spGroundY = Math.min(getTerrainHeight(spFrame.pos.x, spFrame.pos.z), 1.02) - 0.25;
+  // Seat stone pier cap cleanly BELOW the lowest downhill edge of the sloped viaduct girders (-0.175)
+  // so cast-iron bridge bearing shoes bridge the exact slope without stone clipping into wood!
+  const spSeatY = spFrame.pos.y - 0.275;
+  const spH = Math.max(0.5, spSeatY - spGroundY);
+  const pierYaw = Math.atan2(spFrame.tan.x, spFrame.tan.z);
+
+  const stonePierGroup = new THREE.Group();
+  stonePierGroup.name = 'heroStoneViaductPier';
+  stonePierGroup.position.set(spFrame.pos.x, spGroundY, spFrame.pos.z);
+  stonePierGroup.rotation.y = pierYaw;
+
+  // Merge all 5 dressed-stone blocks + 8 cast-iron bearing shoes into 2 single draw calls (instead of 13!)
+  const pierStoneParts: THREE.BufferGeometry[] = [];
+  const pierIronParts: THREE.BufferGeometry[] = [];
+  const pushPierPart = (target: THREE.BufferGeometry[], src: THREE.BufferGeometry, px: number, py: number, pz: number, rx = 0) => {
+    const g = src.index ? src.toNonIndexed() : src.clone();
+    if (!g.attributes.normal) g.computeVertexNormals();
+    if (!g.attributes.uv) g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+    for (const k of Object.keys(g.attributes)) if (k !== 'position' && k !== 'normal' && k !== 'uv') g.deleteAttribute(k);
+    if (rx !== 0) g.rotateX(rx);
+    g.translate(px, py, pz);
+    target.push(g);
+  };
+
+  const shaftGeo = new THREE.CylinderGeometry(0.28, 0.37, spH, 4);
+  shaftGeo.rotateY(Math.PI * 0.25);
+  shaftGeo.scale(1.24, 1.0, 0.90);
+  pushPierPart(pierStoneParts, shaftGeo, 0, spH * 0.5, 0);
+  shaftGeo.dispose();
+
+  const cap1Geo = new RoundedBoxGeometry(0.68, 0.13, 0.52, 1, 0.018);
+  pushPierPart(pierStoneParts, cap1Geo, 0, spH - 0.11, 0);
+  cap1Geo.dispose();
+
+  const cap2Geo = new RoundedBoxGeometry(0.76, 0.105, 0.60, 1, 0.020);
+  pushPierPart(pierStoneParts, cap2Geo, 0, spH - 0.025, 0);
+  cap2Geo.dispose();
+
+  const skewY = spH - 0.72;
+  const skewCorbelGeo = new RoundedBoxGeometry(0.62, 0.20, 0.22, 1, 0.020);
+  pushPierPart(pierStoneParts, skewCorbelGeo, 0, skewY, -0.25);
+  skewCorbelGeo.dispose();
+
+  const plinthGeo = new RoundedBoxGeometry(0.80, 0.30, 0.64, 1, 0.022);
+  pushPierPart(pierStoneParts, plinthGeo, 0, 0.18, 0);
+  plinthGeo.dispose();
+
+  const trackPitch = Math.atan2(spFrame.tan.y, Math.hypot(spFrame.tan.x, spFrame.tan.z));
+  const bedPlateGeo = new THREE.BoxGeometry(0.18, 0.028, 0.34);
+  const shoePedestalGeo = new THREE.BoxGeometry(0.125, 0.088, 0.22);
+  const solePlateGeo = new THREE.BoxGeometry(0.145, 0.024, 0.30);
+  const archShoeGeo = new THREE.BoxGeometry(0.11, 0.11, 0.13);
+
+  for (const side of [-1, 1]) {
+    const bx = side * 0.175;
+    pushPierPart(pierIronParts, bedPlateGeo, bx, spH + 0.036, 0);
+    pushPierPart(pierIronParts, shoePedestalGeo, bx, spH + 0.076, 0);
+    pushPierPart(pierIronParts, solePlateGeo, bx, spH + 0.102, 0, -trackPitch);
+    pushPierPart(pierIronParts, archShoeGeo, bx, skewY + 0.05, -0.33, 0.55);
+  }
+  bedPlateGeo.dispose();
+  shoePedestalGeo.dispose();
+  solePlateGeo.dispose();
+  archShoeGeo.dispose();
+
+  const mergedPierStone = track(mergeGeometries(pierStoneParts, false)!);
+  for (const g of pierStoneParts) g.dispose();
+  const pierStoneMesh = new THREE.Mesh(mergedPierStone, pierStoneMat);
+  pierStoneMesh.castShadow = true;
+  pierStoneMesh.receiveShadow = true;
+
+  const mergedPierIron = track(mergeGeometries(pierIronParts, false)!);
+  for (const g of pierIronParts) g.dispose();
+  const pierIronMesh = new THREE.Mesh(mergedPierIron, tiePlateIronMat);
+  pierIronMesh.castShadow = true;
+  pierIronMesh.receiveShadow = true;
+
+  stonePierGroup.add(pierStoneMesh, pierIronMesh);
+  group.add(stonePierGroup);
+
+  // 5b. Tall Iron/Steel Lattice Trestle Towers along the High Viaduct, Outer-Left Horseshoe & High Back Ridge!
+  const rightPierU = findClosestU(trackCurve, new THREE.Vector3(3.18, 3.56, -0.62));
+  const ironTowerTargets: Array<{ pt: [number, number, number]; stoneCap?: boolean; wide?: boolean }> = [
+    { pt: [ 3.18, 3.56, -0.62], stoneCap: true, wide: true }, // Right riverbank hero viaduct pier!
+    { pt: [ 4.25, 3.78, -2.35] },                             // Back-right curve pier behind mountain
+    { pt: [ 2.15, 4.20, -4.42], wide: true },                 // Tall back-right lattice tower beside upper river!
+    { pt: [-0.05, 4.34, -4.78], wide: true },                 // Tall back-center lattice tower!
+    { pt: [-2.05, 4.06, -4.55], wide: true },                 // Tall back-left-center lattice tower!
+    { pt: [-3.68, 3.52, -3.55] },                             // Back-left climbing lattice tower
+    { pt: [-4.95, 2.94, -1.80] },                             // Inner-left forest clearing lattice tower
+    { pt: [-5.95, 2.28, -3.15] },                             // Outer back-left perimeter tower
+    { pt: [-7.45, 2.38, -0.60] },                             // Outer-left back tower
+    { pt: [-7.80, 2.52,  1.95] },                             // Far-left horseshoe tower
+    { pt: [-6.75, 2.66,  3.60] },                             // Outer-left lower curve tower
+    { pt: [-5.15, 2.80,  4.50] },                             // Outer-left front tower (clears lower track!)
+    { pt: [-2.18, 2.93,  4.00] },                             // Left of stone pier tower (clears under-crossing!)
+  ];
+
+  const addLatticeTower = (
+    curve: THREE.CatmullRomCurve3,
+    u: number,
+    outStruts: THREE.Matrix4[],
+    opts: { wide?: boolean; stoneCap?: boolean } = {}
+  ) => {
+    const f = sampleTrackFrame(curve, u);
+    if (hasLowerTrackBeneath(f.pos.x, f.pos.z, f.pos.y, 0.85)) return;
+    const topY = f.pos.y - 0.174;
+    const gY = getTerrainHeight(f.pos.x, f.pos.z) - 0.24;
+    const h = topY - gY;
+    if (h < 0.32) return;
+
+    const topHalfW = 0.24;
+    const topHalfD = opts.wide ? 0.20 : 0.16;
+    const batter = Math.min(0.24, h * 0.065);
+    const botHalfW = topHalfW + batter;
+    const botHalfD = topHalfD + batter * 0.7;
+
+    const corners = [
+      [-1, -1],
+      [ 1, -1],
+      [ 1,  1],
+      [-1,  1],
+    ] as const;
+
+    const makePt = (sx: number, sz: number, fracY: number) => {
+      const hw = topHalfW + (botHalfW - topHalfW) * fracY;
+      const hd = topHalfD + (botHalfD - topHalfD) * fracY;
+      return new THREE.Vector3(
+        f.pos.x + f.right.x * (sx * hw) + f.tan.x * (sz * hd),
+        topY - h * fracY,
+        f.pos.z + f.right.z * (sx * hw) + f.tan.z * (sz * hd)
+      );
+    };
+
+    // 4 main battered corner posts
+    for (const [sx, sz] of corners) {
+      pushStrutMatrix(outStruts, makePt(sx, sz, 0), makePt(sx, sz, 1), 0.048, 0.048);
+    }
+
+    // Horizontal girts & X-bracing bays every ~0.58m
+    const bays = Math.max(1, Math.round(h / 0.58));
+    for (let b = 0; b <= bays; b++) {
+      const fy = b / bays;
+      const pts = corners.map(([sx, sz]) => makePt(sx, sz, fy));
+      for (let c = 0; c < 4; c++) {
+        pushStrutMatrix(outStruts, pts[c], pts[(c + 1) % 4], 0.030, 0.030);
+      }
+      if (b < bays) {
+        const fyNext = (b + 1) / bays;
+        const nextPts = corners.map(([sx, sz]) => makePt(sx, sz, fyNext));
+        for (let c = 0; c < 4; c++) {
+          const nc = (c + 1) % 4;
+          pushStrutMatrix(outStruts, pts[c], nextPts[nc], 0.022, 0.022);
+          pushStrutMatrix(outStruts, pts[nc], nextPts[c], 0.022, 0.022);
+        }
+      }
+    }
+
+    // Top cross-cap beam
+    const capL = f.pos.clone().addScaledVector(f.right, -0.32).setY(topY + 0.01);
+    const capR = f.pos.clone().addScaledVector(f.right,  0.32).setY(topY + 0.01);
+    pushStrutMatrix(outStruts, capL, capR, 0.085, 0.14);
+
+    // Optional beveled stone masonry pier cap seated cleanly below the sloped girders with cast-iron bearing shoes!
+    if (opts.stoneCap) {
+      const mCap = new THREE.Mesh(track(new RoundedBoxGeometry(0.72, 0.24, 0.54, 2, 0.020)), pierStoneMat);
+      mCap.position.set(f.pos.x, f.pos.y - 0.355, f.pos.z);
+      mCap.rotation.y = Math.atan2(f.tan.x, f.tan.z);
+      mCap.castShadow = true;
+      mCap.receiveShadow = true;
+      group.add(mCap);
+      for (const s of [-0.175, 0.175]) {
+        const bPos = f.pos.clone().addScaledVector(f.right, s);
+        pushStrutMatrix(
+          outStruts,
+          new THREE.Vector3(bPos.x, f.pos.y - 0.245, bPos.z),
+          new THREE.Vector3(bPos.x, f.pos.y - 0.168, bPos.z),
+          0.11,
+          0.18
+        );
+      }
+    }
+
+    // Small stone footing plinth seated into ground
+    const footYaw = Math.atan2(f.tan.x, f.tan.z);
+    const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), footYaw);
+    const footPos = new THREE.Vector3(f.pos.x, gY + 0.14, f.pos.z);
+    footingMatrices.push(new THREE.Matrix4().compose(footPos, q, new THREE.Vector3(botHalfW * 2.3, 0.34, botHalfD * 2.3)));
+  };
+
+  for (const t of ironTowerTargets) {
+    const u = findClosestU(trackCurve, new THREE.Vector3(...t.pt));
+    addLatticeTower(trackCurve, u, ironStrutMatrices, { wide: t.wide, stoneCap: t.stoneCap });
+  }
+
+  // Physically Accurate 3D Braced Twin-Rib Iron Arch Viaduct Span (sampled along ACTUAL trackCurve!)
+  // Springs squarely from the right pier's iron springers to the left stone pier's skewback cast-iron shoes,
+  // with deep structural arch ribs, exact overhead spandrel columns, haunch X-bracing & lateral wind ties!
+  {
+    const spanU = stonePierU >= rightPierU ? (stonePierU - rightPierU) : (1.0 - rightPierU + stonePierU);
+    // Inset slightly from pier centers so arch ends land directly on the river-facing pier faces / skewback shoes!
+    const uStart = (rightPierU + 0.30 / trackLength) % 1;
+    const uEnd = (stonePierU - 0.32 / trackLength + 1) % 1;
+    const netSpanU = uEnd >= uStart ? (uEnd - uStart) : (1.0 - uStart + uEnd);
+    const segs = 14;
+    const leftArchPts: THREE.Vector3[] = [];
+    const rightArchPts: THREE.Vector3[] = [];
+    const leftDeckPts: THREE.Vector3[] = [];
+    const rightDeckPts: THREE.Vector3[] = [];
+
+    for (let i = 0; i <= segs; i++) {
+      const f = i / segs;
+      const u = (uStart + f * netSpanU) % 1;
+      const fr = sampleTrackFrame(trackCurve, u);
+      // Smooth parabolic arch profile: -0.94m at pier skewbacks -> -0.22m at midspan crown (just beneath girders!)
+      const archRise = 4 * f * (1 - f);
+      const dropBelowTrack = 0.94 - archRise * 0.72;
+      const deckY = fr.pos.y - 0.172;
+      const archY = fr.pos.y - dropBelowTrack;
+
+      const lDeck = fr.pos.clone().addScaledVector(fr.right, -0.175).setY(deckY);
+      const rDeck = fr.pos.clone().addScaledVector(fr.right,  0.175).setY(deckY);
+      const lArch = fr.pos.clone().addScaledVector(fr.right, -0.175).setY(archY);
+      const rArch = fr.pos.clone().addScaledVector(fr.right,  0.175).setY(archY);
+      leftDeckPts.push(lDeck);
+      rightDeckPts.push(rDeck);
+      leftArchPts.push(lArch);
+      rightArchPts.push(rArch);
+    }
+    void spanU;
+
+    for (let i = 0; i < segs; i++) {
+      // Substantial deep twin curved arch-rib chords (upper + inner depth chord for real cast-iron profile!)
+      pushStrutMatrix(ironStrutMatrices, leftArchPts[i], leftArchPts[i + 1], 0.056, 0.072);
+      pushStrutMatrix(ironStrutMatrices, rightArchPts[i], rightArchPts[i + 1], 0.056, 0.072);
+
+      // Vertical spandrel columns connecting arch ribs cleanly up to the exact underside of the curved deck girders!
+      if (i > 0 && i < segs) {
+        const colH = leftDeckPts[i].y - leftArchPts[i].y;
+        if (colH > 0.08) {
+          pushStrutMatrix(ironStrutMatrices, leftArchPts[i], leftDeckPts[i], 0.036, 0.036);
+          pushStrutMatrix(ironStrutMatrices, rightArchPts[i], rightDeckPts[i], 0.036, 0.036);
+        }
+        // Transverse lateral wind-bracing strut tying left & right arch ribs together into a rigid 3D steel bridge!
+        pushStrutMatrix(ironStrutMatrices, leftArchPts[i], rightArchPts[i], 0.032, 0.032);
+      }
+
+      // Diagonal spandrel X-bracing inside taller haunch bays near both piers!
+      const avgH = ((leftDeckPts[i].y - leftArchPts[i].y) + (leftDeckPts[i + 1].y - leftArchPts[i + 1].y)) * 0.5;
+      if (avgH > 0.24 && i > 0 && i < segs - 1) {
+        pushStrutMatrix(ironStrutMatrices, leftArchPts[i], leftDeckPts[i + 1], 0.020, 0.020);
+        pushStrutMatrix(ironStrutMatrices, leftDeckPts[i], leftArchPts[i + 1], 0.020, 0.020);
+        pushStrutMatrix(ironStrutMatrices, rightArchPts[i], rightDeckPts[i + 1], 0.020, 0.020);
+        pushStrutMatrix(ironStrutMatrices, rightDeckPts[i], rightArchPts[i + 1], 0.020, 0.020);
+      }
+    }
+  }
+
+  // 5c. Weathered Timber X-Braced Trestle Bents along the lower/mid sections of the unified loop!
+  //     Covers: back forest behind waterfall, far-right rocky cove, foreground X-braced wooden river bridge,
+  //     under-crossing, front-left pines, and lower inner-left climb — automatically skipping the tunnel bore,
+  //     high iron viaduct spans, and any lower-track overlap!
+  const timberBentCount = 86;
+  const riverBentFrames: Array<{ topL: THREE.Vector3; topR: THREE.Vector3; botL: THREE.Vector3; botR: THREE.Vector3; isRiver: boolean }> = [];
+
+  // Arc-length boundaries of the high iron-viaduct sections (where iron lattice towers & stone pier carry the rails)
+  const backPerimeterStartU = findClosestU(trackCurve, new THREE.Vector3(-4.60, 2.24, -4.40));
+  const innerClimbIronStartU = findClosestU(trackCurve, new THREE.Vector3(-5.25, 2.74, -1.20));
+
+  for (let i = 0; i < timberBentCount; i++) {
+    const uw = i / timberBentCount;
+    // Skip high viaduct + outer-left horseshoe (u < backPerimeterStartU) and high back ridge (u > innerClimbIronStartU)
+    if (uw < backPerimeterStartU || uw > innerClimbIronStartU) continue;
+    // Skip trestle posts inside the mountain tunnel bore and immediately inside either stone portal abutment!
+    if (isInsideTunnelU(uw) || isInsideTunnelU(uw + 0.015) || isInsideTunnelU(uw - 0.015)) continue;
+
+    const f = sampleTrackFrame(trackCurve, uw);
+    if (hasLowerTrackBeneath(f.pos.x, f.pos.z, f.pos.y, 0.80)) continue;
+
+    const topY = f.pos.y - 0.174;
+    const terrainY = getTerrainHeight(f.pos.x, f.pos.z);
+    const riv = getRiverSample(f.pos.x, f.pos.z);
+    const inRiver = riv.dist < riv.halfWidth * 1.18 && f.pos.z > 2.5;
+    const gY = (inRiver ? Math.min(terrainY, riv.waterY - 0.35) : terrainY) - 0.18;
+    const h = topY - gY;
+    if (h < 0.22) continue;
+
+    const topHW = 0.25;
+    const batter = Math.min(0.20, h * 0.11);
+    const botHW = topHW + batter;
+
+    const topL = f.pos.clone().addScaledVector(f.right, -topHW).setY(topY);
+    const topR = f.pos.clone().addScaledVector(f.right,  topHW).setY(topY);
+    const botL = f.pos.clone().addScaledVector(f.right, -botHW).setY(gY);
+    const botR = f.pos.clone().addScaledVector(f.right,  botHW).setY(gY);
+
+    // Outer battered timber posts
+    pushStrutMatrix(timberStrutMatrices, topL, botL, 0.056, 0.056);
+    pushStrutMatrix(timberStrutMatrices, topR, botR, 0.056, 0.056);
+
+    // Inner plumb posts on taller / river bents
+    if (h > 0.72) {
+      const inL0 = f.pos.clone().addScaledVector(f.right, -0.10).setY(topY);
+      const inL1 = f.pos.clone().addScaledVector(f.right, -0.10).setY(gY);
+      const inR0 = f.pos.clone().addScaledVector(f.right,  0.10).setY(topY);
+      const inR1 = f.pos.clone().addScaledVector(f.right,  0.10).setY(gY);
+      pushStrutMatrix(timberStrutMatrices, inL0, inL1, 0.044, 0.044);
+      pushStrutMatrix(timberStrutMatrices, inR0, inR1, 0.044, 0.044);
+    }
+
+    // Transverse heavy timber cap beam
+    const capL = f.pos.clone().addScaledVector(f.right, -0.34).setY(topY + 0.01);
+    const capR = f.pos.clone().addScaledVector(f.right,  0.34).setY(topY + 0.01);
+    pushStrutMatrix(timberStrutMatrices, capL, capR, 0.078, 0.092);
+
+    // Transverse X-bracing across the bent
+    if (h > 0.45) {
+      const midFrac = 0.84;
+      const braceBotL = topL.clone().lerp(botL, midFrac);
+      const braceBotR = topR.clone().lerp(botR, midFrac);
+      pushStrutMatrix(timberStrutMatrices, topL, braceBotR, 0.036, 0.030);
+      pushStrutMatrix(timberStrutMatrices, topR, braceBotL, 0.036, 0.030);
+      // Mid horizontal ledger tie
+      const midL = topL.clone().lerp(botL, 0.50);
+      const midR = topR.clone().lerp(botR, 0.50);
+      pushStrutMatrix(timberStrutMatrices, midL, midR, 0.038, 0.038);
+    }
+
+    // Track bents along the visible foreground river & far-right curve for longitudinal X-braces!
+    const isVisibleSpan = (f.pos.z > 3.6 && f.pos.x > -3.5 && f.pos.x < 4.5) || (f.pos.x > 6.4 && f.pos.z > -0.2);
+    riverBentFrames.push({ topL, topR, botL, botR, isRiver: isVisibleSpan });
+  }
+
+  // Add longitudinal diagonal X-braces between adjacent foreground river trestle bents (matches front_trestle.png!)
+  for (let i = 0; i < riverBentFrames.length - 1; i++) {
+    const a = riverBentFrames[i];
+    const b = riverBentFrames[i + 1];
+    if (!a.isRiver || !b.isRiver) continue;
+    if (a.topL.distanceTo(b.topL) > 1.35) continue;
+    const aMidL = a.topL.clone().lerp(a.botL, 0.68);
+    const bMidL = b.topL.clone().lerp(b.botL, 0.68);
+    const aMidR = a.topR.clone().lerp(a.botR, 0.68);
+    const bMidR = b.topR.clone().lerp(b.botR, 0.68);
+    pushStrutMatrix(timberStrutMatrices, a.topL, bMidL, 0.034, 0.030);
+    pushStrutMatrix(timberStrutMatrices, b.topL, aMidL, 0.034, 0.030);
+    pushStrutMatrix(timberStrutMatrices, a.topR, bMidR, 0.034, 0.030);
+    pushStrutMatrix(timberStrutMatrices, b.topR, aMidR, 0.034, 0.030);
+    pushStrutMatrix(timberStrutMatrices, aMidL, bMidL, 0.036, 0.036);
+    pushStrutMatrix(timberStrutMatrices, aMidR, bMidR, 0.036, 0.036);
+  }
+
+  // Emit batched InstancedMeshes for all iron lattice struts, timber trestles, and stone footings!
+  const unitBoxGeo = track(new THREE.BoxGeometry(1, 1, 1));
+
+  const ironInst = new THREE.InstancedMesh(unitBoxGeo, ironLatticeMat, ironStrutMatrices.length);
+  ironInst.name = 'railwayIronLatticeTowers';
+  ironInst.castShadow = true;
+  ironInst.receiveShadow = true;
+  ironStrutMatrices.forEach((m, i) => ironInst.setMatrixAt(i, m));
+  ironInst.instanceMatrix.needsUpdate = true;
+  group.add(ironInst);
+
+  const timberInst = new THREE.InstancedMesh(unitBoxGeo, timberTrestleMat, timberStrutMatrices.length);
+  timberInst.name = 'railwayTimberTrestles';
+  timberInst.castShadow = true;
+  timberInst.receiveShadow = true;
+  timberStrutMatrices.forEach((m, i) => timberInst.setMatrixAt(i, m));
+  timberInst.instanceMatrix.needsUpdate = true;
+  group.add(timberInst);
+
+  if (footingMatrices.length > 0) {
+    const footInst = new THREE.InstancedMesh(unitBoxGeo, pierStoneMat, footingMatrices.length);
+    footInst.name = 'railwayPierFootings';
+    footInst.castShadow = true;
+    footInst.receiveShadow = true;
+    footingMatrices.forEach((m, i) => footInst.setMatrixAt(i, m));
+    footInst.instanceMatrix.needsUpdate = true;
+    group.add(footInst);
+  }
+
+  // =========================================================================
+  // 6. STORYTELLING RAILWAY PROPS (Detailed Semaphore Signal & Timber Interlocking Watchtowers!)
+  // =========================================================================
+  const propsGroup = new THREE.Group();
+  propsGroup.name = 'railwayProps';
+
+  const signalLampMat = track(new THREE.MeshStandardMaterial({
+    color: 0xffd796,
+    emissive: new THREE.Color(0xffaa38),
+    emissiveIntensity: 0.42,
+    roughness: 0.20,
+  }));
+
+  const towerCabinGlassMat = track(new THREE.MeshStandardMaterial({
+    color: 0x263238,
+    emissive: new THREE.Color(0xffb454),
+    emissiveIntensity: 0.10,
+    roughness: 0.14,
+    metalness: 0.34,
+    transparent: true,
+    opacity: 0.50,
+    envMapIntensity: 1.35,
+  }));
+
+  const towerTimberMat = track(new THREE.MeshLambertMaterial({
+    color: 0x866244,
+    map: textures.woodColor,
+    bumpMap: textures.woodBump,
+    bumpScale: 0.032,
+  }));
+
+  const towerTrimMat = track(new THREE.MeshLambertMaterial({
+    color: 0x5c3e27,
+    map: textures.beamWoodColor,
+    bumpMap: textures.beamWoodBump,
+    bumpScale: 0.028,
+  }));
+
+  const towerShingleMat = track(new THREE.MeshLambertMaterial({
+    color: 0x6f5742,
+    map: textures.roofColor,
+    bumpMap: textures.roofBump,
+    bumpScale: 0.042,
+  }));
+
+  const towerIronMat = track(new THREE.MeshStandardMaterial({
+    color: 0x33302d,
+    roughness: 0.56,
+    metalness: 0.68,
+    envMapIntensity: 0.72,
+  }));
+
+  const towerBrassMat = track(new THREE.MeshStandardMaterial({
+    color: 0xd4a652,
+    roughness: 0.30,
+    metalness: 0.86,
+    envMapIntensity: 1.10,
+  }));
+
+  const towerLeverRedMat = track(new THREE.MeshStandardMaterial({
+    color: 0x9b2c20,
+    roughness: 0.55,
+    metalness: 0.18,
+  }));
+
+  // Consolidate railway prop matte/wood/metal materials via vertex colors inside sharedPropsBatch (-8 draw calls!)
+  const propWoodUnifiedMat = track(new THREE.MeshLambertMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    map: textures.woodColor,
+  }));
+  const propMetalUnifiedMat = track(new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    roughness: 0.48,
+    metalness: 0.62,
+    envMapIntensity: 0.85,
+  }));
+  const propPlainMatteMat = track(new THREE.MeshLambertMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+  }));
+  const propMatRedirects = new Map<THREE.Material, { target: THREE.Material; color: THREE.Color }>([
+    [towerTimberMat,   { target: propWoodUnifiedMat,  color: new THREE.Color(0x9a7552) }],
+    [towerTrimMat,     { target: propWoodUnifiedMat,  color: new THREE.Color(0x5c422c) }],
+    [towerIronMat,     { target: propMetalUnifiedMat, color: new THREE.Color(0x33302d) }],
+    [towerBrassMat,    { target: propMetalUnifiedMat, color: new THREE.Color(0xd4a652) }],
+    [towerLeverRedMat, { target: propPlainMatteMat,   color: new THREE.Color(0x9b2c20) }],
+  ]);
+
+  // Helper: shared world-space per-material geometry batcher across semaphore, all 3 watchtowers & hay bales
+  const createPropBatcher = () => {
+    const buckets = new Map<THREE.Material, THREE.BufferGeometry[]>();
+    const frameMat = new THREE.Matrix4();
+    let hasFrame = false;
+    const setFrame = (pos: [number, number, number] | null, yaw = 0) => {
+      if (!pos) {
+        hasFrame = false;
+        frameMat.identity();
+      } else {
+        hasFrame = true;
+        frameMat.compose(
+          new THREE.Vector3(...pos),
+          new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw),
+          new THREE.Vector3(1, 1, 1)
+        );
+      }
+    };
+    const stampColor = (g: THREE.BufferGeometry, c: THREE.Color) => {
+      const cnt = g.attributes.position.count;
+      const arr = new Float32Array(cnt * 3);
+      for (let i = 0; i < cnt; i++) { arr[i * 3] = c.r; arr[i * 3 + 1] = c.g; arr[i * 3 + 2] = c.b; }
+      g.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+    };
+    const add = (
+      src: THREE.BufferGeometry,
+      mat: THREE.Material,
+      pos: [number, number, number] = [0, 0, 0],
+      rot: [number, number, number] = [0, 0, 0],
+      scale: [number, number, number] = [1, 1, 1]
+    ) => {
+      const redir = propMatRedirects.get(mat);
+      const targetMat = redir ? redir.target : mat;
+      const g = src.index ? src.toNonIndexed() : src.clone();
+      if (!g.attributes.normal) g.computeVertexNormals();
+      if (!g.attributes.uv) g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+      for (const k of Object.keys(g.attributes)) {
+        if (k !== 'position' && k !== 'normal' && k !== 'uv') g.deleteAttribute(k);
+      }
+      if (redir) stampColor(g, redir.color);
+      const m = new THREE.Matrix4().compose(
+        new THREE.Vector3(...pos),
+        new THREE.Quaternion().setFromEuler(new THREE.Euler(...rot)),
+        new THREE.Vector3(...scale)
+      );
+      if (hasFrame) m.premultiply(frameMat);
+      g.applyMatrix4(m);
+      let list = buckets.get(targetMat);
+      if (!list) { list = []; buckets.set(targetMat, list); }
+      list.push(g);
+    };
+    const addSegment = (
+      src: THREE.BufferGeometry,
+      mat: THREE.Material,
+      a: THREE.Vector3,
+      b: THREE.Vector3,
+      thickX: number,
+      thickZ: number
+    ) => {
+      const dir = b.clone().sub(a);
+      const len = dir.length();
+      if (len < 1e-4) return;
+      const mid = a.clone().add(b).multiplyScalar(0.5);
+      const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.divideScalar(len));
+      const redir = propMatRedirects.get(mat);
+      const targetMat = redir ? redir.target : mat;
+      const g = src.index ? src.toNonIndexed() : src.clone();
+      if (!g.attributes.normal) g.computeVertexNormals();
+      if (!g.attributes.uv) g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+      for (const k of Object.keys(g.attributes)) {
+        if (k !== 'position' && k !== 'normal' && k !== 'uv') g.deleteAttribute(k);
+      }
+      if (redir) stampColor(g, redir.color);
+      const m = new THREE.Matrix4().compose(mid, q, new THREE.Vector3(thickX, len, thickZ));
+      if (hasFrame) m.premultiply(frameMat);
+      g.applyMatrix4(m);
+      let list = buckets.get(targetMat);
+      if (!list) { list = []; buckets.set(targetMat, list); }
+      list.push(g);
+    };
+    const flush = (parent: THREE.Object3D) => {
+      for (const [mat, geos] of buckets.entries()) {
+        if (!geos.length) continue;
+        const merged = mergeGeometries(geos, false);
+        for (const g of geos) g.dispose();
+        if (!merged) continue;
+        track(merged);
+        const mesh = new THREE.Mesh(merged, mat);
+        mesh.castShadow = !(mat as THREE.Material).transparent;
+        mesh.receiveShadow = true;
+        parent.add(mesh);
+      }
+      buckets.clear();
+    };
+    return { setFrame, add, addSegment, flush };
+  };
+
+  const sharedPropsBatch = createPropBatcher();
+  const softPropBox = track(new RoundedBoxGeometry(1, 1, 1, 1, 0.12));
+  const propCyl = track(new THREE.CylinderGeometry(1, 1, 1, 8));
+  const propSphere = track(new THREE.SphereGeometry(1, 8, 6));
+
+  // 6a. Detailed Vintage Semaphore Railway Signal Post (stone plinth, iron ladder, service deck & spectacle arm!)
+  {
+    const sx = -2.35, sz = -0.62;
+    const sy = getTerrainHeight(sx, sz) - 0.04;
+    sharedPropsBatch.setFrame([sx, sy, sz], 0.45);
+    const sb = sharedPropsBatch;
+
+    const whiteMat = track(new THREE.MeshStandardMaterial({ color: 0xddd6c4, roughness: 0.72 }));
+    const emeraldGlassMat = track(new THREE.MeshStandardMaterial({
+      color: 0x268854,
+      emissive: new THREE.Color(0x28c86a),
+      emissiveIntensity: 0.35,
+      roughness: 0.20,
+    }));
+
+    // Grounded stone base plinth + cast-iron base collar + pull-rod crank box
+    sb.add(softPropBox, pierStoneMat, [0, 0.04, 0], [0, 0, 0], [0.22, 0.22, 0.22]);
+    sb.add(propCyl, towerIronMat, [0, 0.18, 0], [0, 0, 0], [0.055, 0.12, 0.055]);
+    sb.add(softPropBox, towerIronMat, [0.06, 0.22, 0], [0, 0, 0], [0.08, 0.10, 0.06]);
+
+    // Tapered mast + finial spire + painted bands
+    const mastGeo = new THREE.CylinderGeometry(0.022, 0.036, 1.88, 10);
+    sb.add(mastGeo, towerIronMat, [0, 0.98, 0]);
+    mastGeo.dispose();
+    const finGeo = new THREE.ConeGeometry(0.026, 0.11, 8);
+    sb.add(finGeo, towerBrassMat, [0, 1.97, 0]);
+    finGeo.dispose();
+    for (let k = 0; k < 3; k++) {
+      sb.add(propCyl, whiteMat, [0, 1.12 + k * 0.24, 0], [0, 0, 0], [0.027, 0.13, 0.027]);
+    }
+
+    // Iron maintenance climbing ladder on rear of mast + service platform!
+    for (const lx of [-0.036, 0.036]) {
+      sb.add(propCyl, towerIronMat, [lx, 0.88, -0.048], [0, 0, 0], [0.005, 1.62, 0.005]);
+    }
+    for (let r = 0; r < 11; r++) {
+      sb.add(propCyl, towerIronMat, [0, 0.18 + r * 0.145, -0.048], [0, 0, Math.PI * 0.5], [0.004, 0.072, 0.004]);
+    }
+    sb.add(softPropBox, towerIronMat, [0, 1.56, -0.055], [0, 0, 0], [0.16, 0.016, 0.12]);
+    // Wire pull-rod running up to blade pivot
+    sb.add(propCyl, towerIronMat, [0.045, 0.96, 0], [0, 0, 0], [0.004, 1.48, 0.004]);
+
+    // Angled beveled semaphore blade + white band + cast spectacle counterweight with colored lenses!
+    sb.add(softPropBox, towerLeverRedMat, [0.19, 1.74, 0.016], [0, 0, 0.34], [0.40, 0.082, 0.018]);
+    sb.add(softPropBox, whiteMat, [0.29, 1.775, 0.017], [0, 0, 0.34], [0.052, 0.084, 0.021]);
+    // Spectacle counterbalance casting + red & green signal roundels
+    sb.add(softPropBox, towerIronMat, [-0.04, 1.68, 0.018], [0, 0, 0.34], [0.14, 0.13, 0.018]);
+    sb.add(propCyl, towerLeverRedMat, [-0.05, 1.71, 0.022], [Math.PI * 0.5, 0, 0], [0.024, 0.020, 0.024]);
+    sb.add(propCyl, emeraldGlassMat, [-0.06, 1.64, 0.022], [Math.PI * 0.5, 0, 0], [0.024, 0.020, 0.024]);
+    // Signal lantern box with conical vent cap!
+    sb.add(softPropBox, towerIronMat, [0.01, 1.68, -0.032], [0, 0, 0], [0.075, 0.095, 0.075]);
+    sb.add(propSphere, signalLampMat, [0.01, 1.68, 0.008], [0, 0, 0], [0.028, 0.028, 0.022]);
+    const capGeo = new THREE.ConeGeometry(0.054, 0.045, 8);
+    sb.add(capGeo, towerIronMat, [0.01, 1.75, -0.032]);
+    capGeo.dispose();
+  }
+
+  // 6b. Museum-Grade 19th-Century Timber Railway Signal / Interlocking Watchtowers!
+  //     Grounded fieldstone plinths, heavy chamfered timber trestle with double X-bracing & bolted iron gussets,
+  //     climbing ladder, cantilevered planked balcony with balustrade, hollow mullioned-window signal cabin
+  //     with interior switch levers & glowing brass oil lantern, and layered shingle hip roof with rafters & stove pipe!
+  const addSignalTower = (tx: number, tz: number, totalH: number, baseW: number, yaw: number) => {
+    const ty = getTerrainHeight(tx, tz);
+    sharedPropsBatch.setFrame([tx, ty, tz], yaw);
+    const tb = sharedPropsBatch;
+
+    const deckY = totalH * 0.72;
+    const cabinH = Math.max(0.32, totalH * 0.34);
+    const cabinW = baseW * 0.94;
+    const hwTop = baseW * 0.48;
+    const hwBot = baseW * 0.58;
+    const c = [[-1, -1], [1, -1], [1, 1], [-1, 1]] as const;
+
+    // 1. Grounded fieldstone foundation piers & cast-iron post-shoe base plates!
+    for (const [sx, sz] of c) {
+      const fx = sx * hwBot;
+      const fz = sz * hwBot;
+      tb.add(softPropBox, pierStoneMat, [fx, -0.06, fz], [0, 0, 0], [0.12, 0.28, 0.12]);
+      tb.add(softPropBox, towerIronMat, [fx, 0.09, fz], [0, 0, 0], [0.088, 0.036, 0.088]);
+    }
+
+    // 2. Battered chamfered heavy timber corner posts + full double X-bracing + iron bolted gusset plates!
+    for (const [sx, sz] of c) {
+      tb.addSegment(
+        softPropBox,
+        towerTimberMat,
+        new THREE.Vector3(sx * hwBot, 0.08, sz * hwBot),
+        new THREE.Vector3(sx * hwTop, deckY, sz * hwTop),
+        0.048,
+        0.048
+      );
+    }
+
+    const bays = Math.max(1, Math.round(deckY / 0.44));
+    for (let b = 0; b < bays; b++) {
+      const f0 = b / bays;
+      const f1 = (b + 1) / bays;
+      const y0 = 0.08 + (deckY - 0.08) * f0;
+      const y1 = 0.08 + (deckY - 0.08) * f1;
+      const w0 = hwBot + (hwTop - hwBot) * f0;
+      const w1 = hwBot + (hwTop - hwBot) * f1;
+
+      for (let k = 0; k < 4; k++) {
+        const [ax, az] = c[k];
+        const [bx, bz] = c[(k + 1) % 4];
+        const pA0 = new THREE.Vector3(ax * w0, y0, az * w0);
+        const pB0 = new THREE.Vector3(bx * w0, y0, bz * w0);
+        const pA1 = new THREE.Vector3(ax * w1, y1, az * w1);
+        const pB1 = new THREE.Vector3(bx * w1, y1, bz * w1);
+
+        // Horizontal ledger girt at top of bay + bottom tie on ground bay
+        tb.addSegment(softPropBox, towerTimberMat, pA1, pB1, 0.034, 0.034);
+        if (b === 0) tb.addSegment(softPropBox, towerTimberMat, pA0, pB0, 0.032, 0.032);
+
+        // FULL DOUBLE X-BRACING on all 4 faces!
+        tb.addSegment(softPropBox, towerTrimMat, pA0, pB1, 0.022, 0.020);
+        tb.addSegment(softPropBox, towerTrimMat, pB0, pA1, 0.022, 0.020);
+
+        // Cast-iron bolted center X-cross tie plate & corner gusset brackets!
+        const xMid = pA0.clone().add(pB1).multiplyScalar(0.5);
+        tb.add(softPropBox, towerIronMat, [xMid.x, xMid.y, xMid.z], [0, 0, 0], [0.036, 0.036, 0.036]);
+        tb.add(softPropBox, towerIronMat, [pA1.x, pA1.y, pA1.z], [0, 0, 0], [0.062, 0.044, 0.062]);
+      }
+    }
+
+    // 3. Cantilevered Planked Observation Gallery Deck + Knee-Braces + Balustrade Railing!
+    const deckW = cabinW + 0.24;
+    const deckHW = deckW * 0.5;
+    // Supporting floor joists & diagonal timber knee-braces under the cantilevered balcony!
+    for (const side of [-1, 1]) {
+      tb.add(softPropBox, towerTrimMat, [side * hwTop, deckY - 0.015, 0], [0, 0, 0], [0.042, 0.046, deckW + 0.02]);
+      tb.add(softPropBox, towerTrimMat, [0, deckY - 0.015, side * hwTop], [0, 0, 0], [deckW + 0.02, 0.046, 0.042]);
+    }
+    for (const [sx, sz] of c) {
+      tb.addSegment(
+        softPropBox,
+        towerTrimMat,
+        new THREE.Vector3(sx * hwTop, deckY - 0.16, sz * hwTop),
+        new THREE.Vector3(sx * deckHW * 0.92, deckY - 0.01, sz * deckHW * 0.92),
+        0.028,
+        0.028
+      );
+    }
+    // Individual planked wooden balcony deck boards!
+    const plankN = 7;
+    const plankW = deckW / plankN;
+    for (let p = 0; p < plankN; p++) {
+      const px = -deckHW + (p + 0.5) * plankW;
+      tb.add(softPropBox, towerTimberMat, [px, deckY + 0.018, 0], [0, 0, 0], [plankW - 0.008, 0.022, deckW]);
+    }
+
+    // Perimeter wooden safety balustrade (corner newel posts + top/mid rails + balusters, leaving front-right ladder opening!)
+    const railH = 0.175;
+    for (const [sx, sz] of c) {
+      tb.add(softPropBox, towerTrimMat, [sx * (deckHW - 0.02), deckY + railH * 0.5 + 0.02, sz * (deckHW - 0.02)], [0, 0, 0], [0.032, railH + 0.02, 0.032]);
+      tb.add(softPropBox, towerTimberMat, [sx * (deckHW - 0.02), deckY + railH + 0.038, sz * (deckHW - 0.02)], [0, 0, 0], [0.042, 0.016, 0.042]);
+    }
+    const rOff = deckHW - 0.02;
+    for (let sideIdx = 0; sideIdx < 4; sideIdx++) {
+      const [ax, az] = c[sideIdx];
+      const [bx, bz] = c[(sideIdx + 1) % 4];
+      const pA = new THREE.Vector3(ax * rOff, deckY + railH + 0.02, az * rOff);
+      const pB = new THREE.Vector3(bx * rOff, deckY + railH + 0.02, bz * rOff);
+      // Leave a clean ladder arrival opening on side 0 (+Z/-Z) if tall tower
+      const skipMid = sideIdx === 0 && deckY > 0.55;
+      if (!skipMid) {
+        tb.addSegment(softPropBox, towerTimberMat, pA, pB, 0.026, 0.020);
+        tb.addSegment(softPropBox, towerTrimMat, pA.clone().setY(deckY + railH * 0.52 + 0.02), pB.clone().setY(deckY + railH * 0.52 + 0.02), 0.016, 0.014);
+        for (let bal = 1; bal <= 3; bal++) {
+          const bp = pA.clone().lerp(pB, bal / 4);
+          tb.add(softPropBox, towerTrimMat, [bp.x, deckY + railH * 0.5 + 0.02, bp.z], [0, 0, 0], [0.014, railH, 0.014]);
+        }
+      }
+    }
+
+    // Wooden access climbing ladder ascending side 0 from ground straight onto the balcony!
+    if (deckY > 0.45) {
+      const ladZ0 = -hwBot - 0.06;
+      const ladZ1 = -deckHW + 0.02;
+      for (const lx of [-0.065, 0.065]) {
+        tb.addSegment(
+          softPropBox,
+          towerTrimMat,
+          new THREE.Vector3(lx, 0.0, ladZ0),
+          new THREE.Vector3(lx, deckY + 0.10, ladZ1),
+          0.020,
+          0.016
+        );
+      }
+      const rungs = Math.max(4, Math.round(deckY / 0.14));
+      for (let r = 1; r <= rungs; r++) {
+        const rf = r / (rungs + 0.5);
+        const ry = rf * deckY;
+        const rz = ladZ0 + (ladZ1 - ladZ0) * rf;
+        tb.add(propCyl, towerTimberMat, [0, ry, rz], [0, 0, Math.PI * 0.5], [0.008, 0.135, 0.008]);
+      }
+    }
+
+    // 4. GENUINE HOLLOW TIMBER SIGNAL CABIN (Extruded walls with real multi-pane observation windows & interior!)
+    const cabY0 = deckY + 0.028;
+    const cabHW = cabinW * 0.5;
+    const wallT = 0.026;
+    const winY0 = cabinH * 0.42;
+    const winH = cabinH * 0.44;
+    const winW = cabinW * 0.68;
+
+    // Build reusable hollow windowed cabin wall via ExtrudeGeometry!
+    const wallShape = new THREE.Shape();
+    wallShape.moveTo(-cabHW, 0);
+    wallShape.lineTo(cabHW, 0);
+    wallShape.lineTo(cabHW, cabinH);
+    wallShape.lineTo(-cabHW, cabinH);
+    wallShape.closePath();
+    const hole = new THREE.Path();
+    hole.moveTo(-winW * 0.5, winY0);
+    hole.lineTo(winW * 0.5, winY0);
+    hole.lineTo(winW * 0.5, winY0 + winH);
+    hole.lineTo(-winW * 0.5, winY0 + winH);
+    hole.closePath();
+    wallShape.holes.push(hole);
+    const cabWallGeo = new THREE.ExtrudeGeometry(wallShape, {
+      depth: wallT,
+      bevelEnabled: true,
+      bevelThickness: 0.004,
+      bevelSize: 0.003,
+      bevelSegments: 2,
+    });
+    cabWallGeo.translate(0, 0, -wallT * 0.5);
+
+    for (let s = 0; s < 4; s++) {
+      const ang = (s * Math.PI) * 0.5;
+      const nx = Math.sin(ang);
+      const nz = Math.cos(ang);
+      const dist = cabHW - wallT * 0.5;
+      tb.add(cabWallGeo, towerTimberMat, [nx * dist, cabY0, nz * dist], [0, ang, 0]);
+
+      // Beveled exterior window sill + top lintel + vertical & horizontal window muntin crossbars!
+      const sDist = cabHW + 0.006;
+      tb.add(softPropBox, towerTrimMat, [nx * sDist, cabY0 + winY0 - 0.008, nz * sDist], [0, ang, 0], [winW + 0.04, 0.020, 0.028]);
+      tb.add(softPropBox, towerTrimMat, [nx * sDist, cabY0 + winY0 + winH + 0.008, nz * sDist], [0, ang, 0], [winW + 0.04, 0.018, 0.024]);
+      // 3-pane vertical muntins + center horizontal transom bar
+      for (const mx of [-winW * 0.17, winW * 0.17]) {
+        tb.add(
+          softPropBox,
+          towerTrimMat,
+          [nx * dist + Math.cos(ang) * mx, cabY0 + winY0 + winH * 0.5, nz * dist - Math.sin(ang) * mx],
+          [0, ang, 0],
+          [0.011, winH, 0.016]
+        );
+      }
+      tb.add(softPropBox, towerTrimMat, [nx * dist, cabY0 + winY0 + winH * 0.54, nz * dist], [0, ang, 0], [winW, 0.010, 0.016]);
+      // Semi-transparent glossy glass pane recessed cleanly inside the hollow wall!
+      tb.add(softPropBox, towerCabinGlassMat, [nx * dist, cabY0 + winY0 + winH * 0.5, nz * dist], [0, ang, 0], [winW, winH, 0.006]);
+    }
+    cabWallGeo.dispose();
+
+    // Vertical beveled corner trim boards framing the signal cabin
+    for (const [sx, sz] of c) {
+      tb.add(softPropBox, towerTrimMat, [sx * cabHW, cabY0 + cabinH * 0.5, sz * cabHW], [0, 0, 0], [0.026, cabinH + 0.01, 0.026]);
+    }
+
+    // REAL VISIBLE CABIN INTERIOR: oak floor, interlocking crimson/brass switch lever bank & hanging brass lantern!
+    tb.add(softPropBox, towerTrimMat, [0, cabY0 + 0.01, 0], [0, 0, 0], [cabinW - 0.03, 0.018, cabinW - 0.03]);
+    // Row of 4 miniature railway interlocking signal levers inside the cabin!
+    for (let lv = 0; lv < 4; lv++) {
+      const lx = -cabinW * 0.24 + lv * (cabinW * 0.16);
+      const tilt = (lv % 2 === 0 ? 0.22 : -0.18);
+      tb.add(propCyl, lv % 2 === 0 ? towerLeverRedMat : towerBrassMat, [lx, cabY0 + cabinH * 0.34, 0.02], [tilt, 0, 0], [0.008, cabinH * 0.44, 0.008]);
+    }
+    // Hanging brass oil lantern suspended from the rafters inside the cabin!
+    tb.add(propCyl, towerIronMat, [0, cabY0 + cabinH - 0.03, 0], [0, 0, 0], [0.006, 0.06, 0.006]);
+    tb.add(propSphere, signalLampMat, [0, cabY0 + cabinH - 0.075, 0], [0, 0, 0], [0.036, 0.042, 0.036]);
+    tb.add(propCyl, towerBrassMat, [0, cabY0 + cabinH - 0.048, 0], [0, 0, 0], [0.042, 0.014, 0.042]);
+
+    // 5. LAYERED WEATHERED CEDAR-SHINGLE HIP ROOF + EXPOSED RAFTER TAILS + RIDGE CAPS + FINIAL + STOVEPIPE!
+    const roofY0 = cabY0 + cabinH;
+    const roofOverW = cabinW + 0.28;
+    const roofH = Math.max(0.22, baseW * 0.68);
+
+    // Exposed carved timber eave rafter tails peeking out underneath all 4 roof overhangs!
+    const raftN = 5;
+    for (let r = 0; r < raftN; r++) {
+      const off = -(cabinW * 0.44) + (r / (raftN - 1)) * (cabinW * 0.88);
+      tb.add(softPropBox, towerTrimMat, [off, roofY0 - 0.008, 0], [0, 0, 0], [0.016, 0.022, roofOverW - 0.02]);
+      tb.add(softPropBox, towerTrimMat, [0, roofY0 - 0.008, off], [0, 0, 0], [roofOverW - 0.02, 0.022, 0.016]);
+    }
+
+    // 6 stepped overlapping courses of beveled weathered shingle hip tiers (NO raw ConeGeometry pyramid!)
+    const courses = 6;
+    for (let tier = 0; tier < courses; tier++) {
+      const f0 = tier / courses;
+      const f1 = (tier + 1) / courses;
+      const wTier = roofOverW * (1.0 - f0 * 0.86);
+      const hTier = (roofH / courses) * 1.18;
+      const yTier = roofY0 + f0 * roofH + hTier * 0.42;
+      // Gently concave pagoda/Victorian bell-cast hip curve for authentic period charm!
+      const curveScale = 1.0 - Math.pow(f0, 1.15) * 0.08;
+      tb.add(softPropBox, towerShingleMat, [0, yTier, 0], [0, 0, 0], [wTier * curveScale, hTier, wTier * curveScale]);
+      // Subtle darker trim shadow drip-edge under lowest eave course
+      if (tier === 0) {
+        tb.add(softPropBox, towerTrimMat, [0, roofY0 + 0.006, 0], [0, 0, 0], [roofOverW + 0.012, 0.018, roofOverW + 0.012]);
+      }
+      void f1;
+    }
+
+    // 4 Beveled corner hip ridge-caps running from eave corners cleanly up to the rooftop finial!
+    const apex = new THREE.Vector3(0, roofY0 + roofH + 0.015, 0);
+    for (const [sx, sz] of c) {
+      tb.addSegment(
+        softPropBox,
+        towerTrimMat,
+        new THREE.Vector3(sx * (roofOverW * 0.5), roofY0 + 0.012, sz * (roofOverW * 0.5)),
+        apex,
+        0.024,
+        0.024
+      );
+    }
+
+    // Turned copper/brass rooftop finial spire!
+    tb.add(propSphere, towerBrassMat, [0, roofY0 + roofH + 0.032, 0], [0, 0, 0], [0.024, 0.024, 0.024]);
+    tb.add(propCyl, towerBrassMat, [0, roofY0 + roofH + 0.075, 0], [0, 0, 0], [0.007, 0.078, 0.007]);
+
+    // Tiny cast-iron potbelly stove chimney pipe with conical rain cap rising from one roof slope!
+    const stX = cabinW * 0.24, stZ = -cabinW * 0.22;
+    tb.add(propCyl, towerIronMat, [stX, roofY0 + roofH * 0.68, stZ], [0, 0, 0], [0.016, 0.16, 0.016]);
+    const stCapGeo = new THREE.ConeGeometry(0.032, 0.026, 8);
+    tb.add(stCapGeo, towerIronMat, [stX, roofY0 + roofH * 0.68 + 0.095, stZ]);
+    stCapGeo.dispose();
+  };
+
+  addSignalTower(-4.72, 0.22, 1.62, 0.44, 0.25); // Left clearing watchtower (u=0.27, v=0.45)
+  addSignalTower( 3.52, 3.15, 1.24, 0.40, -0.35); // Right-of-bridge signal interlocking tower (u=0.69, v=0.60)
+  addSignalTower( 1.25, 6.28, 0.72, 0.30, 0.18);  // Front-right watchman booth (u=0.58, v=0.79)
+
+  // 6c. Handcrafted Bound Golden-Straw Hay Bales on Rough-Hewn Timber Dunnage Skids!
+  //     (Procedural criss-crossing straw PBR texture + twine-cinched organic bale geometry + sisal ropes + loose straw wisps!)
+  {
+    const hayRand = mulberry32(44921);
+    const sz = 256;
+    const cCol = document.createElement('canvas'); cCol.width = sz; cCol.height = sz;
+    const cBmp = document.createElement('canvas'); cBmp.width = sz; cBmp.height = sz;
+    const ctxC = cCol.getContext('2d')!;
+    const ctxB = cBmp.getContext('2d')!;
+
+    // Deep dark shadow-chaff base so individual golden straw stalks pop with crisp depth!
+    ctxC.fillStyle = '#5c4218';
+    ctxC.fillRect(0, 0, sz, sz);
+    ctxB.fillStyle = '#222222';
+    ctxB.fillRect(0, 0, sz, sz);
+
+    // Paint 750 layered overlapping golden-wheat, toasted-ochre & shadowed straw stalks (wrappable!)
+    for (let i = 0; i < 750; i++) {
+      const x = hayRand() * sz;
+      const y = hayRand() * sz;
+      const len = 18 + hayRand() * 54;
+      const thick = 1.2 + hayRand() * 2.4;
+      // Mostly horizontal packed straw layers with natural organic criss-cross scatter
+      const ang = (hayRand() - 0.5) * (i < 520 ? 0.36 : 1.35);
+      const tone = hayRand();
+      const col = tone < 0.18
+        ? '#4c3513'
+        : tone < 0.45
+          ? '#9c732d'
+          : tone < 0.78
+            ? '#c99b44'
+            : '#e2be6c';
+      const lum = Math.round(70 + tone * 175);
+      const bmpCol = `rgb(${lum},${lum},${lum})`;
+
+      for (const ox of [-sz, 0, sz]) {
+        for (const oy of [-sz, 0, sz]) {
+          const px = x + ox;
+          const py = y + oy;
+          if (px + len < -8 || px - len > sz + 8 || py + len < -8 || py - len > sz + 8) continue;
+          ctxC.save();
+          ctxC.translate(px, py);
+          ctxC.rotate(ang);
+          ctxC.fillStyle = col;
+          ctxC.fillRect(-len * 0.5, -thick * 0.5, len, thick);
+          ctxC.restore();
+
+          ctxB.save();
+          ctxB.translate(px, py);
+          ctxB.rotate(ang);
+          ctxB.fillStyle = bmpCol;
+          ctxB.fillRect(-len * 0.5, -thick * 0.5, len, thick);
+          ctxB.restore();
+        }
+      }
+    }
+
+    const hayColorTex = track(new THREE.CanvasTexture(cCol));
+    hayColorTex.colorSpace = THREE.SRGBColorSpace;
+    hayColorTex.wrapS = hayColorTex.wrapT = THREE.RepeatWrapping;
+    hayColorTex.repeat.set(2.2, 1.4);
+    hayColorTex.anisotropy = 8;
+
+    const hayBumpTex = track(new THREE.CanvasTexture(cBmp));
+    hayBumpTex.wrapS = hayBumpTex.wrapT = THREE.RepeatWrapping;
+    hayBumpTex.repeat.set(2.2, 1.4);
+    hayBumpTex.anisotropy = 8;
+
+    const hayMat = track(new THREE.MeshLambertMaterial({
+      color: 0xdcc084,
+      map: hayColorTex,
+      bumpMap: hayBumpTex,
+      bumpScale: 0.055,
+    }));
+
+    const twineMat = track(new THREE.MeshLambertMaterial({
+      color: 0x6e4e2c,
+      bumpMap: hayBumpTex,
+      bumpScale: 0.025,
+    }));
+
+    const strawWispMat = track(new THREE.MeshLambertMaterial({
+      color: 0xd4a952,
+    }));
+
+    // Sculpted organic compressed hay bale geometry with twin baling-twine cinch grooves & bumpy packed straw silhouette!
+    const createSculptedHayBaleGeo = (seed: number): THREE.BufferGeometry => {
+      const bw = 0.44, bh = 0.235, bd = 0.29;
+      const g = new THREE.BoxGeometry(bw, bh, bd, 16, 8, 10);
+      const p = g.attributes.position;
+      for (let i = 0; i < p.count; i++) {
+        let x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+        const nx = x / (bw * 0.5);
+        const ny = y / (bh * 0.5);
+        const nz = z / (bd * 0.5);
+
+        // Soft organic pillow-rounding of sharp box corners & edges
+        const edgeRound = Math.pow(Math.abs(nx), 4) * 0.08 + Math.pow(Math.abs(ny), 4) * 0.09 + Math.pow(Math.abs(nz), 4) * 0.08;
+        const roundScale = 1.0 - edgeRound * 0.34;
+        x *= roundScale;
+        y *= roundScale;
+        z *= roundScale;
+
+        // Twin baling-twine cinch waist grooves at x = +-0.115 (straw visibly pinches under tight ropes and bulges between!)
+        const dRopeL = Math.abs(x + 0.115);
+        const dRopeR = Math.abs(x - 0.115);
+        const cinch = Math.exp(-(dRopeL * dRopeL) / 0.00048) + Math.exp(-(dRopeR * dRopeR) / 0.00048);
+        const radialCinch = 1.0 - cinch * 0.11;
+        // Subtle outward belly bulge between the ropes
+        const bulge = 1.0 + (1.0 - Math.min(1, nx * nx)) * 0.055;
+        y *= radialCinch * bulge;
+        z *= radialCinch * bulge;
+
+        // Organic bumpy hand-packed straw irregularity across every surface
+        const bump =
+          Math.sin(x * 38.0 + z * 24.0 + seed * 5.1) * 0.0065 +
+          Math.cos(y * 44.0 - x * 29.0 + seed * 3.7) * 0.0055 +
+          Math.sin(z * 52.0 + y * 31.0 + seed * 8.3) * 0.0045;
+        x += Math.sign(x) * bump * 0.7;
+        y += Math.sign(y) * bump;
+        z += Math.sign(z) * bump;
+
+        p.setXYZ(i, x, y, z);
+      }
+      g.computeVertexNormals();
+      return g;
+    };
+
+    // Build reusable tight sisal baling-twine loop sitting cleanly inside the cinched grooves!
+    const makeTwineLoopGeo = (): THREE.TubeGeometry => {
+      const hy = 0.106, hz = 0.132;
+      const pts = [
+        new THREE.Vector3(0,  hy, -hz * 0.85),
+        new THREE.Vector3(0,  hy,  0),
+        new THREE.Vector3(0,  hy,  hz * 0.85),
+        new THREE.Vector3(0,  0,   hz),
+        new THREE.Vector3(0, -hy,  hz * 0.85),
+        new THREE.Vector3(0, -hy,  0),
+        new THREE.Vector3(0, -hy, -hz * 0.85),
+        new THREE.Vector3(0,  0,  -hz),
+      ];
+      const curve = new THREE.CatmullRomCurve3(pts, true, 'centripetal', 0.5);
+      return new THREE.TubeGeometry(curve, 24, 0.0065, 6, true);
+    };
+
+    sharedPropsBatch.setFrame(null);
+    const hb = sharedPropsBatch;
+    const twineLoopGeo = makeTwineLoopGeo();
+    const wispGeo = new THREE.CylinderGeometry(0.0022, 0.0042, 1.0, 4);
+
+    // Two rough-hewn weathered timber dunnage skids resting solidly on the mossy ground underneath the hay stack!
+    const baseY0 = getTerrainHeight(-4.76, 0.74);
+    for (const szOff of [-0.14, 0.14]) {
+      hb.add(softPropBox, towerTrimMat, [-4.76, baseY0 + 0.015, 0.75 + szOff], [0, 0.12, 0], [0.76, 0.052, 0.068]);
+    }
+
+    const bales: Array<[number, number, number, number, number]> = [
+      [-4.94, 0.69, 0.032, 0.34, 1.1],
+      [-4.54, 0.81, 0.032, -0.18, 2.3],
+      [-4.75, 0.74, 0.248, 0.11, 3.7],
+    ];
+
+    for (const [hx, hz, hyOff, rot, seed] of bales) {
+      const by = getTerrainHeight(hx, hz) + 0.115 + hyOff;
+      const baleGeo = createSculptedHayBaleGeo(seed);
+      hb.add(baleGeo, hayMat, [hx, by, hz], [0, rot, 0]);
+      baleGeo.dispose();
+
+      // Twin braided sisal baling-twine ropes cinched around each bale!
+      const cR = Math.cos(rot), sR = Math.sin(rot);
+      for (const rx of [-0.115, 0.115]) {
+        hb.add(twineLoopGeo, twineMat, [hx + rx * cR, by, hz - rx * sR], [0, rot, 0]);
+      }
+
+      // 28 Loose protruding golden straw stalks poking organically out of the bale ends & corners!
+      for (let w = 0; w < 28; w++) {
+        const endSide = w % 2 === 0 ? 1 : -1;
+        const lx = endSide * (0.18 + hayRand() * 0.06);
+        const ly = (hayRand() - 0.5) * 0.18;
+        const lz = (hayRand() - 0.5) * 0.24;
+        const wx = hx + lx * cR + lz * sR;
+        const wz = hz - lx * sR + lz * cR;
+        const wLen = 0.055 + hayRand() * 0.075;
+        hb.add(
+          wispGeo,
+          strawWispMat,
+          [wx, by + ly, wz],
+          [(hayRand() - 0.5) * 1.1, rot + (hayRand() - 0.5) * 1.4, Math.PI * 0.5 + (hayRand() - 0.5) * 0.65],
+          [1, wLen, 1]
+        );
+      }
+    }
+
+    // Scattered loose golden straw stalks on the mossy ground around the dunnage skids!
+    for (let s = 0; s < 42; s++) {
+      const ang = hayRand() * Math.PI * 2;
+      const rad = 0.18 + hayRand() * 0.42;
+      const sx = -4.75 + Math.cos(ang) * rad;
+      const sz = 0.75 + Math.sin(ang) * rad;
+      const sy = getTerrainHeight(sx, sz) + 0.014;
+      hb.add(
+        wispGeo,
+        strawWispMat,
+        [sx, sy, sz],
+        [Math.PI * 0.5 + (hayRand() - 0.5) * 0.25, hayRand() * Math.PI * 2, (hayRand() - 0.5) * 0.25],
+        [1.1, 0.08 + hayRand() * 0.10, 1.1]
+      );
+    }
+
+    twineLoopGeo.dispose();
+    wispGeo.dispose();
+  }
+  sharedPropsBatch.flush(propsGroup);
+
+  // 6d. Front-Right Weathered Wooden Split-Rail Fence along wildflower meadow rim!
+  {
+    const fencePts: Array<[number, number]> = [
+      [1.45, 6.65],
+      [2.18, 6.62],
+      [2.95, 6.45],
+      [3.72, 6.18],
+      [4.48, 5.82],
+      [5.18, 5.42],
+    ];
+    const fenceMats: THREE.Matrix4[] = [];
+    for (let i = 0; i < fencePts.length; i++) {
+      const [fx, fz] = fencePts[i];
+      const fy = getTerrainHeight(fx, fz);
+      pushStrutMatrix(fenceMats, new THREE.Vector3(fx, fy - 0.08, fz), new THREE.Vector3(fx, fy + 0.34, fz), 0.044, 0.044);
+      if (i < fencePts.length - 1) {
+        const [nx, nz] = fencePts[i + 1];
+        const ny = getTerrainHeight(nx, nz);
+        pushStrutMatrix(fenceMats, new THREE.Vector3(fx, fy + 0.26, fz), new THREE.Vector3(nx, ny + 0.26, nz), 0.032, 0.022);
+        pushStrutMatrix(fenceMats, new THREE.Vector3(fx, fy + 0.13, fz), new THREE.Vector3(nx, ny + 0.13, nz), 0.032, 0.022);
+      }
+    }
+    const fenceInst = new THREE.InstancedMesh(unitBoxGeo, timberTrestleMat, fenceMats.length);
+    fenceInst.name = 'trainFrontRightFence';
+    fenceInst.castShadow = true;
+    fenceInst.receiveShadow = true;
+    fenceMats.forEach((m, i) => fenceInst.setMatrixAt(i, m));
+    fenceInst.instanceMatrix.needsUpdate = true;
+    propsGroup.add(fenceInst);
+  }
+
+  group.add(propsGroup);
+  scene.add(group);
+
+  return {
+    group,
+    trackCurve,
+    trackLength,
+    upperCurve: trackCurve,
+    upperLength: trackLength,
+    heroLocomotiveU,
+    tunnelFrontPortal,
+    tunnelRearPortal,
+    tunnelSamples,
+    getTunnelBoreDist,
+    isInsideTunnelU,
+    setNight: (nightE: number) => {
+      signalLampMat.emissiveIntensity = 0.42 + nightE * 3.4;
+      towerCabinGlassMat.emissiveIntensity = 0.10 + nightE * 1.65;
+    },
+  };
+}

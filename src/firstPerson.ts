@@ -771,7 +771,9 @@ export function createFirstPersonController(
   const spawn =
     variant === 'modern'
       ? { x: 1.98, y: 1.56, z: 2.35, yaw: 1.32, pitch: 0.07 } // On stone arch bridge looking across stepping stones at the curved modern villa
-      : { x: 1.95, y: 1.56, z: 2.34, yaw: 1.30, pitch: 0.04 }; // On stone arch bridge looking toward watermill, rocking-chair villager & cottages
+      : variant === 'train'
+        ? { x: 1.95, y: 1.56, z: 2.34, yaw: 1.15, pitch: 0.22 } // On stone arch bridge looking up at the elevated viaduct & steam train
+        : { x: 1.95, y: 1.56, z: 2.34, yaw: 1.30, pitch: 0.04 }; // On stone arch bridge looking toward watermill, rocking-chair villager & cottages
 
   const feetPos = new THREE.Vector3();
   const prevFeetPos = new THREE.Vector3();

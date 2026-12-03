@@ -25,6 +25,9 @@ import {
 import { buildCastleBotanicalIvy } from './botanicalIvy';
 import { buildModernBuilding } from './modernBuilding';
 import { buildRocketTower } from './rocketTower';
+import { buildTrainTrack } from './trainTrack';
+import { buildTrainMountain } from './trainMountain';
+import { buildSteamTrain } from './steamTrain';
 import type { ProceduralTextureSet } from './textures';
 import { getControlMode, type SceneVariant } from './params';
 
@@ -195,6 +198,8 @@ export function buildArchitecture(
   variant: SceneVariant = 'classic'
 ): ArchitectureRefs {
   const isModern = variant === 'modern';
+  const isTrain = variant === 'train';
+  const isNonClassic = isModern || isTrain;
   // Substance-grade procedural fractured fieldstone masonry + ancient cracked flagstone tops!
   const stoneMat = applyTriplanarPBR(
     track(new THREE.MeshStandardMaterial({
@@ -1102,7 +1107,7 @@ export function buildArchitecture(
   let wheelCenterW: THREE.Vector3 | null = null;
   const wmW = 1.70;
 
-  if (!isModern) {
+  if (!isNonClassic) {
   // =========================================================================
   // 1. MAIN TWO-STORY STONE COTTAGE
   // =========================================================================
@@ -1501,8 +1506,8 @@ export function buildArchitecture(
   const tailStoneGeo = track(createFracturedRockGeo(0.11, 653, 3, 0.62));
   const tailStoneMats: THREE.Matrix4[] = [];
 
-  if (isModern) {
-    // === SINGLE CONTINUOUS NATURAL GARDEN BROOK FOR `?scene=modern` ===
+  if (isNonClassic) {
+    // === SINGLE CONTINUOUS NATURAL GARDEN BROOK FOR `?scene=modern` & `?scene=train` ===
     // Flows uninterrupted from the upper river past the wooden sluice gate, curving smoothly clear of the
     // modern building's front steps and rejoining the lower river above the stone arch bridge (ZERO dry gap!).
     const brookCurve = new THREE.CatmullRomCurve3(MODERN_BROOK.map(([px, pz]) => new THREE.Vector3(px, 0, pz)));
@@ -1604,25 +1609,25 @@ export function buildArchitecture(
     gateGroup.name = 'millRiverIntakeGate';
     gateGroup.position.set(tp.x, gY, tp.z);
     gateGroup.rotation.y = gAng;
-    const gPostL = new THREE.Mesh(unitBoxGeo, frameWoodMat);
-    gPostL.scale.set(0.056, 0.44, 0.056);
-    gPostL.position.set(-0.24, 0.10, 0);
-    gPostL.castShadow = true;
-    const gPostR = new THREE.Mesh(unitBoxGeo, frameWoodMat);
-    gPostR.scale.set(0.056, 0.44, 0.056);
-    gPostR.position.set(0.24, 0.10, 0);
-    gPostR.castShadow = true;
-    const gBeam = new THREE.Mesh(unitBoxGeo, frameWoodMat);
-    gBeam.scale.set(0.58, 0.052, 0.064);
-    gBeam.position.set(0, 0.30, 0);
-    gBeam.castShadow = true;
-    const gBoard = new THREE.Mesh(unitBoxGeo, frameWoodMat);
-    gBoard.scale.set(0.42, 0.16, 0.028);
-    gBoard.position.set(0, 0.14, 0);
+    const gateWoodParts: Array<[number, number, number, number, number, number]> = [
+      [-0.24, 0.10, 0, 0.056, 0.44, 0.056],
+      [ 0.24, 0.10, 0, 0.056, 0.44, 0.056],
+      [ 0.00, 0.30, 0, 0.58,  0.052, 0.064],
+      [ 0.00, 0.14, 0, 0.42,  0.16,  0.028],
+    ];
+    const gWoodGeos = gateWoodParts.map(([px, py, pz, sx, sy, sz]) => {
+      const g = new THREE.BoxGeometry(sx, sy, sz);
+      g.translate(px, py, pz);
+      return g;
+    });
+    const gWoodMerged = track(mergeGeometries(gWoodGeos, false)!);
+    gWoodGeos.forEach((g) => g.dispose());
+    const gWoodMesh = new THREE.Mesh(gWoodMerged, frameWoodMat);
+    gWoodMesh.castShadow = true;
     const gRod = new THREE.Mesh(unitBoxGeo, ironMat);
     gRod.scale.set(0.016, 0.24, 0.016);
     gRod.position.set(0, 0.30, 0);
-    gateGroup.add(gPostL, gPostR, gBeam, gBoard, gRod);
+    gateGroup.add(gWoodMesh, gRod);
     scene.add(gateGroup);
 
     for (const sgn of [-1, 1]) {
@@ -1727,7 +1732,7 @@ export function buildArchitecture(
   addWaterAttributes(tailGeo, {
     turb: (along) => {
       const f = along / 3.2;
-      const wheelChurn = isModern ? 0 : 0.20 * Math.exp(-Math.pow((f - 0.10) / 0.14, 2));
+      const wheelChurn = isNonClassic ? 0 : 0.20 * Math.exp(-Math.pow((f - 0.10) / 0.14, 2));
       const streamFlow = 0.11 * (1 - smoothstep(0.55, 0.85, f));
       return wheelChurn + streamFlow;
     },
@@ -1898,7 +1903,7 @@ export function buildArchitecture(
   scene.add(tailStonesInst);
 
   let villageGlow: THREE.PointLight | null = null;
-  if (!isModern) {
+  if (!isNonClassic) {
   // True bulged coopered wooden barrels (LatheGeometry curved stave belly + recessed top lid + 3 forged iron hoops!)
   const barrelProfile = [
     new THREE.Vector2(0.001, -0.115),
@@ -2188,7 +2193,7 @@ export function buildArchitecture(
   scene.add(bridge);
 
   let castleRef: THREE.Group | null = null;
-  if (!isModern) {
+  if (!isNonClassic) {
   // =========================================================================
   // 5. CONTINUOUS SCULPTED 3D STONE RUINED CASTLE + OPEN COBBLED COURTYARD + MOSSY CRAG
   // =========================================================================
@@ -2968,7 +2973,7 @@ export function buildArchitecture(
 
   // Static draw-call batching: collapse repeated static building/bridge/castle/wheel parts by material (>50% fewer draw calls!)
   mergeStaticMeshesByMaterial(bridge, track);
-  if (!isModern) {
+  if (!isNonClassic) {
     if (mainHouse) mergeStaticMeshesByMaterial(mainHouse, track);
     if (frontHouse) mergeStaticMeshesByMaterial(frontHouse, track);
     mergeStaticMeshesByMaterial(wheelGroup, track);
@@ -3045,6 +3050,13 @@ export function buildArchitecture(
       maxOpacity: 0.155,
       seedBase: 733,
     });
+  } else if (isTrain) {
+    const trainTrack = buildTrainTrack(scene, textures, track);
+    buildTrainMountain(scene, textures, track, trainTrack);
+    const steamTrain = buildSteamTrain(scene, textures, track, trainTrack);
+    modernUpdaters.push(steamTrain.update);
+    modernNightHandlers.push(trainTrack.setNight);
+    modernNightHandlers.push(steamTrain.setNight);
   }
 
   // Helper: exact world Y of arched bridge cobblestone deck for wandering hikers crossing the bridge!
@@ -3078,7 +3090,7 @@ export function buildArchitecture(
       for (const fn of modernNightHandlers) fn(nightE);
     },
     update: (time: number, dt: number) => {
-      if (!isModern) {
+      if (!isNonClassic) {
         wheelGroup.rotation.x -= dt * 1.15;
         windowGlowUniforms.uTime.value = time;
         if (villageGlow) {

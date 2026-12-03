@@ -1,11 +1,12 @@
-export type SceneVariant = 'classic' | 'modern';
+export type SceneVariant = 'classic' | 'modern' | 'train';
 export type ControlMode = 'orbit' | 'first';
 
 export function getSceneVariant(): SceneVariant {
   if (typeof window === 'undefined') return 'classic';
-  return new URLSearchParams(window.location.search).get('scene') === 'modern'
-    ? 'modern'
-    : 'classic';
+  const v = new URLSearchParams(window.location.search).get('scene');
+  if (v === 'modern') return 'modern';
+  if (v === 'train') return 'train';
+  return 'classic';
 }
 
 export function getControlMode(): ControlMode {
@@ -25,11 +26,17 @@ export const SCENE_PARAMS = {
           position: [10.462, 11.237, 18.053] as [number, number, number],
           target: [-0.929, 1.594, -0.597] as [number, number, number],
         }
-      : {
-          fov: 23.0,
-          position: [5.6, 5.4, 15.8] as [number, number, number],
-          target: [0.45, 0.90, 0.20] as [number, number, number],
-        },
+      : getSceneVariant() === 'train'
+        ? {
+            fov: 24.5,
+            position: [0.35, 12.65, 26.25] as [number, number, number],
+            target: [0.05, 1.04, -0.72] as [number, number, number],
+          }
+        : {
+            fov: 23.0,
+            position: [5.6, 5.4, 15.8] as [number, number, number],
+            target: [0.45, 0.90, 0.20] as [number, number, number],
+          },
 
   // Studio background & table (exact reference #bfb4a3)
   table: {

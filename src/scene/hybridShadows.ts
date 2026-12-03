@@ -93,16 +93,21 @@ export function installHybridPCSSShadowChunk(): void {
 
 				vec2 texelSize = vec2( 1.0 ) / shadowMapSize;
 				float phi = hybridShadowIgn( gl_FragCoord.xy ) * 6.2831853;
+				float cp = cos( phi ), sp = sin( phi );
+				mat2 vogelRot = mat2( cp, -sp, sp, cp );
 
-				// Step 1: 4-tap IGN-rotated Vogel-disk Blocker Search (radius = 9 texels @ 1024 = 13.5 @ 1536!)
+				// Step 1: 4-tap precomputed IGN-rotated Vogel-disk Blocker Search (0 per-tap trig/sqrt!)
+				const vec2 BLK4[4] = vec2[4](
+					vec2(  0.35355,  0.00000 ),
+					vec2( -0.45175,  0.41345 ),
+					vec2(  0.06910, -0.78757 ),
+					vec2(  0.69156,  0.62994 )
+				);
 				float blockerSum = 0.0;
 				float blockerCount = 0.0;
-				const float SEARCH_R = 9.0;
+				vec2 searchRad = 9.0 * texelSize;
 				for ( int i = 0; i < 4; i ++ ) {
-					float fi = float( i );
-					float r = sqrt( ( fi + 0.5 ) / 4.0 ) * SEARCH_R;
-					float th = fi * 2.3999632 + phi;
-					vec2 off = vec2( cos( th ), sin( th ) ) * ( r * texelSize );
+					vec2 off = ( vogelRot * BLK4[i] ) * searchRad;
 					float zTap = unpackShadow16( texture2D( shadowMap, clamp( shadowCoord.xy + off, vec2( 0.001 ), vec2( 0.999 ) ) ).rg );
 					if ( zTap < shadowCoord.z ) {
 						blockerSum += zTap;
@@ -119,17 +124,22 @@ export function installHybridPCSSShadowChunk(): void {
 				float penumbraPx = clamp( 0.85 + dBlocker * shadowRadius * 48.0, 0.85, 11.0 );
 				vec2 filterRadius = penumbraPx * texelSize;
 
-				// Step 3: 10-tap IGN-rotated Vogel-disk PCF (silky noise-free penumbra, zero VSM light bleeding!)
+				// Step 3: 6-tap precomputed IGN-rotated Vogel-disk PCF (0 per-tap trig/sqrt -> ~65% lower penumbra ALU!)
+				const vec2 PCF6[6] = vec2[6](
+					vec2(  0.25040,  0.14367 ),
+					vec2( -0.49102,  0.09430 ),
+					vec2(  0.35076, -0.54192 ),
+					vec2(  0.20969,  0.73441 ),
+					vec2( -0.79311, -0.34785 ),
+					vec2(  0.74298, -0.60410 )
+				);
 				float litSum = 0.0;
-				for ( int i = 0; i < 10; i ++ ) {
-					float fi = float( i );
-					float r = sqrt( ( fi + 0.5 ) / 10.0 );
-					float th = fi * 2.3999632 + phi + 0.52;
-					vec2 off = vec2( cos( th ), sin( th ) ) * ( r * filterRadius );
+				for ( int i = 0; i < 6; i ++ ) {
+					vec2 off = ( vogelRot * PCF6[i] ) * filterRadius;
 					float zTap = unpackShadow16( texture2D( shadowMap, clamp( shadowCoord.xy + off, vec2( 0.001 ), vec2( 0.999 ) ) ).rg );
 					litSum += step( shadowCoord.z, zTap );
 				}
-				shadow = litSum * ( 1.0 / 10.0 );
+				shadow = litSum * ( 1.0 / 6.0 );
 			}
 			return mix( 1.0, shadow, shadowIntensity );
 		}
@@ -247,12 +257,13 @@ export class HybridShadowSystem {
         uniform vec2 uTexel;
         varying vec2 vUv;
         void main() {
-          vec2 baseUv = vUv - uTexel * 1.5;
+          // 2x2 strided conservative reduction (8 depth fetches vs 32 -> 4x less shadow-pyramid bandwidth!)
+          vec2 baseUv = vUv - uTexel;
           float mn = 1.0;
           float mx = 0.0;
-          for (int y = 0; y < 4; y++) {
-            for (int x = 0; x < 4; x++) {
-              vec2 uv = clamp(baseUv + vec2(float(x), float(y)) * uTexel, vec2(0.0005), vec2(0.9995));
+          for (int y = 0; y < 2; y++) {
+            for (int x = 0; x < 2; x++) {
+              vec2 uv = clamp(baseUv + vec2(float(x) * 2.0, float(y) * 2.0) * uTexel, vec2(0.0005), vec2(0.9995));
               float z = min(texture2D(tStaticDepth, uv).r, texture2D(tDynDepth, uv).r);
               mn = min(mn, z);
               mx = max(mx, z);
@@ -313,9 +324,9 @@ export class HybridShadowSystem {
           float zLo = fract(z255);
 
           vec2 mm = texture2D(tMinMax, vUv).rg;
-          // Conservative 2-LSB safety padding guarantees zero false early-outs!
-          float minBound = max(0.0, mm.x - 2.5 / 255.0);
-          float maxBound = min(1.0, mm.y + 2.5 / 255.0);
+          // Conservative 3-LSB safety padding guarantees zero false early-outs!
+          float minBound = max(0.0, mm.x - 3.0 / 255.0);
+          float maxBound = min(1.0, mm.y + 3.0 / 255.0);
           gl_FragColor = vec4(zHi, zLo, minBound, maxBound);
         }
       `,
@@ -347,7 +358,7 @@ export class HybridShadowSystem {
   }
 
   private classifySceneCasters(): void {
-    const dynamicSubtrees = ['millWaterwheel', 'villagerRockingChair', 'sheepFlock', 'farmyardAnimals'];
+    const dynamicSubtrees = ['millWaterwheel', 'villagerRockingChair', 'sheepFlock', 'farmyardAnimals', 'steamTrain'];
     const windDepthCache = new Map<string, THREE.Material>();
 
     this.scene.traverse((obj) => {

@@ -273,8 +273,8 @@ export function getModernBrookWaterY(t: number): number {
 
 export function getTerrainHeight(x: number, z: number): number {
   let h = groundBeforeTailrace(x, z);
-  if (activeTerrainVariant === 'modern') {
-    // Single continuous carved brook bed along MODERN_BROOK (eliminates classic wheelpit gap & stays clear of modern steps!)
+  if (activeTerrainVariant === 'modern' || activeTerrainVariant === 'train') {
+    // Single continuous carved brook bed along MODERN_BROOK (eliminates classic wheelpit gap!)
     const mb = distanceToPolyline(x, z, MODERN_BROOK);
     if (mb.dist < MODERN_BROOK_HALF_WIDTH * 2.5) {
       const wY = getModernBrookWaterY(mb.t);
@@ -517,8 +517,8 @@ export function getTurfLipPoint(ang: number, along: number, out: THREE.Vector3):
  * granular detail (3 octaves of 3D value noise) for close-ups. Each octave fades out before its
  * grain goes below one pixel, so the wall does not shimmer from the hero camera.
  */
-export function createSoilMaterial(textures: ProceduralTextureSet, vertexColors: boolean): THREE.MeshStandardMaterial {
-  const mat = new THREE.MeshStandardMaterial({
+export function createSoilMaterial(textures: ProceduralTextureSet, vertexColors: boolean): THREE.MeshLambertMaterial {
+  const mat = new THREE.MeshLambertMaterial({
     color: 0xf2ece4,
     emissive: 0x15110c,
     emissiveIntensity: 0.4,
@@ -526,8 +526,6 @@ export function createSoilMaterial(textures: ProceduralTextureSet, vertexColors:
     map: textures.soilColor,
     bumpMap: textures.soilBump,
     bumpScale: 0.14,
-    roughness: 0.95,
-    metalness: 0.0,
   });
   mat.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
@@ -569,9 +567,9 @@ export function createSoilMaterial(textures: ProceduralTextureSet, vertexColors:
         float sW1 = 1.0 - smoothstep(0.07, 0.22, sPix * 22.0);
         float sW2 = 1.0 - smoothstep(0.07, 0.22, sPix * 60.0);
         float sW3 = 1.0 - smoothstep(0.07, 0.22, sPix * 150.0);
-        float sG1 = sNoise(vSoilWp * 22.0);
-        float sG2 = sNoise(vSoilWp * 60.0 + 3.7);
-        float sG3 = sNoise(vSoilWp * 150.0 + 9.1);
+        float sG1 = sW1 > 0.01 ? sNoise(vSoilWp * 22.0) : 0.5;
+        float sG2 = sW2 > 0.01 ? sNoise(vSoilWp * 60.0 + 3.7) : 0.5;
+        float sG3 = sW3 > 0.01 ? sNoise(vSoilWp * 150.0 + 9.1) : 0.5;
         float sGrit = smoothstep(0.80, 0.90, sG2) * sW2;
         float sH = sG1 * 0.40 * sW1 + sG2 * 0.28 * sW2 + sG3 * 0.14 * sW3;
         diffuseColor.rgb *= 1.0 + (sG1 - 0.5) * 0.40 * sW1 + (sG2 - 0.5) * 0.30 * sW2 + (sG3 - 0.5) * 0.18 * sW3;
@@ -580,7 +578,7 @@ export function createSoilMaterial(textures: ProceduralTextureSet, vertexColors:
       .replace(
         '#include <normal_fragment_maps>',
         `#include <normal_fragment_maps>
-        normal = sPerturb(-vViewPosition, normal, sH, 0.02);`
+        if (sW1 > 0.01) normal = sPerturb(-vViewPosition, normal, sH, 0.02);`
       );
   };
   mat.customProgramCacheKey = () => 'soil_grain_v1';
@@ -638,7 +636,7 @@ export function buildTerrain(
     const riv = getRiverSample(x, z);
     let sideBedM = 0;
     let sideWetM = 0;
-    if (activeTerrainVariant === 'modern') {
+    if (activeTerrainVariant === 'modern' || activeTerrainVariant === 'train') {
       const mbC = distanceToPolyline(x, z, MODERN_BROOK);
       sideBedM = 1 - smoothstep(MODERN_BROOK_HALF_WIDTH * 0.42, MODERN_BROOK_HALF_WIDTH * 1.05, mbC.dist);
       sideWetM = 1 - smoothstep(MODERN_BROOK_HALF_WIDTH * 0.72, MODERN_BROOK_HALF_WIDTH * 1.50, mbC.dist);
@@ -716,7 +714,7 @@ export function buildTerrain(
       // Compute damp shoreline wetness margin for capillary darkened wet-earth bank transition!
       const rivW = getRiverSample(x, z);
       let wBank = (1 - smoothstep(rivW.waterY + 0.02, rivW.waterY + 0.22, y)) * (1 - smoothstep(rivW.halfWidth * 0.75, rivW.halfWidth * 1.55, rivW.dist));
-      if (activeTerrainVariant === 'modern') {
+      if (activeTerrainVariant === 'modern' || activeTerrainVariant === 'train') {
         const mbW = distanceToPolyline(x, z, MODERN_BROOK);
         if (mbW.dist < MODERN_BROOK_HALF_WIDTH * 1.65) {
           const bwy = getModernBrookWaterY(mbW.t);
@@ -826,7 +824,7 @@ export function buildTerrain(
         float tW1 = 1.0 - smoothstep(0.07, 0.22, tPix * 28.0);
         float tW2 = 1.0 - smoothstep(0.07, 0.22, tPix * 96.0);
         float tW3 = 1.0 - smoothstep(0.07, 0.22, tPix * 240.0);
-        float tG1 = tNoise(vTerWp.xz * 26.0);
+        float tG1 = tW1 > 0.01 ? tNoise(vTerWp.xz * 26.0) : 0.5;
         float tG2 = tW2 > 0.01 ? tNoise(vTerWp.xz * 88.0 + vec2(3.1, 7.4)) : 0.5;
         float tG3 = tW3 > 0.01 ? tNoise(vTerWp.xz * 220.0 + vec2(9.2, 1.8)) : 0.5;
         float tPebble = smoothstep(0.76, 0.90, tG2) * tW2 * 0.22;
@@ -881,7 +879,7 @@ export function buildTerrain(
       .replace(
         '#include <normal_fragment_maps>',
         `#include <normal_fragment_maps>
-        normal = tPerturb(-vViewPosition, normal, tH, 0.016);`
+        if (tW1 > 0.01) normal = tPerturb(-vViewPosition, normal, tH, 0.016);`
       );
   };
   topMat.customProgramCacheKey = () => 'terrain_micro_wet_v2';
@@ -893,7 +891,7 @@ export function buildTerrain(
   // --- B. Cutaway soil wall ---
   // The top ring lies on the outer edges of the top mesh (SOIL_SUB columns per rim segment), so the
   // wall has no gap at the turf edge. The profile comes from sampleSoilWall().
-  const skirtRows = 24;
+  const skirtRows = 12;
   const skirtSegs = RIM_SEGS * SOIL_SUB;
   const sVerts = (skirtRows + 1) * (skirtSegs + 1);
   const sPos = new Float32Array(sVerts * 3);

@@ -92,7 +92,7 @@ export function createSpatialAudio(
   variant: SceneVariant = 'classic',
   controlMode: ControlMode = 'orbit'
 ): SpatialAudioSystem {
-  const isModern = variant === 'modern';
+  const isModern = variant === 'modern' || variant === 'train';
   // The distances below were tuned for an orbit camera 3-40 units out. A walker stands inside
   // the scene (1 unit is about 3 m), so on foot a source reaches full level at about 1 unit,
   // not at 2-5, and the sheep wake at 10 m, not from across the plate.

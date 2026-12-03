@@ -223,16 +223,15 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
         // Swirling turbulent whitewater foam & froth fields (evaluated with eddy curl & organic breakup!)
         vec2 wFoamFields(vec2 p, float t, float flowMask) {
           vec2 curlOffA = flowMask > 0.01 ? vec2(t * 0.14, -t * 0.18) : vec2(sin(t * 0.35) * 0.04, cos(t * 0.31) * 0.04);
-          vec2 curlOffB = flowMask > 0.01 ? vec2(-t * 0.16 + 4.3, t * 0.12 + 2.1) : vec2(cos(t * 0.28) * 0.04 + 4.3, sin(t * 0.33) * 0.04 + 2.1);
           float curlA = wNoise(p * 2.2 + curlOffA);
-          float curlB = wNoise(p * 3.8 + curlOffB);
-          vec2 eddyWarp = vec2(curlA - 0.5, curlB - 0.5) * mix(0.55, 1.65, flowMask);
+          float curlB = sin(curlA * 6.2831853 + p.x * 2.1 - p.y * 1.7) * 0.5;
+          vec2 eddyWarp = vec2(curlA - 0.5, curlB) * mix(0.55, 1.55, flowMask);
           vec2 l = vec2(p.x * 1.05, p.y * 0.72) * 5.2 + eddyWarp * 1.35;
           float r1 = 1.0 - abs(wNoise(l) * 2.0 - 1.0);
           float r2 = 1.0 - abs(wNoise(l * 2.15 + vec2(3.7, -2.1) - eddyWarp * 0.75) * 2.0 - 1.0);
           float lace = r1 * 0.56 + r2 * 0.44;
           vec2 c = p * vec2(5.4, 4.4) + eddyWarp * 1.25;
-          float clump = wNoise(c) * 0.56 + wNoise(c * 2.25 + vec2(5.3, -3.1)) * 0.44;
+          float clump = wNoise(c) * 0.62 + r2 * 0.38;
           return vec2(lace, clump);
         }`
       )
@@ -340,16 +339,18 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
         float rimZone = smoothstep(uClipRadius - 0.34, uClipRadius - 0.02, length(vWorldXZ));
         foam = max(foam, rimZone * smoothstep(0.46, 0.86, foamPattern + (grain - 0.5) * 0.24) * 0.44);
 
-        // 6. Silky Plunging Waterfall Veils (glossy backlit aqua sheet + multi-layer silver-white plunging strands!)
-        vec2 sp = vec2(vRiverUV.x * 8.4, vRiverUV.y * 1.25);
-        float strands = wNoiseY(vec2(sp.x, sp.y - uFallScroll), ${FALL_WRAP}.0) * 0.58
-                      + wNoiseY(vec2(sp.x * 2.4 + 4.1, sp.y * 2.1 - uFallScroll * 2.0), ${FALL_WRAP * 2}.0) * 0.42;
-        float veilTh = mix(0.56, 0.22, turb);
-        float veilW = max(0.14, fwidth(strands) * 1.15);
-        float veil = smoothstep(veilTh, veilTh + veilW, strands) * smoothstep(0.0, 0.30, vFall);
-        // Luminous translucent aquamarine glow right through the curving waterfall lip!
-        body = mix(body, vec3(0.24, 0.76, 0.78) * mix(1.0, 0.45, uNight), vFall * (1.0 - veil) * 0.46);
-        foam = max(foam * (1.0 - vFall * 0.55), veil);
+        // 6. Silky Plunging Waterfall Veils (strictly gated to waterfall pixels -> skips 2 noise evals on 95% of river!)
+        if (vFall > 0.01) {
+          vec2 sp = vec2(vRiverUV.x * 8.4, vRiverUV.y * 1.25);
+          float strands = wNoiseY(vec2(sp.x, sp.y - uFallScroll), ${FALL_WRAP}.0) * 0.58
+                        + wNoiseY(vec2(sp.x * 2.4 + 4.1, sp.y * 2.1 - uFallScroll * 2.0), ${FALL_WRAP * 2}.0) * 0.42;
+          float veilTh = mix(0.56, 0.22, turb);
+          float veilW = max(0.14, fwidth(strands) * 1.15);
+          float veil = smoothstep(veilTh, veilTh + veilW, strands) * smoothstep(0.0, 0.30, vFall);
+          // Luminous translucent aquamarine glow right through the curving waterfall lip!
+          body = mix(body, vec3(0.24, 0.76, 0.78) * mix(1.0, 0.45, uNight), vFall * (1.0 - veil) * 0.46);
+          foam = max(foam * (1.0 - vFall * 0.55), veil);
+        }
         foam = clamp(foam, 0.0, 1.0);
 
         // 3D bubble-shaded seafoam (aqua-tinted bubble troughs -> crisp ivory sunlit crests, moonlit at Night!)
@@ -470,8 +471,8 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
               float ssrNoise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
               float marchSpan = mix(3.4, 2.6, flowMask);
 
-              for (int s = 0; s < 4; s++) {
-                float frac = (float(s) + 0.28 + 0.64 * ssrNoise) / 4.0;
+              for (int s = 0; s < 3; s++) {
+                float frac = (float(s) + 0.28 + 0.64 * ssrNoise) / 3.0;
                 vec3 rayPos = fragViewPos + viewRefl * (marchSpan * frac * frac + 0.08);
                 float rayZ = -rayPos.z;
                 if (rayZ <= uWaterCamNear + 0.05 || rayZ >= uWaterCamFar * 0.88) break;

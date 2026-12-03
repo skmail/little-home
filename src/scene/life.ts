@@ -1049,6 +1049,8 @@ export function buildLifeAndAtmosphere(
   villagerSeat?: THREE.Object3D
 ): LifeSystem {
   const isModern = variant === 'modern';
+  const isTrain = variant === 'train';
+  const isNonClassic = isModern || isTrain;
   // =========================================================================
   // 1. INSTANCED CONTINUOUS SDF-SCULPTED ANIMATED WOOLLY SHEEP FLOCK
   //    Single shared SDF mesh + per-instance GPU animation attribute (aSheepAnim)
@@ -1303,7 +1305,7 @@ export function buildLifeAndAtmosphere(
   const sheepGroup = new THREE.Group();
   sheepGroup.name = 'sheepFlock';
   sheepGroup.add(sheepInst, collarStrapInst, collarLoopInst, bellInst, clapperInst);
-  scene.add(sheepGroup);
+  if (!isTrain) scene.add(sheepGroup);
 
   const detRand = (n: number) => {
     const s = Math.sin(n * 127.1 + 311.7) * 43758.5453;
@@ -1480,7 +1482,7 @@ export function buildLifeAndAtmosphere(
   let updateRockingChair = (_time: number) => {};
   // Set when the villager sits on a given seat: the world position of his pipe bowl at rest.
   let pipeSmokeOrigin: THREE.Vector3 | null = null;
-  if (!isModern || villagerSeat) {
+  if (!isNonClassic || villagerSeat) {
     const rockerRoot = new THREE.Group();
     rockerRoot.name = 'villagerRockingChair';
     if (!villagerSeat) {
@@ -1577,7 +1579,7 @@ export function buildLifeAndAtmosphere(
     }
     // A thin wisp from the pipe. After the chimney plumes, so that the bounds stay centred on a chimney.
     if (pipeSmokeOrigin) addPlume(pipeSmokeOrigin, 26, 0.40, 0.10, -0.03, 0.012, 0.26, 1201);
-  } else if (!isModern) {
+  } else if (!isNonClassic) {
     // Main cottage hearth chimney (tall, airy billowing woodsmoke curling warmly on the breeze!)
     addPlume(chimney1Top, 112, 3.85, 1.38, -0.22, 0.21, 0.165, 101);
     // Front smaller cottage chimney (softer, delicate curling hearth wisp!)

@@ -163,6 +163,8 @@ async function assembleBuiltScene(
   variant: SceneVariant = 'classic'
 ): Promise<BuiltScene> {
   const isModern = variant === 'modern';
+  const isTrain = variant === 'train';
+  const isNonClassic = isModern || isTrain;
   setTerrainVariant(variant);
   const disposables: Array<{ dispose: () => void }> = [];
   const track = <T extends { dispose: () => void }>(obj: T): T => {
@@ -183,23 +185,39 @@ async function assembleBuiltScene(
   camera.position.set(...SCENE_PARAMS.camera.position);
   camera.lookAt(...SCENE_PARAMS.camera.target);
 
-  const L = isModern
+  const L = isTrain
     ? {
-        keyColor: 0xffe2b4,
-        keyIntensity: 5.8,
-        keyPosition: [16.4, 15.4, -2.4] as [number, number, number],
-        hemiSky: 0x9ec0de,
-        hemiGround: 0x16170f,
-        hemiIntensity: 0.31,
-        fillColor: 0x9ab8d8,
-        fillIntensity: 0.44,
+        keyColor: 0xffe0ad,
+        keyIntensity: 5.35,
+        keyPosition: [16.4, 15.2, -2.6] as [number, number, number],
+        hemiSky: 0x9ab8d4,
+        hemiGround: 0x262118,
+        hemiIntensity: 0.32,
+        fillColor: 0x98b6d2,
+        fillIntensity: 0.42,
         fillPosition: [-10.5, 7.2, 14.5] as [number, number, number],
-        bounceColor: 0xffd6a6,
-        bounceIntensity: 0.38,
+        bounceColor: 0xffd09c,
+        bounceIntensity: 0.0,
         bouncePosition: [9.0, 3.2, 13.5] as [number, number, number],
-        envIntensity: 0.19,
+        envIntensity: 0.20,
       }
-    : SCENE_PARAMS.lights;
+    : isModern
+      ? {
+          keyColor: 0xffe2b4,
+          keyIntensity: 5.8,
+          keyPosition: [16.4, 15.4, -2.4] as [number, number, number],
+          hemiSky: 0x9ec0de,
+          hemiGround: 0x16170f,
+          hemiIntensity: 0.31,
+          fillColor: 0x9ab8d8,
+          fillIntensity: 0.44,
+          fillPosition: [-10.5, 7.2, 14.5] as [number, number, number],
+          bounceColor: 0xffd6a6,
+          bounceIntensity: 0.38,
+          bouncePosition: [9.0, 3.2, 13.5] as [number, number, number],
+          envIntensity: 0.19,
+        }
+      : SCENE_PARAMS.lights;
   scene.environmentIntensity = L.envIntensity;
   const hemi = new THREE.HemisphereLight(L.hemiSky, L.hemiGround, L.hemiIntensity);
   scene.add(hemi);
@@ -226,23 +244,24 @@ async function assembleBuiltScene(
 
   const warmBounce = new THREE.DirectionalLight(L.bounceColor, L.bounceIntensity);
   warmBounce.position.set(...L.bouncePosition);
-  scene.add(warmBounce);
+  // On train scene, warm bounce is folded into studio PMREM HDRI + warm hemisphere ground bounce (-33% direct BRDF cost!)
+  if (!isTrain) scene.add(warmBounce);
 
-  const villageLantern = new THREE.PointLight(0xffa042, isModern ? 0.0 : 0.08, 2.6, 2.0);
+  const villageLantern = new THREE.PointLight(0xffa042, isNonClassic ? 0.0 : 0.08, 2.6, 2.0);
   villageLantern.position.set(-3.22, 1.84, 0.42);
-  if (!isModern) scene.add(villageLantern);
+  if (!isNonClassic) scene.add(villageLantern);
 
-  const castleBrazier = new THREE.PointLight(0xff8c30, isModern ? 0.0 : 1.25, 1.95, 2.0);
+  const castleBrazier = new THREE.PointLight(0xff8c30, isNonClassic ? 0.0 : 1.25, 1.95, 2.0);
   castleBrazier.position.set(6.32, 3.05, -1.02);
-  if (!isModern) scene.add(castleBrazier);
+  if (!isNonClassic) scene.add(castleBrazier);
 
   const frontLantern = new THREE.PointLight(0xff9c40, 0.0, 4.4, 2.0);
   frontLantern.position.set(-3.82, 1.88, 2.76);
-  if (!isModern) scene.add(frontLantern);
+  if (!isNonClassic) scene.add(frontLantern);
 
   const millLantern = new THREE.PointLight(0xff983b, 0.0, 4.4, 2.0);
   millLantern.position.set(-1.56, 1.82, 0.34);
-  if (!isModern) scene.add(millLantern);
+  if (!isNonClassic) scene.add(millLantern);
 
   onProgress?.(60, 'Shaping porcelain plate & hills…');
   await maybeYield();
@@ -252,7 +271,14 @@ async function assembleBuiltScene(
   buildTerrain(scene, textures, track);
   const groundObjects = scene.children.slice(groundStart);
 
-  onProgress?.(68, isModern ? 'Carving river, bridge & modern structures…' : 'Carving river, bridge & village…');
+  onProgress?.(
+    68,
+    isTrain
+      ? 'Carving river, mountain tunnel & elevated railway…'
+      : isModern
+        ? 'Carving river, bridge & modern structures…'
+        : 'Carving river, bridge & village…'
+  );
   await maybeYield();
 
   const water = createWaterMaterial(SCENE_PARAMS.island.radius - 0.02);
@@ -293,7 +319,7 @@ async function assembleBuiltScene(
     arch.smokePlumes,
     arch.villagerSeat
   );
-  const farmyard = isModern
+  const farmyard = isNonClassic
     ? { update: () => {}, setNight: () => {}, attachWalkGrid: () => {} }
     : buildFarmyardAnimals(scene, track);
 
@@ -337,7 +363,7 @@ async function assembleBuiltScene(
     life,
     farmyard,
     disposables,
-    isModern,
+    isModern: isNonClassic,
   });
 }
 
@@ -348,6 +374,8 @@ function assembleBuiltSceneSync(
   variant: SceneVariant = 'classic'
 ): BuiltScene {
   const isModern = variant === 'modern';
+  const isTrain = variant === 'train';
+  const isNonClassic = isModern || isTrain;
   setTerrainVariant(variant);
   const disposables: Array<{ dispose: () => void }> = [];
   const track = <T extends { dispose: () => void }>(obj: T): T => {
@@ -367,23 +395,39 @@ function assembleBuiltSceneSync(
   camera.position.set(...SCENE_PARAMS.camera.position);
   camera.lookAt(...SCENE_PARAMS.camera.target);
 
-  const L = isModern
+  const L = isTrain
     ? {
-        keyColor: 0xffe2b4,
-        keyIntensity: 5.8,
-        keyPosition: [16.4, 15.4, -2.4] as [number, number, number],
-        hemiSky: 0x9ec0de,
-        hemiGround: 0x16170f,
-        hemiIntensity: 0.31,
-        fillColor: 0x9ab8d8,
-        fillIntensity: 0.44,
+        keyColor: 0xffe0ad,
+        keyIntensity: 5.35,
+        keyPosition: [16.4, 15.2, -2.6] as [number, number, number],
+        hemiSky: 0x9ab8d4,
+        hemiGround: 0x262118,
+        hemiIntensity: 0.32,
+        fillColor: 0x98b6d2,
+        fillIntensity: 0.42,
         fillPosition: [-10.5, 7.2, 14.5] as [number, number, number],
-        bounceColor: 0xffd6a6,
-        bounceIntensity: 0.38,
+        bounceColor: 0xffd09c,
+        bounceIntensity: 0.0,
         bouncePosition: [9.0, 3.2, 13.5] as [number, number, number],
-        envIntensity: 0.19,
+        envIntensity: 0.20,
       }
-    : SCENE_PARAMS.lights;
+    : isModern
+      ? {
+          keyColor: 0xffe2b4,
+          keyIntensity: 5.8,
+          keyPosition: [16.4, 15.4, -2.4] as [number, number, number],
+          hemiSky: 0x9ec0de,
+          hemiGround: 0x16170f,
+          hemiIntensity: 0.31,
+          fillColor: 0x9ab8d8,
+          fillIntensity: 0.44,
+          fillPosition: [-10.5, 7.2, 14.5] as [number, number, number],
+          bounceColor: 0xffd6a6,
+          bounceIntensity: 0.38,
+          bouncePosition: [9.0, 3.2, 13.5] as [number, number, number],
+          envIntensity: 0.19,
+        }
+      : SCENE_PARAMS.lights;
   scene.environmentIntensity = L.envIntensity;
   const hemi = new THREE.HemisphereLight(L.hemiSky, L.hemiGround, L.hemiIntensity);
   scene.add(hemi);
@@ -410,23 +454,24 @@ function assembleBuiltSceneSync(
 
   const warmBounce = new THREE.DirectionalLight(L.bounceColor, L.bounceIntensity);
   warmBounce.position.set(...L.bouncePosition);
-  scene.add(warmBounce);
+  // On train scene, warm bounce is folded into studio PMREM HDRI + warm hemisphere ground bounce (-33% direct BRDF cost!)
+  if (!isTrain) scene.add(warmBounce);
 
-  const villageLantern = new THREE.PointLight(0xffa042, isModern ? 0.0 : 0.08, 2.6, 2.0);
+  const villageLantern = new THREE.PointLight(0xffa042, isNonClassic ? 0.0 : 0.08, 2.6, 2.0);
   villageLantern.position.set(-3.22, 1.84, 0.42);
-  if (!isModern) scene.add(villageLantern);
+  if (!isNonClassic) scene.add(villageLantern);
 
-  const castleBrazier = new THREE.PointLight(0xff8c30, isModern ? 0.0 : 1.25, 1.95, 2.0);
+  const castleBrazier = new THREE.PointLight(0xff8c30, isNonClassic ? 0.0 : 1.25, 1.95, 2.0);
   castleBrazier.position.set(6.32, 3.05, -1.02);
-  if (!isModern) scene.add(castleBrazier);
+  if (!isNonClassic) scene.add(castleBrazier);
 
   const frontLantern = new THREE.PointLight(0xff9c40, 0.0, 4.4, 2.0);
   frontLantern.position.set(-3.82, 1.88, 2.76);
-  if (!isModern) scene.add(frontLantern);
+  if (!isNonClassic) scene.add(frontLantern);
 
   const millLantern = new THREE.PointLight(0xff983b, 0.0, 4.4, 2.0);
   millLantern.position.set(-1.56, 1.82, 0.34);
-  if (!isModern) scene.add(millLantern);
+  if (!isNonClassic) scene.add(millLantern);
 
   const groundStart = scene.children.length;
   const plateTable = buildPlateAndTable(scene, textures, track);
@@ -463,7 +508,7 @@ function assembleBuiltSceneSync(
     arch.smokePlumes,
     arch.villagerSeat
   );
-  const farmyard = isModern
+  const farmyard = isNonClassic
     ? { update: () => {}, setNight: () => {}, attachWalkGrid: () => {} }
     : buildFarmyardAnimals(scene, track);
 
@@ -494,7 +539,7 @@ function assembleBuiltSceneSync(
     life,
     farmyard,
     disposables,
-    isModern,
+    isModern: isNonClassic,
   });
 }
 

@@ -116,7 +116,7 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
           }
 
           float phase = dot(wPos0.xz, uWindDir) * 0.52 - uWindTime * 1.75;
-          float gust = 0.55 * sin(phase) + 0.30 * sin(phase * 1.85 + 1.3) + 0.15 * sin(dot(wPos0.xz, vec2(-uWindDir.y, uWindDir.x)) * 0.9 - uWindTime * 2.4);
+          float gust = 0.65 * sin(phase) + 0.35 * sin(phase * 1.85 + 1.3);
           float detail = sin(uWindTime * (3.8 * uWindFlutter) + wPos0.x * 4.7 + wPos0.z * 3.9 + wPos0.y * 2.1) * 0.28;
 
           float sway = (gust + detail) * uWindAmp * uWindStrength * hWeight;

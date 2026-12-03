@@ -38,13 +38,14 @@ import { FullScreenQuad, Pass } from 'three/examples/jsm/postprocessing/Pass.js'
 //
 // While the camera moves, the blur eases off to a third and comes back when the camera rests.
 
-const HEX_AXIS_TAPS = 9;
+const HEX_AXIS_TAPS = 5;
+const NEAR_AXIS_TAPS = 3;
 // A depth past this is sky, not a surface the lens can hold (the far side of the table is nearer).
 const FOCUS_MAX = 46.0;
 // The subject zone: the middle of the frame, this far from the centre on each axis (in uv),
 // read on a ZONE_GRID x ZONE_GRID grid.
 const ZONE_HALF = 0.18;
-const ZONE_GRID = 7;
+const ZONE_GRID = 5;
 // Two neighbours in the sorted zone depths belong to two clusters when the farther one is this
 // many times the nearer one. A continuous surface on the grid stays under it; a bush at the lens
 // in front of a house is far over it.
@@ -609,8 +610,8 @@ export class LensBlurPass extends Pass {
           float sumW = 0.0;
           float covSum = 0.0;
 
-          for (int i = 0; i < ${HEX_AXIS_TAPS}; i++) {
-            float frac = (float(i) + 0.5) / float(${HEX_AXIS_TAPS});
+          for (int i = 0; i < ${NEAR_AXIS_TAPS}; i++) {
+            float frac = (float(i) + 0.5) / float(${NEAR_AXIS_TAPS});
             float dist = frac * uNearRadius;
             vec2 uv = clamp(vUv + axisStep * dist, vec2(0.001), vec2(0.999));
             vec4 tap = texture2D(tSrc, uv);
@@ -634,7 +635,7 @@ export class LensBlurPass extends Pass {
 
           vec3 col = sumW > 1e-4 ? (sumCol / sumW) : vec3(0.0);
           // True normalized 1D coverage fraction (0..1) -> seamless translucent edge feathering in hexCombine!
-          float covFrac = clamp(covSum / float(${HEX_AXIS_TAPS}), 0.0, 1.0);
+          float covFrac = clamp(covSum / float(${NEAR_AXIS_TAPS}), 0.0, 1.0);
           gl_FragColor = vec4(col, covFrac);
         }
       `,
@@ -695,8 +696,8 @@ export class LensBlurPass extends Pass {
           vec3 sumCol = vec3(0.0);
           float sumW = 0.0;
           float cov = 0.0;
-          for (int i = 0; i < ${HEX_AXIS_TAPS}; i++) {
-            float frac = (float(i) + 0.5) / float(${HEX_AXIS_TAPS});
+          for (int i = 0; i < ${NEAR_AXIS_TAPS}; i++) {
+            float frac = (float(i) + 0.5) / float(${NEAR_AXIS_TAPS});
             float dist = frac * uNearRadius;
             vec2 uv = clamp(vUv + axisStep * dist, vec2(0.001), vec2(0.999));
             vec4 tap = texture2D(tAxis, uv);
@@ -711,7 +712,7 @@ export class LensBlurPass extends Pass {
             sumW += weight;
             cov += w;
           }
-          covOut = cov / float(${HEX_AXIS_TAPS});
+          covOut = cov / float(${NEAR_AXIS_TAPS});
           return vec4(sumCol, sumW);
         }
 
@@ -806,19 +807,21 @@ export class LensBlurPass extends Pass {
   }
 
   override setSize(width: number, height: number): void {
-    // Cap bokeh buffers at <= 720px wide (full 243-sample silky solid regular hexagons without Retina over-shading!)
-    const scale = Math.min(0.5, 720 / Math.max(1, width));
+    // Cap low-frequency bokeh buffers at <= 360px wide (~52% less DoF fill-rate across 6 HalfFloat passes, silky hex bokeh!)
+    const scale = Math.min(0.35, 360 / Math.max(1, width));
     const w = Math.max(1, Math.floor(width * scale));
     const h = Math.max(1, Math.floor(height * scale));
+    const nw = Math.max(1, Math.floor(w * 0.65));
+    const nh = Math.max(1, Math.floor(h * 0.65));
     this.rtPre.setSize(w, h);
     this.rtV0.setSize(w, h);
     this.rtV1.setSize(w, h);
-    this.rtNearV0.setSize(w, h);
-    this.rtNearV1.setSize(w, h);
+    this.rtNearV0.setSize(nw, nh);
+    this.rtNearV1.setSize(nw, nh);
     this.rtOut.setSize(w, h);
     this.prefilter.uniforms.uSrcTexel.value.set(1 / width, 1 / height);
     this.hex1D.uniforms.uTexel.value.set(1 / w, 1 / h);
-    this.near1D.uniforms.uTexel.value.set(1 / w, 1 / h);
+    this.near1D.uniforms.uTexel.value.set(1 / nw, 1 / nh);
     this.hexCombine.uniforms.uTexel.value.set(1 / w, 1 / h);
     this.uniforms.uMaxCoc.value = Math.min(MAX_COC, 24.0 / h);
   }

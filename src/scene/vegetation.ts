@@ -4,6 +4,7 @@ import { HEADRACE, LAYOUT, MILL_POND, MODERN_BROOK, TAILRACE, insideFootprint } 
 import { createSoilMaterial, getIslandRadiusAtAngle, getPathMask, getRiverSample, getSoilWallPoint, getTerrainHeight, getTurfLipPoint } from './terrain';
 import { createCrossedLeafGeo } from './architecture';
 import { applyWindSway } from './wind';
+import { isInsideTrainMountain2D, isNearTrainTrack2D } from './trainTrack';
 import type { ProceduralTextureSet } from './textures';
 import type { SceneVariant } from './params';
 
@@ -143,15 +144,14 @@ function createModernPineWhorlGeo(): THREE.BufferGeometry {
     buildSurface(true);
   };
 
-  // Main wide sweeping spruce bough tier (16 segs, natural arch -> droop -> upturned needle tips)
+  // Main wide sweeping spruce bough tier (10 segs x 3 rings -> -50% pineBoughs tris with identical silhouette!)
   addLayeredDisc(
-    16,
+    10,
     0.74,
     [
       [0.0, 0.28],
-      [0.26, 0.10],
-      [0.56, -0.14],
-      [0.84, -0.23],
+      [0.42, -0.02],
+      [0.80, -0.22],
       [1.0, -0.14],
     ],
     0.58,
@@ -163,7 +163,7 @@ function createModernPineWhorlGeo(): THREE.BufferGeometry {
 
   // Steep inner shaded evergreen collar (hugs the wooden trunk & fills the interior naturally with real needles!)
   addLayeredDisc(
-    12,
+    8,
     0.46,
     [
       [0.0, 0.34],
@@ -235,7 +235,7 @@ function createFernRosetteGeo(): THREE.BufferGeometry {
   const colors: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
-  const fronds = 8;
+  const fronds = 6;
 
   for (let f = 0; f < fronds; f++) {
     const isInner = f % 3 === 0;
@@ -244,7 +244,7 @@ function createFernRosetteGeo(): THREE.BufferGeometry {
     const len = isInner ? (0.36 + (f % 2) * 0.06) : (0.50 + (f % 3) * 0.09);
     const archH = isInner ? 0.27 : (0.21 + (f % 2) * 0.06);
     const maxW = isInner ? 0.115 : 0.155;
-    const steps = 3;
+    const steps = 2;
 
     const baseIdx = positions.length / 3;
     for (let i = 0; i <= steps; i++) {
@@ -302,7 +302,7 @@ function createGrassTuftGeo(): THREE.BufferGeometry {
   const normals: number[] = [];
   const colors: number[] = [];
   const indices: number[] = [];
-  const blades = 7;
+  const blades = 5;
   const segs = 2;
   for (let b = 0; b < blades; b++) {
     const a = (b / blades) * Math.PI * 2 + (b % 3) * 0.25;
@@ -403,7 +403,7 @@ function createFloralSpireGeo(): THREE.BufferGeometry {
 
   for (const [tx, ty, tz, sc] of stalks) {
     // Slender shaded stalk
-    const segs = 4;
+    const segs = 3;
     let px = 0, py = 0, pz = 0;
     for (let i = 1; i <= segs; i++) {
       const t = i / segs;
@@ -421,7 +421,7 @@ function createFloralSpireGeo(): THREE.BufferGeometry {
     }
 
     // Spiraling floral raceme bells from 38% to 98% up the stalk (pure bright vertex color -> tinted by instanceColor!)
-    const bells = 8;
+    const bells = 5;
     for (let b = 0; b < bells; b++) {
       const u = 0.36 + (b / (bells - 1)) * 0.62;
       const ang = b * 2.39996 + tx * 20;
@@ -767,6 +767,8 @@ export function buildVegetation(
   variant: SceneVariant = 'classic'
 ): void {
   const isModern = variant === 'modern';
+  const isTrain = variant === 'train';
+  const useVolumetricTrees = isModern || isTrain;
   const rng = mulberry32(90210);
   const dummy = new THREE.Object3D();
 
@@ -775,7 +777,7 @@ export function buildVegetation(
   // =========================================================================
   // [x, z, height, radius, hueShift, lightness]
   // Hero forest skyline peaks (iter17 optimal IoU 0.767, dxPx=0.0, dyPx=0.0!)
-  const coniferSpecs: Array<[number, number, number, number, number, number]> = [
+  const rawConiferSpecs: Array<[number, number, number, number, number, number]> = [
     [-4.95, -5.65, 3.55, 1.10, 0.00, 0.24],
     [-5.85, -4.75, 2.95, 1.02, 0.03, 0.23],
     [-6.55, -3.45, 2.85, 0.98, -0.01, 0.22],
@@ -796,23 +798,47 @@ export function buildVegetation(
     [-6.85, 1.55, 2.00, 0.88, 0.03, 0.23],
     [-4.95, 3.25, 1.48, 0.72, -0.02, 0.27],
   ];
+  const trainConiferExtras: Array<[number, number, number, number, number, number]> = [
+    // Dense skyline & inner-horseshoe alpine spruce forest cleanly tucked between unified track coils!
+    [-4.85, -6.05, 4.15, 1.12, 0.00, 0.20],
+    [-5.85, -5.25, 3.70, 1.04, 0.02, 0.19],
+    [-6.95, -3.55, 3.40, 1.00, -0.01, 0.19],
+    [-7.35, -2.35, 3.15, 0.94, 0.01, 0.19],
+    [-6.78,  0.65, 2.65, 0.90, 0.02, 0.20],
+    [-6.62,  2.15, 2.55, 0.90, 0.02, 0.20],
+    [-3.85, -1.85, 3.05, 0.94, 0.01, 0.19],
+    [-4.55, -0.55, 2.65, 0.84, 0.02, 0.20],
+    // Back-center evergreen screen behind the viaduct & locomotive smoke (tucked between Leg 5 and Leg 2!)
+    [-2.55, -5.78, 3.45, 1.02, 0.01, 0.20],
+    [-1.45, -5.65, 3.55, 1.04, 0.00, 0.19],
+    [-0.45, -5.52, 3.15, 0.96, 0.02, 0.20],
+    [-2.45, -3.55, 2.85, 0.90, 0.01, 0.19],
+    // Tall dark alpine spruce hugging the mountain's left shoulder beside the viaduct bend!
+    [ 4.48, -1.25, 3.35, 0.68, -0.01, 0.16],
+  ];
+  const coniferSpecs: Array<[number, number, number, number, number, number]> = isTrain
+    ? [
+        ...rawConiferSpecs.filter(([tx, tz]) => !isNearTrainTrack2D(tx, tz, 0.78) && !isInsideTrainMountain2D(tx, tz, 2.3)),
+        ...trainConiferExtras.filter(([tx, tz]) => !isNearTrainTrack2D(tx, tz, 0.72)),
+      ]
+    : rawConiferSpecs;
 
-  const pineGeo = track(isModern ? createModernPineWhorlGeo() : createPineWhorlGeo());
+  const pineGeo = track(useVolumetricTrees ? createModernPineWhorlGeo() : createPineWhorlGeo());
   const pineMat = applyWindSway(
     track(new THREE.MeshLambertMaterial({
       color: 0xffffff,
       map: textures.spruceWhorl,
-      alphaTest: isModern ? 0.28 : 0.3,
+      alphaTest: useVolumetricTrees ? 0.28 : 0.3,
       alphaToCoverage: true,
       side: THREE.FrontSide,
     })),
-    { amplitude: 0.085, flutter: 0.9, canopyMode: true, translucency: isModern ? 0.24 : 0.12, pushScale: 0.85 }
+    { amplitude: 0.085, flutter: 0.9, canopyMode: true, translucency: useVolumetricTrees ? 0.24 : 0.12, pushScale: 0.85 }
   );
 
-  // Inner plush evergreen core cone inside each spruce (classic diorama only; modern uses real volumetric double-faced boughs!)
-  const coreGeo = !isModern ? track(new THREE.ConeGeometry(0.42, 0.86, 7)) : null;
+  // Inner plush evergreen core cone inside each spruce (classic diorama only; modern/train use real volumetric double-faced boughs!)
+  const coreGeo = !useVolumetricTrees ? track(new THREE.ConeGeometry(0.42, 0.86, 7)) : null;
   if (coreGeo) coreGeo.translate(0, 0.50, 0);
-  const coreMat = !isModern
+  const coreMat = !useVolumetricTrees
     ? applyWindSway(
         track(new THREE.MeshLambertMaterial({
           color: 0x203014,
@@ -822,11 +848,11 @@ export function buildVegetation(
     : null;
   const coreList: Array<THREE.Matrix4> = [];
 
-  const trunkGeo = track(isModern ? createModernTrunkGeo() : new THREE.CylinderGeometry(0.05, 0.12, 1.0, 6));
-  if (!isModern) trunkGeo.translate(0, 0.5, 0);
+  const trunkGeo = track(useVolumetricTrees ? createModernTrunkGeo() : new THREE.CylinderGeometry(0.05, 0.12, 1.0, 6));
+  if (!useVolumetricTrees) trunkGeo.translate(0, 0.5, 0);
   const trunkMat = applyWindSway(
     track(
-      isModern
+      useVolumetricTrees
         ? new THREE.MeshLambertMaterial({
             color: 0x6f553f,
             map: textures.woodColor,
@@ -841,7 +867,7 @@ export function buildVegetation(
   const pineList: Array<{ mat: THREE.Matrix4; col: THREE.Color }> = [];
   const trunkList: Array<THREE.Matrix4> = [];
 
-  if (isModern) {
+  if (useVolumetricTrees) {
     const mRng = mulberry32(48271);
     for (const [tx, tz, h, r, hueShift, light] of coniferSpecs) {
       const ty = getTerrainHeight(tx, tz) - 0.08;
@@ -958,8 +984,8 @@ export function buildVegetation(
   // =========================================================================
   // 2. FEATHERY DECIDUOUS TREES (Crossed leaf-cluster alpha sprigs!)
   // =========================================================================
-  // [x, z, trunkH, crownR, crownH, hue, light, airy]
-  const decSpecs: Array<[number, number, number, number, number, number, number, boolean]> = [
+  // [x, z, trunkH, crownR, crownH, hue, light, airy, baseYOverride?]
+  const rawDecSpecs: Array<[number, number, number, number, number, number, number, boolean, number?]> = [
     [-3.55, -6.15, 1.15, 1.18, 1.75, 0.22, 0.31, false],
     [0.88, -5.85, 1.48, 0.75, 1.55, 0.22, 0.34, true],
     [-2.45, -4.65, 0.95, 0.95, 1.42, 0.22, 0.31, false],
@@ -970,6 +996,20 @@ export function buildVegetation(
     [-1.15, -4.25, 0.78, 0.82, 1.15, 0.22, 0.30, false],
     [-0.15, -4.95, 0.75, 0.74, 1.08, 0.23, 0.29, false],
   ];
+  const decSpecs: Array<[number, number, number, number, number, number, number, boolean, number?]> = isTrain
+    ? [
+        ...rawDecSpecs.filter(([tx, tz]) => !isNearTrainTrack2D(tx, tz, 0.85) && !isInsideTrainMountain2D(tx, tz, 2.3)),
+        // Broadleaf tree crowning the mountain summit ridge (u=0.80, v=0.16 in reference!)
+        [ 6.18, -1.18, 0.62, 0.82, 1.18, 0.22, 0.31, false, 3.60],
+        // Tall leafy tree standing on the rocky promontory cleanly right of the tunnel portal & rails!
+        [ 8.32,  0.42, 1.52, 0.84, 1.24, 0.22, 0.30, false, 1.48],
+        // Warm olive broadleaf trees tucked cleanly inside the forest clearings between unified track coils!
+        [-6.68,  1.15, 1.45, 0.94, 1.36, 0.22, 0.31, false],
+        [-6.25, -1.48, 1.55, 0.88, 1.32, 0.22, 0.30, false],
+        [ 0.40, -5.45, 1.55, 0.82, 1.38, 0.22, 0.32, true],
+        [-1.35, -3.55, 1.25, 0.95, 1.35, 0.22, 0.29, false],
+      ]
+    : rawDecSpecs;
   if (isModern) {
     // Leafy framing tree standing on the crag shoulder cleanly outside the rocket's right spiral staircase
     decSpecs.push([8.62, 0.35, 1.38, 0.94, 1.54, 0.22, 0.28, true]);
@@ -989,8 +1029,8 @@ export function buildVegetation(
 
   const foliageSprigs: Array<{ mat: THREE.Matrix4; col: THREE.Color }> = [];
 
-  for (const [tx, tz, trunkH, crownR, crownH, hue, light, airy] of decSpecs) {
-    const ty = getTerrainHeight(tx, tz) - 0.08;
+  for (const [tx, tz, trunkH, crownR, crownH, hue, light, airy, baseYOverride] of decSpecs) {
+    const ty = baseYOverride !== undefined ? baseYOverride : (getTerrainHeight(tx, tz) - 0.08);
     dummy.position.set(tx, ty, tz);
     dummy.rotation.set((rng() - 0.5) * 0.08, rng() * Math.PI * 2, (rng() - 0.5) * 0.08);
     dummy.scale.set(airy ? 0.55 : 0.9, trunkH + crownH * 0.45, airy ? 0.55 : 0.9);
@@ -1051,6 +1091,9 @@ export function buildVegetation(
       // Keep the rocket's curved fieldstone entry stairway & bottom landing pad cleanly free of shrubs, ferns & flowers!
       if (x > 4.90 && x < 6.45 && z > 1.05 && z < 3.55) return false;
       if (distanceToPolyline(x, z, MODERN_BROOK).dist < 0.46) return false;
+    } else if (isTrain) {
+      if (isInsideTrainMountain2D(x, z, 2.35)) return false;
+      if (distanceToPolyline(x, z, MODERN_BROOK).dist < 0.46) return false;
     } else {
       if (insideFootprint(x, z, LAYOUT.mainHouse, 1.2, 0.88)) return false;
       if (insideFootprint(x, z, LAYOUT.cottage, 0.95, 0.75)) return false;
@@ -1065,7 +1108,7 @@ export function buildVegetation(
     if (Math.hypot(x - 6.2, z - 2.4) < 0.96) return false;
     if (Math.hypot(x - 0.65, z + 5.6) < 0.64) return false;
     if (Math.hypot(x + 0.45, z + 3.5) < 0.64) return false;
-    if (!isModern && insideFootprint(x, z, LAYOUT.castle, 1.75, 1.65)) return false;
+    if (!isModern && !isTrain && insideFootprint(x, z, LAYOUT.castle, 1.75, 1.65)) return false;
     if (!allowNearPath && getPathMask(x, z) > 0.45) return false;
     return true;
   }
@@ -1174,8 +1217,9 @@ export function buildVegetation(
       const pRiv = getRiverSample(px, pz);
       if (pRiv.dist < pRiv.halfWidth * 1.06 || pRiv.inEddy > 0.06) continue;
       if (Math.hypot(px - LAYOUT.eddy.x, pz - LAYOUT.eddy.z) < 1.02) continue;
-      if (isModern) {
+      if (isModern || isTrain) {
         if (distanceToPolyline(px, pz, MODERN_BROOK).dist < 0.44) continue;
+        if (isTrain && isInsideTrainMountain2D(px, pz, 2.25)) continue;
       } else {
         if (Math.hypot(px - MILL_POND.x, pz - MILL_POND.z) < MILL_POND.r * 0.94) continue;
       }
@@ -1220,11 +1264,11 @@ export function buildVegetation(
   const hangDir = new THREE.Vector3();
   const sprigUp = new THREE.Vector3(0, 1, 0);
   const twistQ = new THREE.Quaternion();
-  const LIP_CLUMPS = 760;
+  const LIP_CLUMPS = 520;
   for (let i = 0; i < LIP_CLUMPS; i++) {
     const a = (i / LIP_CLUMPS) * Math.PI * 2 + (lipRng() - 0.5) * 0.02;
     const along = 2.5 + lipRng() * 4.4;
-    const sc = 0.3 + lipRng() * 0.34;
+    const sc = 0.34 + lipRng() * 0.38;
     const twist = lipRng() * Math.PI * 2;
     const lean = 0.25 + lipRng() * 0.3;
     const hue = lipRng();
@@ -1358,7 +1402,7 @@ export function buildVegetation(
       vertexColors: true,
       alphaTest: 0.24,
       alphaToCoverage: true,
-      side: THREE.DoubleSide,
+      side: THREE.FrontSide,
     })),
     { amplitude: 0.048, flutter: 1.15, anchorY: 0.0, heightSpan: 0.28, translucency: 0.26, pushScale: 1.15, radialPush: true }
   );
@@ -1589,7 +1633,7 @@ export function buildVegetation(
     const nearRiverBank = riv.dist >= riv.halfWidth * 0.92 && riv.dist <= riv.halfWidth * 1.34;
     const dEddy = Math.hypot(x - LAYOUT.eddy.x, z - LAYOUT.eddy.z);
     const nearEddyRim = dEddy >= 1.24 && dEddy <= 1.58;
-    const nearTailrace = isModern
+    const nearTailrace = (isModern || isTrain)
       ? (distanceToPolyline(x, z, MODERN_BROOK).dist >= 0.34 && distanceToPolyline(x, z, MODERN_BROOK).dist <= 0.66)
       : (distanceToPolyline(x, z, TAILRACE).dist >= 0.28 && distanceToPolyline(x, z, TAILRACE).dist <= 0.62);
     if (!nearRiverBank && !nearEddyRim && !nearTailrace) continue;
@@ -1597,6 +1641,9 @@ export function buildVegetation(
     if (insideFootprint(x, z, LAYOUT.bridge, 2.15, 0.92)) continue;
     if (isModern) {
       if (insideFootprint(x, z, LAYOUT.modernBuilding, 2.85, 2.25)) continue;
+      if (distanceToPolyline(x, z, MODERN_BROOK).dist < 0.34) continue;
+    } else if (isTrain) {
+      if (isInsideTrainMountain2D(x, z, 2.30)) continue;
       if (distanceToPolyline(x, z, MODERN_BROOK).dist < 0.34) continue;
     } else {
       if (insideFootprint(x, z, LAYOUT.mill, 1.55, 0.85)) continue;

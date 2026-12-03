@@ -140,8 +140,8 @@ export class WaterBackdropRenderPass extends Pass {
   override setSize(width: number, height: number): void {
     this.lastWidth = width;
     this.lastHeight = height;
-    // Cap backdrop resolution at <= 560px wide -> fits entirely in GPU L2 cache for ultra-fast refraction & SSR (~0.04 ms)!
-    const scale = Math.min(0.45, 560 / Math.max(1, width));
+    // Cap backdrop resolution at <= 420px wide -> fits tightly in GPU L2 cache for ultra-fast refraction & SSR!
+    const scale = Math.min(0.38, 420 / Math.max(1, width));
     const bw = Math.max(2, Math.floor(width * scale));
     const bh = Math.max(2, Math.floor(height * scale));
     this.backdropRT.setSize(bw, bh);
