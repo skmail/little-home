@@ -834,6 +834,235 @@ function buildSeatedGrandfather(
 }
 
 /**
+ * Driving-pose Upper Body SDF for the beloved Grandfather inside the Steam Locomotive Cab:
+ * - Outer (+X) arm rests comfortably along the open mahogany cab windowsill
+ * - Inner (-X) arm reaches forward-inward with sculpted fingers gripping the brass steam throttle lever!
+ */
+function buildSculptedEngineerUpperBodyGeometry(): THREE.BufferGeometry {
+  const cCardigan = hexToLinearRGB(0x3a5240);
+  const cTrim = hexToLinearRGB(0x253629);
+  const cShirt = hexToLinearRGB(0xd9cab2);
+  const cScarf = hexToLinearRGB(0x7e2d23);
+  const cStripe = hexToLinearRGB(0xba8436);
+  const cSkin = hexToLinearRGB(0xc4865e);
+
+  const evalUpper = (x: number, y: number, z: number) => {
+    // 1. Alert upright driving torso leaning slightly forward toward the controls & open window
+    const belly = sdEllipsoid(x, y, z, 0.004, 0.258, -0.020, 0.072, 0.060, 0.056);
+    const chest = sdEllipsoid(x, y, z, 0.006, 0.334, -0.034, 0.075, 0.060, 0.052);
+    const hemFlare = sdEllipsoid(x, y, z, 0.002, 0.214, -0.014, 0.076, 0.028, 0.060);
+    const trapL = sdCapsule(x, y, z, -0.016, 0.390, -0.036, -0.070, 0.358, -0.036, 0.026, 0.026);
+    const trapR = sdCapsule(x, y, z,  0.022, 0.390, -0.036,  0.076, 0.358, -0.034, 0.026, 0.026);
+    let dCoat = smin(smin(belly, chest, 0.032), hemFlare, 0.022);
+    dCoat = smin(dCoat, smin(trapL, trapR, 0.018), 0.026);
+
+    // 2. Outer (+X) arm: elbow out on the open cab windowsill, forearm & hand resting comfortably forward!
+    const outUpper = sdCapsule(x, y, z, 0.072, 0.356, -0.034, 0.118, 0.292, -0.006, 0.027, 0.022);
+    const outFore  = sdCapsule(x, y, z, 0.118, 0.292, -0.006, 0.128, 0.278,  0.082, 0.021, 0.0165);
+    const outArm = smin(outUpper, outFore, 0.018);
+
+    // 3. Inner (-X) arm: reaching forward-inward to firmly grip the shiny brass steam throttle lever!
+    const inUpper = sdCapsule(x, y, z, -0.068, 0.356, -0.036, -0.095, 0.308,  0.034, 0.027, 0.022);
+    const inFore  = sdCapsule(x, y, z, -0.095, 0.308,  0.034, -0.082, 0.358,  0.132, 0.021, 0.0165);
+    const inArm = smin(inUpper, inFore, 0.018);
+
+    dCoat = smin(dCoat, outArm, 0.026);
+    dCoat = smin(dCoat, inArm, 0.026);
+    const fold = (fbm2D(x * 34.0 + 4.2, y * 38.0 + z * 34.0, 2, 769) - 0.5) * 0.0034
+      + Math.sin(y * 78.0 + x * 24.0) * 0.0012;
+    dCoat -= fold;
+
+    // 4. Sculpted hands: outer hand relaxed along windowsill, inner hand curled cleanly around the brass throttle!
+    const outPalm = sdEllipsoid(x, y, z, 0.129, 0.274, 0.098, 0.0155, 0.0125, 0.0185);
+    const outFingers = sdCapsule(x, y, z, 0.132, 0.270, 0.108, 0.126, 0.260, 0.112, 0.0080, 0.0070);
+    const outHand = smin(outPalm, outFingers, 0.007);
+
+    const inPalm = sdEllipsoid(x, y, z, -0.080, 0.362, 0.146, 0.0170, 0.0150, 0.0165);
+    const inThumb = sdCapsule(x, y, z, -0.072, 0.372, 0.140, -0.066, 0.374, 0.156, 0.0058, 0.0048);
+    const inHand = smin(inPalm, inThumb, 0.006);
+    const dHand = Math.min(outHand, inHand);
+
+    // 5. Cream linen shirt V-neck & signature crimson-and-gold knit wool scarf!
+    const dShirt = sdEllipsoid(x, y, z, 0.004, 0.362, 0.006, 0.024, 0.036, 0.015);
+    const scarfRingL = sdCapsule(x, y, z, -0.034, 0.392, -0.030, 0.004, 0.386,  0.002, 0.015, 0.015);
+    const scarfRingR = sdCapsule(x, y, z,  0.040, 0.392, -0.030, 0.004, 0.386,  0.002, 0.015, 0.015);
+    const scarfBack  = sdCapsule(x, y, z, -0.034, 0.394, -0.032, 0.040, 0.394, -0.032, 0.015, 0.015);
+    const scarfTail1 = sdCapsule(x, y, z, -0.018, 0.386,  0.002, -0.024, 0.332,  0.030, 0.014, 0.013);
+    const scarfTail2 = sdCapsule(x, y, z, -0.024, 0.332,  0.030, -0.018, 0.278,  0.038, 0.013, 0.011);
+    let dScarf = smin(smin(scarfRingL, scarfRingR, 0.010), scarfBack, 0.010);
+    dScarf = smin(dScarf, smin(scarfTail1, scarfTail2, 0.010), 0.010);
+
+    let dAll = smin(dCoat, dHand, 0.010);
+    dAll = smin(dAll, dShirt, 0.006);
+    dAll = smin(dAll, dScarf, 0.008);
+    return { dAll, dCoat, dHand, dShirt, dScarf };
+  };
+
+  return buildSDFSurfaceNetsGeometry({
+    min: [-0.132, 0.175, -0.115],
+    max: [ 0.165, 0.422,  0.178],
+    res: [44, 42, 44],
+    smoothIterations: 2,
+    evalSDF: (x, y, z) => evalUpper(x, y, z).dAll,
+    evalColor: (x, y, z, _nx, ny, nz) => {
+      const p = evalUpper(x, y, z);
+      const ao = 0.76 + 0.28 * Math.max(0, ny * 0.55 + nz * 0.25 + 0.35);
+      const knit = 0.86 + 0.22 * fbm2D(x * 78.0 + 2.1, y * 78.0 + z * 78.0, 2, 773);
+
+      let col = cCardigan;
+      let dMin = p.dCoat;
+      if (p.dScarf < dMin) {
+        dMin = p.dScarf;
+        const isStripe = y > 0.286 && y < 0.299 && z > 0.024 && x < 0.0;
+        col = isStripe ? cStripe : cScarf;
+      }
+      if (p.dShirt < dMin) {
+        dMin = p.dShirt;
+        col = cShirt;
+      }
+      if (p.dHand < dMin) {
+        dMin = p.dHand;
+        col = cSkin;
+      }
+
+      if (col === cCardigan) {
+        const isOutCuff = x > 0.110 && z > 0.068 && z < 0.088;
+        const isInCuff = x < -0.064 && z > 0.118 && z < 0.136;
+        const isHem = y < 0.224;
+        const isPlacket = Math.abs(x - 0.004) < 0.009 && z > 0.018 && y < 0.345;
+        if (isOutCuff || isInCuff || isHem || isPlacket) col = cTrim;
+      }
+
+      const k = ao * (col === cSkin ? (0.94 + 0.10 * knit) : knit);
+      return [col[0] * k, col[1] * k, col[2] * k];
+    },
+  });
+}
+
+/**
+ * Builds our iconic handcrafted Grandfather seated as the Steam Locomotive Engineer!
+ * Shares his exact sculpted bearded face, brass reading spectacles, tweed flat cap, crimson knit scarf
+ * & glowing briar pipe (tucked merrily in the corner of his mouth so both hands can drive the train!).
+ */
+export function buildTrainEngineerGrandfather(
+  textures: ProceduralTextureSet,
+  track: <T extends { dispose: () => void }>(obj: T) => T
+): VillagerRig {
+  const g = new THREE.Group();
+  g.name = 'trainEngineerGrandfather';
+
+  const woolBump = track(textures.rockBump.clone());
+  woolBump.wrapS = THREE.RepeatWrapping;
+  woolBump.wrapT = THREE.RepeatWrapping;
+  woolBump.repeat.set(5, 5);
+  woolBump.needsUpdate = true;
+
+  const sculptedClothMat = track(new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    bumpMap: woolBump,
+    bumpScale: 0.008,
+    roughness: 0.88,
+    metalness: 0.01,
+  }));
+  const sculptedHeadMat = track(new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.78,
+    metalness: 0.01,
+  }));
+  const matBrass = track(new THREE.MeshStandardMaterial({ color: 0xd4a44a, roughness: 0.26, metalness: 0.86 }));
+  const matPipe = track(new THREE.MeshStandardMaterial({ color: 0x3b1f12, roughness: 0.40, metalness: 0.05 }));
+  const matPipeEmber = track(new THREE.MeshStandardMaterial({
+    color: 0x552208,
+    emissive: new THREE.Color(0xff5a18),
+    emissiveIntensity: 1.5,
+    roughness: 0.8,
+  }));
+
+  // 1. Seated tweed trousers & cobbled boots planted on the locomotive cab deck
+  const lowerMesh = new THREE.Mesh(track(buildSculptedLowerBodyGeometry()), sculptedClothMat);
+  lowerMesh.name = 'engineerLowerBodySDF';
+  lowerMesh.castShadow = false;
+  lowerMesh.receiveShadow = true;
+  g.add(lowerMesh);
+
+  // 2. Driving-pose cardigan upper body (outer arm on open windowsill, inner hand gripping brass throttle!)
+  const upperMesh = new THREE.Mesh(track(buildSculptedEngineerUpperBodyGeometry()), sculptedClothMat);
+  upperMesh.name = 'engineerUpperBodySDF';
+  upperMesh.castShadow = false;
+  upperMesh.receiveShadow = true;
+  g.add(upperMesh);
+
+  // 3. Iconic High-Res Sculpted Bearded Head + Tweed Flat Cap + Brass Spectacles + Briar Pipe in Mouth!
+  const headGroup = new THREE.Group();
+  headGroup.position.set(0.006, 0.400, -0.032);
+
+  const headMesh = new THREE.Mesh(track(buildSculptedHeadGeometry()), sculptedHeadMat);
+  headMesh.name = 'engineerHeadSDF';
+  headMesh.castShadow = false;
+  headMesh.receiveShadow = true;
+  headGroup.add(headMesh);
+
+  const capMesh = new THREE.Mesh(track(buildSculptedCapGeometry()), sculptedClothMat);
+  capMesh.name = 'engineerCapSDF';
+  capMesh.position.set(0, 0.090, 0.004);
+  capMesh.rotation.set(-0.12, 0.06, -0.04);
+  headGroup.add(capMesh);
+
+  // Thin wire-rim brass spectacles perched on his nose
+  const lensRimGeo = track(new THREE.TorusGeometry(0.0102, 0.0013, 6, 16));
+  const wireGeo = track(new THREE.CylinderGeometry(0.0011, 0.0011, 1.0, 6));
+  const addWire = (ax: number, ay: number, az: number, bx: number, by: number, bz: number) => {
+    const dx = bx - ax, dy = by - ay, dz = bz - az;
+    const len = Math.hypot(dx, dy, dz);
+    const m = new THREE.Mesh(wireGeo, matBrass);
+    m.position.set((ax + bx) * 0.5, (ay + by) * 0.5, (az + bz) * 0.5);
+    m.scale.set(1, len, 1);
+    m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(dx / len, dy / len, dz / len));
+    headGroup.add(m);
+  };
+  for (const sx of [-1, 1]) {
+    const rim = new THREE.Mesh(lensRimGeo, matBrass);
+    rim.position.set(sx * 0.0155, 0.065, 0.050);
+    rim.rotation.y = sx * 0.16;
+    headGroup.add(rim);
+    addWire(sx * 0.025, 0.066, 0.048, sx * 0.041, 0.063, 0.003);
+  }
+  addWire(-0.005, 0.066, 0.051, 0.005, 0.066, 0.051);
+
+  // Carved briarwood smoking pipe held jauntily in the corner of his smiling bearded mouth!
+  const pipeCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0.010, 0.036, 0.046),
+    new THREE.Vector3(0.022, 0.030, 0.066),
+    new THREE.Vector3(0.032, 0.024, 0.086),
+    new THREE.Vector3(0.035, 0.030, 0.095),
+  ]);
+  const pipeStem = new THREE.Mesh(track(new THREE.TubeGeometry(pipeCurve, 10, 0.0028, 6, false)), matPipe);
+  headGroup.add(pipeStem);
+  const bowlProfile = [
+    new THREE.Vector2(0.001, -0.0095),
+    new THREE.Vector2(0.0068, -0.0085),
+    new THREE.Vector2(0.0092, -0.002),
+    new THREE.Vector2(0.0088,  0.0095),
+    new THREE.Vector2(0.0062,  0.0095),
+    new THREE.Vector2(0.0060,  0.005),
+    new THREE.Vector2(0.001,   0.005),
+  ];
+  const pipeBowl = new THREE.Mesh(track(new THREE.LatheGeometry(bowlProfile, 12)), matPipe);
+  pipeBowl.position.set(0.035, 0.039, 0.096);
+  pipeBowl.rotation.set(0.14, 0, -0.10);
+  headGroup.add(pipeBowl);
+  const emberGeo = track(new THREE.CircleGeometry(0.0058, 10));
+  emberGeo.rotateX(-Math.PI / 2 + 0.14);
+  const pipeEmber = new THREE.Mesh(emberGeo, matPipeEmber);
+  pipeEmber.position.set(0.035, 0.046, 0.097);
+  headGroup.add(pipeEmber);
+
+  g.add(headGroup);
+
+  return { group: g, headGroup, pipeEmberMat: matPipeEmber, pipeEmber };
+}
+
+/**
  * Handcrafted oiled-walnut Windsor rocking chair with beveled twin crescent rockers,
  * contoured saddle seat, tufted crimson wool cushion, turned baluster spindles,
  * steam-bent arched crest rail & scrolled armrests!
