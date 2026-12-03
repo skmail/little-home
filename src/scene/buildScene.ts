@@ -3,6 +3,8 @@ import * as THREE from 'three';
 import { SCENE_PARAMS, type SceneVariant } from './params';
 import { createProceduralTextures, type ProceduralTextureSet } from './textures';
 import { createProceduralTexturesAsync } from './textureLoader';
+import { sculptJobsForVariant } from './sculptJobs';
+import { sculptsReady, startSculptBake } from './sculptBake';
 import { buildPlateAndTable } from './plateAndTable';
 import { buildTerrain, getTerrainHeight, setTerrainVariant } from './terrain';
 import { buildRiver } from './river';
@@ -168,6 +170,9 @@ export async function buildSceneAsync(
     if (yieldFrames) await nextPaintFrame();
   };
 
+  // The sculpt worker runs beside the texture worker; its meshes are taken at the sculpting step.
+  startSculptBake(sculptJobsForVariant(variant));
+
   // Phase 1 (0 -> 54%): Off-screen Web Worker generates all 38 procedural textures & PBR triplets (0 ms main-thread freeze!)
   onProgress?.(2, 'Starting procedural texture forge…');
   const textures = await createProceduralTexturesAsync((workerPct, label) => {
@@ -311,6 +316,7 @@ async function assembleBuiltScene(
 
   onProgress?.(84, isModern ? 'Sculpting sheep, birds & atmosphere…' : 'Sculpting sheep, birds & cottage life…');
   await maybeYield();
+  await sculptsReady();
 
   const life = buildLifeAndAtmosphere(
     scene,
