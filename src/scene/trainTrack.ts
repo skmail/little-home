@@ -1892,7 +1892,9 @@ export function buildTrainTrack(
   };
 
   addSignalTower(-4.72, 0.22, 1.62, 0.44, 0.25); // Left clearing watchtower (u=0.27, v=0.45)
-  addSignalTower( 3.52, 3.15, 1.24, 0.40, -0.35); // Right-of-bridge signal interlocking tower (u=0.69, v=0.60)
+  // Right of the stone bridge on the east bank, 0.9 past its landing and 0.6 off its axis: on the
+  // landing it stood in front of the bridge's end (scratch/train/tower_spot.mjs measures the spot).
+  addSignalTower( 4.34, 3.49, 1.24, 0.40, -0.35); // Right-of-bridge signal interlocking tower
   addSignalTower( 1.25, 6.28, 0.72, 0.30, 0.18);  // Front-right watchman booth (u=0.58, v=0.79)
 
   // 6c. Handcrafted Bound Golden-Straw Hay Bales on Rough-Hewn Timber Dunnage Skids!
