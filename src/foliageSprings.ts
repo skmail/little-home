@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { WIND_UNIFORMS } from './scene/wind';
+import { FOLIAGE_FAMILIES, type FoliageFamily } from './scene/foliageFoley';
 
 /**
  * Per-plant push springs for the first-person walker.
@@ -11,7 +12,78 @@ import { WIND_UNIFORMS } from './scene/wind';
  *
  * Only plants within reach of the walker, or still settling, are simulated: a few hundred at most.
  * Zero allocation per step: typed arrays, prebuilt grid, frame stamps instead of sets.
+ *
+ * Each swing is also an audio event: when a plant's angular speed passes its peak, the peak, the
+ * plant's root and whether the walker is still driving it (push) or it swings home alone (back)
+ * are summed per plant family into FOLIAGE_SWINGS, which the audio drains each frame.
  */
+
+/** Swing events summed since the last drain: count, energy (sum of peak^2), loudest peak, and the
+ *  energy-weighted root position (x/y/z hold sums; divide by e). */
+export interface FoliageSwingSum {
+  n: number;
+  e: number;
+  max: number;
+  x: number;
+  y: number;
+  z: number;
+}
+
+export const FOLIAGE_SWINGS = Object.fromEntries(
+  FOLIAGE_FAMILIES.map((f) => [f, { push: { n: 0, e: 0, max: 0, x: 0, y: 0, z: 0 }, back: { n: 0, e: 0, max: 0, x: 0, y: 0, z: 0 } }]),
+) as Record<FoliageFamily, { push: FoliageSwingSum; back: FoliageSwingSum }>;
+
+/** One sound per plant: a flower's centre and petals share its stem's instances, so only the stem speaks. */
+const SWING_FAMILY: Record<string, FoliageFamily> = {
+  grassTufts: 'grass',
+  wildflowerStems: 'grass',
+  wildflowerSpireStems: 'grass',
+  riverbankReedsAndCattails: 'grass',
+  fernRosettes: 'fern',
+  bushFoliage: 'bush',
+  woodlandHostas: 'broadleaf',
+  castleIvySculptedLeaves: 'broadleaf',
+  pineBoughs: 'spruce',
+};
+
+// A swing is heard if its peak angular speed passes this (rad/s); full tilt swings reach ~3.
+const SWING_MIN = 0.45;
+// The peak is taken once speed falls 8 % below it; a new swing arms after it drops to 35 %.
+const SWING_PEAK_DROP = 0.92;
+const SWING_REARM = 0.35;
+// Spruce: bough tip travel at full bend (m) over bough length (m) turns ring touch rate into rad/s.
+const BOUGH_SPEED = 0.35 / 0.6;
+const BOUGH_SMOOTH = 0.04;
+
+function addSwing(sum: FoliageSwingSum, peak: number, x: number, y: number, z: number): void {
+  const e = peak * peak;
+  sum.n++;
+  sum.e += e;
+  if (peak > sum.max) sum.max = peak;
+  sum.x += x * e;
+  sum.y += y * e;
+  sum.z += z * e;
+}
+
+/**
+ * Swing peak tracker, one float per plant: 0 idle, > 0 rising (value = peak so far),
+ * < 0 waiting to re-arm (value = -last peak). Returns the peak when one is passed, else 0.
+ */
+function trackPeak(pk: Float32Array, i: number, speed: number): number {
+  const p = pk[i];
+  if (p === 0) {
+    if (speed > SWING_MIN) pk[i] = speed;
+  } else if (p > 0) {
+    if (speed > p) pk[i] = speed;
+    else if (speed < p * SWING_PEAK_DROP) {
+      pk[i] = -p;
+      return p;
+    }
+  } else if (speed < -p * SWING_REARM) {
+    pk[i] = speed > SWING_MIN ? speed : 0;
+  }
+  return 0;
+}
 
 // Spring: 1.5 Hz natural frequency, damping ratio 0.42 -> one ~25 % overshoot, then rest.
 const OMEGA = 2 * Math.PI * 1.5;
@@ -44,6 +116,26 @@ interface SpringMesh {
   grid: Map<number, Int32Array>;
   reach0: number;
   maxAng: number;
+  family: { push: FoliageSwingSum; back: FoliageSwingSum } | null;
+  peak: Float32Array;
+}
+
+/** Spruce tiers: rings of boughs round a trunk, bent statelessly in the shader (wind.ts). Only
+ *  their touch is tracked here, to time the sound by how fast the body enters or leaves a ring. */
+interface BoughRings {
+  rx: Float32Array;
+  ry: Float32Array;
+  rz: Float32Array;
+  radius: Float32Array;
+  touch: Float32Array;
+  rate: Float32Array;
+  peak: Float32Array;
+  stamp: Uint32Array;
+  live: Int32Array;
+  liveCount: number;
+  next: Int32Array;
+  grid: Map<number, Int32Array>;
+  family: { push: FoliageSwingSum; back: FoliageSwingSum };
 }
 
 interface WindPushData {
@@ -63,6 +155,7 @@ const smoothstep = (e0: number, e1: number, x: number): number => {
 
 export class FoliageSprings {
   private readonly meshes: SpringMesh[] = [];
+  private readonly rings: BoughRings[] = [];
   private frame = 0;
 
   constructor(scene: THREE.Scene) {
@@ -73,9 +166,14 @@ export class FoliageSprings {
     scene.traverse((obj) => {
       if (!(obj instanceof THREE.InstancedMesh)) return;
       const push = (obj.material as THREE.Material).userData?.windPush as WindPushData | undefined;
-      if (!push || push.pushScale <= 0.001 || push.crownPivot === 'ring') return;
+      if (!push || push.pushScale <= 0.001) return;
       const geo = obj.geometry;
       const count = obj.count;
+      const familyName = SWING_FAMILY[obj.name];
+      if (push.crownPivot === 'ring') {
+        if (familyName) this.rings.push(buildRings(obj, push.anchorY, FOLIAGE_SWINGS[familyName]));
+        return;
+      }
       // The geometry owns the attribute (freed with it); reuse it if a previous controller made it.
       let attr = geo.getAttribute('aPushTilt') as THREE.InstancedBufferAttribute | undefined;
       if (!attr || attr.count < count) {
@@ -105,6 +203,8 @@ export class FoliageSprings {
         reach0: push.canopy ? 0.68 : push.radial ? 0.58 : 0.52,
         // Full tilt: grass ~50 deg, ferns ~32, bush sprigs ~23.
         maxAng: (push.canopy ? 0.4 : push.radial ? 0.55 : 0.87) * Math.min(push.pushScale, 1.15),
+        family: familyName ? FOLIAGE_SWINGS[familyName] : null,
+        peak: new Float32Array(count),
       };
       const buckets = new Map<number, number[]>();
       for (let i = 0; i < count; i++) {
@@ -129,12 +229,19 @@ export class FoliageSprings {
     for (const m of this.meshes) {
       for (let k = 0; k < m.awakeCount; k++) {
         const i = m.awake[k];
-        m.tx[i] = m.tz[i] = m.vx[i] = m.vz[i] = 0;
+        m.tx[i] = m.tz[i] = m.vx[i] = m.vz[i] = m.peak[i] = 0;
       }
       m.awakeCount = 0;
       (m.attr.array as Float32Array).fill(0);
       m.attr.clearUpdateRanges();
       m.attr.needsUpdate = true;
+    }
+    for (const r of this.rings) {
+      for (let k = 0; k < r.liveCount; k++) {
+        const i = r.live[k];
+        r.touch[i] = r.rate[i] = r.peak[i] = 0;
+      }
+      r.liveCount = 0;
     }
   }
 
@@ -142,6 +249,7 @@ export class FoliageSprings {
   dispose(): void {
     this.reset();
     this.meshes.length = 0;
+    this.rings.length = 0;
   }
 
   step(dt: number): void {
@@ -250,6 +358,12 @@ export class FoliageSprings {
         }
         const restNow = gx === 0 && gz === 0 && tx * tx + tz * tz < REST_EPS * REST_EPS && vx * vx + vz * vz < 1e-6;
         if (restNow) tx = tz = vx = vz = 0;
+        if (m.family) {
+          const peak = trackPeak(m.peak, i, Math.sqrt(vx * vx + vz * vz));
+          // Still driven by the walker at its fastest: a push. Otherwise it swings home alone.
+          if (peak > 0) addSwing(amt > 1e-4 ? m.family.push : m.family.back, peak, rx, ry, rz);
+          if (restNow) m.peak[i] = 0;
+        }
         m.tx[i] = tx;
         m.tz[i] = tz;
         m.vx[i] = vx;
@@ -269,5 +383,109 @@ export class FoliageSprings {
         m.attr.needsUpdate = true;
       }
     }
+
+    // Spruce rings (centres up to ~1.5 m + reach outside the spring query, hence 2 m more): the
+    // shader bends boughs within reach of the body segment, at body level. A ring
+    // is touched while the segment is inside its disc; its swing speed is the rate that touch changes.
+    const kRate = 1 - Math.exp(-dt / BOUGH_SMOOTH);
+    for (const r of this.rings) {
+      let n = 0;
+      for (let k = 0; k < r.liveCount; k++) {
+        const i = r.live[k];
+        if (r.stamp[i] !== frame) {
+          r.stamp[i] = frame;
+          r.next[n++] = i;
+        }
+      }
+      for (let ix = ix0 - 4; ix <= ix1 + 4; ix++) {
+        for (let iz = iz0 - 4; iz <= iz1 + 4; iz++) {
+          const bucket = r.grid.get(cellKey(ix, iz));
+          if (!bucket) continue;
+          for (let b = 0; b < bucket.length; b++) {
+            const i = bucket[b];
+            if (r.stamp[i] !== frame) {
+              r.stamp[i] = frame;
+              r.next[n++] = i;
+            }
+          }
+        }
+      }
+      let live = 0;
+      for (let k = 0; k < n; k++) {
+        const i = r.next[k];
+        const rx = r.rx[i];
+        const rz = r.rz[i];
+        const ry = r.ry[i];
+        const along = Math.min(1, Math.max(0, ((rx - ax) * abx + (rz - az) * abz) / segLen2));
+        const dx = rx - (ax + abx * along);
+        const dz = rz - (az + abz * along);
+        const reach = 0.68 * (1 - 0.35 * along);
+        const dist = Math.sqrt(dx * dx + dz * dz);
+        const outside = Math.max(0, dist - r.radius[i]);
+        const touch =
+          (1 - smoothstep(0, reach, outside)) *
+          smoothstep(feetY - 0.2, feetY + 0.02, ry) *
+          (1 - smoothstep(feetY + 0.56, feetY + 0.86, ry));
+        const rate = r.rate[i] + (((touch - r.touch[i]) / dt) * BOUGH_SPEED - r.rate[i]) * kRate;
+        r.touch[i] = touch;
+        r.rate[i] = rate;
+        const peak = trackPeak(r.peak, i, Math.abs(rate));
+        if (peak > 0) {
+          // Heard where the body meets the boughs: the ring's point nearest the walker.
+          const k = Math.min(r.radius[i], dist) / Math.max(dist, 1e-4);
+          addSwing(rate > 0 ? r.family.push : r.family.back, peak, rx - dx * k, ry, rz - dz * k);
+        }
+        if (touch > 1e-4 || Math.abs(rate) > 1e-3) r.live[live++] = i;
+        else r.touch[i] = r.rate[i] = r.peak[i] = 0;
+      }
+      r.liveCount = live;
+    }
   }
+}
+
+function buildRings(
+  obj: THREE.InstancedMesh,
+  anchorY: number,
+  family: { push: FoliageSwingSum; back: FoliageSwingSum },
+): BoughRings {
+  const count = obj.count;
+  obj.geometry.computeBoundingBox();
+  const bb = obj.geometry.boundingBox!;
+  const geoR = Math.max(-bb.min.x, bb.max.x, -bb.min.z, bb.max.z);
+  const inst = new THREE.Matrix4();
+  const world = new THREE.Matrix4();
+  const p = new THREE.Vector3();
+  const r: BoughRings = {
+    rx: new Float32Array(count),
+    ry: new Float32Array(count),
+    rz: new Float32Array(count),
+    radius: new Float32Array(count),
+    touch: new Float32Array(count),
+    rate: new Float32Array(count),
+    peak: new Float32Array(count),
+    stamp: new Uint32Array(count),
+    live: new Int32Array(count),
+    liveCount: 0,
+    next: new Int32Array(count),
+    grid: new Map(),
+    family,
+  };
+  const buckets = new Map<number, number[]>();
+  for (let i = 0; i < count; i++) {
+    obj.getMatrixAt(i, inst);
+    world.multiplyMatrices(obj.matrixWorld, inst);
+    p.set(0, anchorY, 0).applyMatrix4(world);
+    r.rx[i] = p.x;
+    r.ry[i] = p.y;
+    r.rz[i] = p.z;
+    const e = world.elements;
+    // Horizontal scale of the ring: length of the instance's x axis in the ground plane.
+    r.radius[i] = geoR * Math.sqrt(e[0] * e[0] + e[2] * e[2]);
+    const key = cellKey(Math.floor(p.x / CELL), Math.floor(p.z / CELL));
+    let b = buckets.get(key);
+    if (!b) buckets.set(key, (b = []));
+    b.push(i);
+  }
+  for (const [key, list] of buckets) r.grid.set(key, Int32Array.from(list));
+  return r;
 }

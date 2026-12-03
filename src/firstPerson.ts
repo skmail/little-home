@@ -24,7 +24,6 @@ export interface FirstPersonHandle {
   update: (dt: number) => void;
   reset: () => void;
   isPointerLocked: () => boolean;
-  getFoliageContact: () => FoliageBrushContact;
   getState: () => {
     x: number;
     y: number;
@@ -1115,7 +1114,6 @@ export function createFirstPersonController(
     },
     reset,
     isPointerLocked: () => pointerLocked,
-    getFoliageContact: () => foliageContact,
     getState: () => ({
       x: +feetPos.x.toFixed(4),
       y: +feetPos.y.toFixed(4),

@@ -1034,7 +1034,7 @@ function frame(now: number) {
   if (spatialAudio) {
     spatialAudio.update(built.camera, now * 0.001, dt, built.getNightBlend());
     if (firstPerson && !isCapture) {
-      spatialAudio.updateFoliageBrush(firstPerson.getFoliageContact(), now * 0.001, dt);
+      spatialAudio.updateFoliageBrush(now * 0.001);
     }
   }
   if (cozyMusic) {

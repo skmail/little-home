@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import { LAYOUT } from './layout';
 import type { ControlMode, SceneVariant } from './params';
 import { WIND_UNIFORMS } from './wind';
-import type { FoliageBrushContact } from '../firstPerson';
+import { FOLIAGE_SWINGS, type FoliageSwingSum } from '../foliageSprings';
+import { FOLIAGE_FAMILIES, FOLIAGE_VARIANTS, renderFoliageEvent, type FoliageFamily, type FoliagePhase } from './foliageFoley';
 import {
   float32ToMonoAudioBuffer,
   float32ToStereoAudioBuffer,
@@ -38,8 +39,8 @@ export interface SpatialAudioSystem {
   getContext: () => AudioContext | null;
   /** `nightBlend` is the scene's 0 (day) .. 1 (night) blend, so audio follows the visual transition. */
   update: (camera: THREE.Camera, time: number, dt: number, nightBlend: number) => void;
-  /** First-person walker foliage push-through foley (per botanical type: grass, fern, flower, reed, bush, pine). */
-  updateFoliageBrush: (contact: FoliageBrushContact, time: number, dt: number) => void;
+  /** First-person walker: plays each plant's own swing (FOLIAGE_SWINGS), panned to the plant. */
+  updateFoliageBrush: (time: number) => void;
   dispose: () => void;
 }
 
@@ -87,6 +88,15 @@ function hydrateAcousticBuffers(ctx: AudioContext, raw: PrebakedAudioRaw): Acous
     crackleNoise: float32ToMonoAudioBuffer(ctx, raw.crackleNoise, sr),
   };
 }
+
+// Plant rustle mix: ambient, never dominant (user, 2026-12-03). Measured in its own band (1.5-5 kHz)
+// a walk through dense grass lifts the master ~2 dB: just under the bed, never on top of it;
+// kinds differ in texture, so levels only even out their loudness. Gap: how often one family may
+// start a voice; a voice lasts ~0.6 s, so two or three overlap into one continuous sweep.
+const RUSTLE_GAIN: Record<FoliageFamily, number> = { grass: 0.04, fern: 0.05, bush: 0.05, broadleaf: 0.06, spruce: 0.05 };
+const RUSTLE_GAP: Record<FoliageFamily, number> = { grass: 0.24, fern: 0.28, bush: 0.26, broadleaf: 0.3, spruce: 0.28 };
+const RUSTLE_REF_SPEED = 3.8;
+const RUSTLE_MAX_VOICES = 12;
 
 export function createSpatialAudio(
   variant: SceneVariant = 'classic',
@@ -144,19 +154,16 @@ export function createSpatialAudio(
   let birdForestSpatial: SpatialSource | null = null;
   let birdCastleSpatial: SpatialSource | null = null;
 
-  // First-person discrete granular botanical contact foley (ZERO continuous noise loops!)
-  interface FoliageFoleyBuffers {
-    softLeaf: AudioBuffer;
-    dryNeedle: AudioBuffer;
-    frondSwipe: AudioBuffer;
-    reedFiber: AudioBuffer;
-  }
+  // First-person plant rustle: synthesised swing events (foliageFoley.ts), one bank baked at start.
   let foliageBus: GainNode | null = null;
-  let foliageFoleyBufs: FoliageFoleyBuffers | null = null;
-  const foliageDistAccum = { grass: 0, fern: 0, flower: 0, reed: 0, bush: 0, pine: 0 };
-  const foliagePrevContact = { grass: 0, fern: 0, flower: 0, reed: 0, bush: 0, pine: 0 };
-  const foliageCooldown = { grass: 0, fern: 0, flower: 0, reed: 0, bush: 0, pine: 0 };
-  let panSideToggle = 1;
+  let rustleBank: Record<FoliageFamily, Record<FoliagePhase, AudioBuffer[]>> | null = null;
+  // Per family: when a voice may next start, the swings merged while it waits, and the last variant.
+  const rustleNext = Object.fromEntries(FOLIAGE_FAMILIES.map((f) => [f, 0])) as Record<FoliageFamily, number>;
+  const rustleLast = Object.fromEntries(FOLIAGE_FAMILIES.map((f) => [f, -1])) as Record<FoliageFamily, number>;
+  const rustlePending = Object.fromEntries(
+    FOLIAGE_FAMILIES.map((f) => [f, { push: { n: 0, e: 0, max: 0, x: 0, y: 0, z: 0 }, back: { n: 0, e: 0, max: 0, x: 0, y: 0, z: 0 } }]),
+  ) as Record<FoliageFamily, { push: FoliageSwingSum; back: FoliageSwingSum }>;
+  let rustleVoices = 0;
 
   // Event timers (anchored cleanly to actual `time` on first active update frame!)
   let timersPrimed = false;
@@ -315,58 +322,6 @@ export function createSpatialAudio(
       osc.start(now);
       osc.stop(now + 0.36);
     }
-  }
-
-  /** Synthesizes a subtle, warm wooden tree-bough sway creak + soft leafy rustle puff (audible up close in the trees!). */
-  function triggerTreeBoughCreak(audioCtx: AudioContext, dest: AudioNode, leafBuf: AudioBuffer) {
-    const now = audioCtx.currentTime;
-    // 1. Mellow low timber flex groan (78–145 Hz damped wood body resonance)
-    const dur = 0.42 + nextRand() * 0.36;
-    const baseF = 82 + nextRand() * 58;
-    const osc = audioCtx.createOscillator();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(baseF, now);
-    osc.frequency.exponentialRampToValueAtTime(baseF * (0.76 + nextRand() * 0.14), now + dur);
-
-    // Subtle bark stick-slip micro-shudder
-    const vib = audioCtx.createOscillator();
-    vib.type = 'sine';
-    vib.frequency.value = 18 + nextRand() * 14;
-    const vibG = audioCtx.createGain();
-    vibG.gain.value = 4.5;
-    vib.connect(vibG);
-    vibG.connect(osc.frequency);
-
-    const woodRes = audioCtx.createBiquadFilter();
-    woodRes.type = 'bandpass';
-    woodRes.frequency.value = 195 + nextRand() * 110;
-    woodRes.Q.value = 3.0;
-
-    const cg = audioCtx.createGain();
-    cg.gain.setValueAtTime(0.0001, now);
-    cg.gain.linearRampToValueAtTime(0.075 + nextRand() * 0.035, now + dur * 0.28);
-    cg.gain.exponentialRampToValueAtTime(0.0001, now + dur);
-
-    osc.connect(woodRes);
-    woodRes.connect(cg);
-    cg.connect(dest);
-    osc.start(now);
-    vib.start(now);
-    osc.stop(now + dur + 0.04);
-    vib.stop(now + dur + 0.04);
-
-    // 2. Accompanied by a brief localized canopy leaf-flutter wave right overhead
-    const lSrc = audioCtx.createBufferSource();
-    lSrc.buffer = leafBuf;
-    const lDur = 0.55 + nextRand() * 0.45;
-    const lg = audioCtx.createGain();
-    lg.gain.setValueAtTime(0.0001, now);
-    lg.gain.linearRampToValueAtTime(0.18, now + lDur * 0.35);
-    lg.gain.exponentialRampToValueAtTime(0.0001, now + lDur);
-    lSrc.connect(lg);
-    lg.connect(dest);
-    lSrc.start(now, nextRand() * 4.5);
-    lSrc.stop(now + lDur + 0.04);
   }
 
   /** Synthesizes a cozy, warm hearth wood-fire snap/crackle. */
@@ -954,7 +909,15 @@ export function createSpatialAudio(
       nightGain: 0, // roosting
     });
 
-    // --- 9. FIRST-PERSON DISCRETE GRANULAR BOTANICAL CONTACT FOLEY (ZERO continuous noise loops!) ---
+    // Plant rustle bank: 5 families x push/back x 6 variants, ~60 ms to bake. Groves use it too.
+    const sr = audioCtx.sampleRate;
+    const bakePhase = (fam: FoliageFamily, ph: FoliagePhase) =>
+      Array.from({ length: FOLIAGE_VARIANTS }, (_, v) => float32ToMonoAudioBuffer(audioCtx, renderFoliageEvent(fam, ph, v + 1, sr), sr));
+    rustleBank = Object.fromEntries(
+      FOLIAGE_FAMILIES.map((f) => [f, { push: bakePhase(f, 'push'), back: bakePhase(f, 'back') }]),
+    ) as Record<FoliageFamily, Record<FoliagePhase, AudioBuffer[]>>;
+
+    // --- 9. FIRST-PERSON FOLEY BUS (plant rustle, wading) ---
     if (isWalker && dryBus && wetBus) {
       foliageBus = audioCtx.createGain();
       foliageBus.gain.value = 1.0;
@@ -974,59 +937,6 @@ export function createSpatialAudio(
       foleyWarmLP.connect(folWet);
       folWet.connect(wetBus);
 
-      // Synthesize 4 tiny physical micro-grain impulse buffers once (< 2ms CPU) so every plant type
-      // plays realistic discrete leaf/frond/needle/stalk contact gestures instead of filtered noise!
-      const sr = audioCtx.sampleRate;
-      const fRng = makeRng(81923);
-
-      const bakeGranularBuf = (
-        durSec: number,
-        grainCount: number,
-        minMs: number,
-        maxMs: number,
-        lpAlpha: number,
-        hpAlpha: number,
-        rippleHz: number
-      ): AudioBuffer => {
-        const len = Math.max(256, Math.floor(sr * durSec));
-        const data = new Float32Array(len);
-        for (let g = 0; g < grainCount; g++) {
-          const gLen = Math.floor(sr * (minMs + fRng() * (maxMs - minMs)) * 0.001);
-          const start = Math.floor(fRng() * Math.max(1, len - gLen - 1));
-          const amp = 0.35 + fRng() * 0.65;
-          const ripplePhase = fRng() * Math.PI * 2;
-          let lp = 0;
-          let prev = 0;
-          let hp = 0;
-          for (let i = 0; i < gLen; i++) {
-            const u = i / gLen;
-            // Asymmetric tactile rub envelope: crisp 20% attack, smooth natural 80% tail
-            const env = u < 0.2 ? Math.sin((u / 0.2) * Math.PI * 0.5) : Math.pow(1 - (u - 0.2) / 0.8, 1.65);
-            const raw = fRng() * 2 - 1;
-            lp += (raw - lp) * lpAlpha;
-            hp = hpAlpha * (hp + lp - prev);
-            prev = lp;
-            const rip = rippleHz > 0 ? (0.55 + 0.45 * Math.sin((i / sr) * rippleHz * Math.PI * 2 + ripplePhase)) : 1.0;
-            data[start + i] += hp * env * amp * rip;
-          }
-        }
-        let peak = 0.001;
-        for (let i = 0; i < len; i++) peak = Math.max(peak, Math.abs(data[i]));
-        const norm = 0.85 / peak;
-        for (let i = 0; i < len; i++) data[i] *= norm;
-        return float32ToMonoAudioBuffer(audioCtx, data, sr);
-      };
-
-      foliageFoleyBufs = {
-        // Soft overlapping individual leaf-on-leaf & leaf-on-fabric rubs (discrete 14–36ms rubs!)
-        softLeaf: bakeGranularBuf(1.1, 46, 14, 36, 0.28, 0.86, 0),
-        // Stiff dry spruce needle scratches (tight 5–13ms micro-bristles with real gaps between needles!)
-        dryNeedle: bakeGranularBuf(1.0, 62, 5, 13, 0.46, 0.90, 0),
-        // Serrated woodland fern frond dragging across clothing (amplitude-rippled at 36 Hz like pinnae leaflets!)
-        frondSwipe: bakeGranularBuf(1.0, 26, 38, 82, 0.22, 0.82, 36),
-        // Dry hollow riverbank reed/sedge blades rasping together
-        reedFiber: bakeGranularBuf(1.0, 34, 18, 48, 0.34, 0.88, 22),
-      };
     }
   }
 
@@ -1219,8 +1129,8 @@ export function createSpatialAudio(
     if (castleWindGain) {
       castleWindGain.gain.setTargetAtTime(0.02 + peakGust * 0.18, now, 0.30);
     }
-    // Occasional subtle wooden tree-bough sway creak + canopy leaf flutter in the grove nearest the camera!
-    if (treeGroves.length > 0 && buffers && time >= nextTreeCreak) {
+    // Now and then the nearest grove's boughs swing home in the gust: a soft, distance-filtered swish.
+    if (treeGroves.length > 0 && rustleBank && time >= nextTreeCreak) {
       let nearest = treeGroves[0];
       let bestD = camPos.distanceTo(nearest.spatial.pos);
       for (let g = 1; g < treeGroves.length; g++) {
@@ -1228,7 +1138,8 @@ export function createSpatialAudio(
         if (d < bestD) { bestD = d; nearest = treeGroves[g]; }
       }
       if (bestD < 14.0) {
-        triggerTreeBoughCreak(ctx, nearest.spatial.clarityLP, buffers.leafRustle);
+        const fam: FoliageFamily = nearest.pineMix >= nearest.leafMix ? 'spruce' : 'broadleaf';
+        playRustle(fam, 'back', 0.03 + 0.06 * peakGust, nearest.spatial.clarityLP, null);
       }
       nextTreeCreak = time + 2.4 + nextRand() * 3.8;
     }
@@ -1303,218 +1214,78 @@ export function createSpatialAudio(
   }
 
   /**
-   * Plays a discrete, realistic physical botanical contact gesture (zero continuous noise hiss!).
-   * Each plant type triggers short micro-enveloped physical gestures (clustered leaf rubs, serrated frond
-   * swipes + spring-back flick, dry hollow reed knocks, bouncy spruce bough flex + needle ticks, silky grass swish).
+   * Starts one rustle voice: a random variant (never the last one twice), pitched ±7 % for leaf size.
+   * `at` places it at the plant with an HRTF panner; null plays it into `dest` as it is (grove chain).
    */
-  function triggerFoliageGesture(
-    kind: 'grass' | 'fern' | 'flower' | 'reed' | 'bush' | 'pine',
-    strength: number,
-    speedNorm: number
-  ): void {
-    if (!ctx || !foliageBus || !foliageFoleyBufs || !buffers) return;
+  function playRustle(fam: FoliageFamily, phase: FoliagePhase, gain: number, dest: AudioNode, at: FoliageSwingSum | null): void {
+    if (!ctx || !rustleBank || rustleVoices >= RUSTLE_MAX_VOICES) return;
+    const bank = rustleBank[fam][phase];
+    let v = Math.floor(nextRand() * bank.length);
+    if (v === rustleLast[fam]) v = (v + 1) % bank.length;
+    rustleLast[fam] = v;
     const t0 = ctx.currentTime;
-    panSideToggle = -panSideToggle;
-    const pan = ctx.createStereoPanner();
-    pan.pan.value = panSideToggle * (0.18 + nextRand() * 0.34);
-    pan.connect(foliageBus);
-
-    const amp = Math.max(0.05, Math.min(1.0, strength));
-
-    // Helper: schedules one sculpted micro-enveloped grain burst from a pre-baked botanical buffer
-    const scheduleGrain = (
-      buf: AudioBuffer,
-      delay: number,
-      dur: number,
-      rate: number,
-      freqStart: number,
-      freqEnd: number,
-      q: number,
-      gainPeak: number
-    ) => {
-      if (!ctx) return;
-      const src = ctx.createBufferSource();
-      src.buffer = buf;
-      src.playbackRate.value = rate;
-      const bp = ctx.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.Q.value = q;
-      bp.frequency.setValueAtTime(freqStart, t0 + delay);
-      bp.frequency.exponentialRampToValueAtTime(Math.max(120, freqEnd), t0 + delay + dur);
-      const env = ctx.createGain();
-      const atk = Math.min(0.025, dur * 0.24);
-      env.gain.setValueAtTime(0.0001, t0 + delay);
-      env.gain.linearRampToValueAtTime(gainPeak, t0 + delay + atk);
-      env.gain.exponentialRampToValueAtTime(0.0001, t0 + delay + dur);
-      src.connect(bp);
-      bp.connect(env);
-      env.connect(pan);
-      const off = nextRand() * Math.max(0.04, buf.duration - dur * rate - 0.04);
-      src.start(t0 + delay, off, dur + 0.02);
-    };
-
-    if (kind === 'grass') {
-      // Silky rhythmic ankle-level grass blade swish (two short staggered blade brushes!)
-      const baseF = 1850 + nextRand() * 480 + speedNorm * 320;
-      scheduleGrain(foliageFoleyBufs.softLeaf, 0.0, 0.095, 1.15 + nextRand() * 0.22, baseF, baseF * 0.62, 1.6, 0.16 * amp);
-      scheduleGrain(foliageFoleyBufs.softLeaf, 0.052, 0.075, 1.28 + nextRand() * 0.20, baseF * 1.12, baseF * 0.72, 1.9, 0.10 * amp);
-    } else if (kind === 'fern') {
-      // Wide leathery serrated frond dragging past + elastic spring-back flick 85ms later!
-      const f0 = 1220 + nextRand() * 260;
-      scheduleGrain(foliageFoleyBufs.frondSwipe, 0.0, 0.155, 0.92 + nextRand() * 0.18, f0, f0 * 0.48, 1.5, 0.26 * amp);
-      // Soft rebound frond flick as it springs back upright behind you
-      scheduleGrain(foliageFoleyBufs.softLeaf, 0.085 + nextRand() * 0.03, 0.085, 1.05 + nextRand() * 0.18, 920 + nextRand() * 220, 1480, 1.8, 0.15 * amp);
-    } else if (kind === 'flower') {
-      // Delicate dainty wildflower stem & petal tickle (2 tiny whisper-light dry-petal flicks)
-      scheduleGrain(foliageFoleyBufs.dryNeedle, 0.0, 0.048, 1.32 + nextRand() * 0.25, 2900 + nextRand() * 650, 2100, 2.4, 0.09 * amp);
-      if (nextRand() < 0.65) {
-        scheduleGrain(foliageFoleyBufs.softLeaf, 0.04 + nextRand() * 0.035, 0.052, 1.45 + nextRand() * 0.2, 3300 + nextRand() * 500, 2400, 2.2, 0.07 * amp);
-      }
-    } else if (kind === 'reed') {
-      // Dry riverbank sedge rasp + unmistakable hollow woody cattail-stalk clacks!
-      scheduleGrain(foliageFoleyBufs.reedFiber, 0.0, 0.115, 1.0 + nextRand() * 0.22, 1650 + nextRand() * 320, 1080, 2.1, 0.20 * amp);
-      const knocks = 2 + (nextRand() < 0.5 ? 1 : 0);
-      for (let i = 0; i < knocks; i++) {
-        const dtOff = 0.015 + i * (0.028 + nextRand() * 0.032);
-        const f = (i % 2 === 0 ? 780 : 1240) + nextRand() * 190;
-        const osc = ctx.createOscillator();
-        osc.type = 'triangle';
-        osc.frequency.setValueAtTime(f, t0 + dtOff);
-        osc.frequency.exponentialRampToValueAtTime(f * 0.68, t0 + dtOff + 0.038);
-        const bp = ctx.createBiquadFilter();
-        bp.type = 'bandpass';
-        bp.frequency.value = f;
-        bp.Q.value = 6.5;
-        const env = ctx.createGain();
-        env.gain.setValueAtTime(0.0001, t0 + dtOff);
-        env.gain.linearRampToValueAtTime(0.11 * amp, t0 + dtOff + 0.003);
-        env.gain.exponentialRampToValueAtTime(0.0001, t0 + dtOff + 0.046);
-        osc.connect(bp);
-        bp.connect(env);
-        env.connect(pan);
-        osc.start(t0 + dtOff);
-        osc.stop(t0 + dtOff + 0.055);
-      }
-    } else if (kind === 'bush') {
-      // Realistic leafy shrub push: 4-6 discrete overlapping individual leaf rubs + occasional crisp twig snap!
-      const leafCount = 4 + Math.floor(nextRand() * 3);
-      for (let i = 0; i < leafCount; i++) {
-        const dtOff = i * (0.028 + nextRand() * 0.026);
-        const dur = 0.042 + nextRand() * 0.036;
-        const f = 1050 + nextRand() * 1350;
-        scheduleGrain(
-          foliageFoleyBufs.softLeaf,
-          dtOff,
-          dur,
-          0.85 + nextRand() * 0.42,
-          f,
-          f * (0.72 + nextRand() * 0.38),
-          1.7 + nextRand() * 1.1,
-          (0.14 + nextRand() * 0.08) * amp
-        );
-      }
-      // Subtle woody twig flex/snap inside dense shrubbery
-      if (nextRand() < 0.45) {
-        const dtOff = 0.035 + nextRand() * 0.06;
-        const src = ctx.createBufferSource();
-        src.buffer = buffers.crackleNoise;
-        src.playbackRate.value = 0.85 + nextRand() * 0.45;
-        const bp = ctx.createBiquadFilter();
-        bp.type = 'bandpass';
-        bp.frequency.value = 1850 + nextRand() * 750;
-        bp.Q.value = 3.2;
-        const env = ctx.createGain();
-        env.gain.setValueAtTime(0.0001, t0 + dtOff);
-        env.gain.linearRampToValueAtTime(0.16 * amp, t0 + dtOff + 0.003);
-        env.gain.exponentialRampToValueAtTime(0.0001, t0 + dtOff + 0.032);
-        src.connect(bp);
-        bp.connect(env);
-        env.connect(pan);
-        src.start(t0 + dtOff, nextRand() * Math.max(0.05, buffers.crackleNoise.duration - 0.08), 0.04);
-      }
+    const src = ctx.createBufferSource();
+    src.buffer = bank[v];
+    src.playbackRate.value = 0.93 + nextRand() * 0.14;
+    const g = ctx.createGain();
+    g.gain.value = gain;
+    src.connect(g);
+    let panner: PannerNode | null = null;
+    if (at) {
+      panner = ctx.createPanner();
+      panner.panningModel = 'HRTF';
+      panner.distanceModel = 'inverse';
+      panner.refDistance = 1;
+      panner.rolloffFactor = 1;
+      panner.positionX.value = at.x / at.e;
+      panner.positionY.value = at.y / at.e;
+      panner.positionZ.value = at.z / at.e;
+      g.connect(panner);
+      panner.connect(dest);
     } else {
-      // Spruce/pine bough push: warm bouncy woody branch flex + 4-5 crisp dry evergreen needle bristles!
-      const osc = ctx.createOscillator();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(195 + nextRand() * 48, t0);
-      osc.frequency.exponentialRampToValueAtTime(118, t0 + 0.11);
-      const bEnv = ctx.createGain();
-      bEnv.gain.setValueAtTime(0.0001, t0);
-      bEnv.gain.linearRampToValueAtTime(0.095 * amp, t0 + 0.012);
-      bEnv.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.13);
-      osc.connect(bEnv);
-      bEnv.connect(pan);
-      osc.start(t0);
-      osc.stop(t0 + 0.14);
-
-      const needleCount = 4 + Math.floor(nextRand() * 3);
-      for (let i = 0; i < needleCount; i++) {
-        const dtOff = i * (0.024 + nextRand() * 0.022);
-        const dur = 0.028 + nextRand() * 0.026;
-        const f = 2150 + nextRand() * 1450;
-        scheduleGrain(
-          foliageFoleyBufs.dryNeedle,
-          dtOff,
-          dur,
-          1.05 + nextRand() * 0.35,
-          f,
-          f * 0.78,
-          2.2,
-          (0.13 + nextRand() * 0.07) * amp
-        );
-      }
+      g.connect(dest);
     }
+    rustleVoices++;
+    src.onended = () => {
+      rustleVoices--;
+      src.disconnect();
+      g.disconnect();
+      panner?.disconnect();
+    };
+    src.start(t0);
   }
 
-  function updateFoliageBrush(contact: FoliageBrushContact, time: number, dt: number): void {
-    if (!started || !ctx || ctx.state !== 'running' || muted || !foliageFoleyBufs) return;
-    const safeDt = Math.min(0.05, Math.max(0, dt));
-    const spd = contact.speed;
-    if (spd < 0.07) {
-      // Standing still -> zero triggers, instant clean silence!
-      foliagePrevContact.grass = contact.grass;
-      foliagePrevContact.fern = contact.fern;
-      foliagePrevContact.flower = contact.flower;
-      foliagePrevContact.reed = contact.reed;
-      foliagePrevContact.bush = contact.bush;
-      foliagePrevContact.pine = contact.pine;
-      return;
+  /**
+   * Drains the plants' swing events. Each family speaks at most once per RUSTLE_GAP; swings that
+   * land while it waits are merged (energy summed, position energy-weighted) into the next voice,
+   * so a bush of many sprigs is one rustle, louder, not a burst of copies.
+   */
+  function updateFoliageBrush(time: number): void {
+    const live = started && ctx && ctx.state === 'running' && !muted && foliageBus && rustleBank;
+    for (const fam of FOLIAGE_FAMILIES) {
+      const src = FOLIAGE_SWINGS[fam];
+      const pend = rustlePending[fam];
+      for (const ph of ['push', 'back'] as const) {
+        const a = src[ph];
+        if (live && a.n > 0) {
+          const b = pend[ph];
+          b.n += a.n; b.e += a.e; b.x += a.x; b.y += a.y; b.z += a.z;
+          if (a.max > b.max) b.max = a.max;
+        }
+        a.n = a.e = a.max = a.x = a.y = a.z = 0;
+      }
+      if (!live || time < rustleNext[fam]) continue;
+      // A push and a return in the same window: the push speaks (it is the louder, driven swing).
+      const ph: FoliagePhase = pend.push.n > 0 ? 'push' : 'back';
+      const p = pend[ph];
+      if (p.n === 0) continue;
+      // Loudness from the merged swing energy, soft-saturating: one grass blade at full swing
+      // (~4.5 rad/s) is ~0.7, a crowd of them approaches 1. A return swing is half of that.
+      const level = (1 - Math.exp(-Math.sqrt(p.e) / RUSTLE_REF_SPEED)) * (ph === 'push' ? 1 : 0.5);
+      playRustle(fam, ph, RUSTLE_GAIN[fam] * level, foliageBus!, p);
+      rustleNext[fam] = time + RUSTLE_GAP[fam] * (0.85 + 0.3 * nextRand());
+      for (const q of [pend.push, pend.back]) q.n = q.e = q.max = q.x = q.y = q.z = 0;
     }
-
-    const speedNorm = Math.min(1.4, spd / 1.45);
-    const stepDist = spd * safeDt;
-
-    // Distance-driven discrete contact triggers (each plant fires naturally per distance brushed + on fresh entry!)
-    const checkKind = (
-      kind: 'grass' | 'fern' | 'flower' | 'reed' | 'bush' | 'pine',
-      val: number,
-      strideMeters: number,
-      minCooldown: number,
-      threshold: number
-    ) => {
-      const prev = foliagePrevContact[kind];
-      foliagePrevContact[kind] = val;
-      if (val < threshold) {
-        foliageDistAccum[kind] = Math.max(0, foliageDistAccum[kind] - safeDt * 0.5);
-        return;
-      }
-      // Fresh entry into a plant triggers an immediate physical brush gesture!
-      const justEntered = prev < threshold * 0.65 && val >= threshold;
-      foliageDistAccum[kind] += stepDist * (0.65 + 0.55 * val);
-      if ((justEntered || foliageDistAccum[kind] >= strideMeters) && time >= foliageCooldown[kind]) {
-        foliageDistAccum[kind] = 0;
-        foliageCooldown[kind] = time + minCooldown * (0.78 + nextRand() * 0.44);
-        const strength = Math.min(1.0, (0.35 + 0.65 * val) * (0.45 + 0.55 * speedNorm));
-        triggerFoliageGesture(kind, strength, speedNorm);
-      }
-    };
-
-    checkKind('grass',  contact.grass,  0.46, 0.24, 0.16);
-    checkKind('fern',   contact.fern,   0.42, 0.26, 0.18);
-    checkKind('flower', contact.flower, 0.52, 0.30, 0.22);
-    checkKind('reed',   contact.reed,   0.38, 0.24, 0.16);
-    checkKind('bush',   contact.bush,   0.36, 0.22, 0.18);
-    checkKind('pine',   contact.pine,   0.40, 0.26, 0.18);
   }
 
   function dispose(): void {
@@ -1526,7 +1297,7 @@ export function createSpatialAudio(
     sources.length = 0;
     treeGroves.length = 0;
     sheepPastures.length = 0;
-    foliageFoleyBufs = null;
+    rustleBank = null;
     foliageBus = null;
     if (ctx) {
       void ctx.close();

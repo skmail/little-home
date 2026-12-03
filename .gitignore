@@ -39,3 +39,10 @@ scratch/audio_mix_*.json
 # 120 fps probe output (local only): builds and per-mesh dumps; the dated baseline stays
 scratch/perf/dist_*/
 scratch/perf/drill_*.json
+
+# Foliage rustle probe output (local only): builds, probe app copy, staged copies, recordings
+scratch/foley/dist_*/
+scratch/foley/probe_app/
+scratch/foley/stage/
+scratch/foley/wav/
+scratch/foley/listen*/
