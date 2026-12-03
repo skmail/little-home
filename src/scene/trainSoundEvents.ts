@@ -10,8 +10,12 @@
 export const TRAIN_EVENT = {
   /** One exhaust beat at the chimney. `a` = beat number within the wheel turn (0..3). */
   chuff: 0,
-  /** One axle over a rail joint, at the joint. `a` = car index. */
+  /** One axle over a rail joint, at the joint. `a` = what carries the rails there (TRACK_DECK). */
   clack: 1,
+  /** One blow of the whistle, at the chimney. */
+  whistle: 2,
+  /** The side rods tapping their crank pins as the load reverses, at the chimney. */
+  clank: 3,
 } as const;
 
 /** Floats per event: kind, ago, x, y, z, a. */
@@ -23,6 +27,14 @@ export const TRAIN_SOUND = {
   stackX: 0,
   stackY: 0,
   stackZ: 0,
+  /** 0..1: how far the chimney is inside the tunnel (eased), for muffling and boom. */
+  tunnel: 0,
+  /** 0..1: how hard the tightest-curving car is pressed into its curve; 0 on easy track. */
+  squeal: 0,
+  /** That car's centre (world). */
+  squealX: 0,
+  squealY: 0,
+  squealZ: 0,
   n: 0,
   ev: new Float32Array(CAP * STRIDE),
 };

@@ -4,7 +4,20 @@ import type { ControlMode, SceneVariant } from './params';
 import { WIND_UNIFORMS } from './wind';
 import { FOLIAGE_SWINGS, clearSwingSum, emptyFamilySwings, type FamilySwings, type FoliageSwingSum } from '../foliageSprings';
 import { FOLIAGE_FAMILIES, FOLIAGE_VARIANTS, renderFoliageEvent, type FoliageFamily, type FoliagePhase } from './foliageFoley';
-import { CHUFF_VARIANTS, CLACK_VARIANTS, renderChuff, renderRailClack } from './trainFoley';
+import {
+  CHUFF_VARIANTS,
+  CLACK_DECKS,
+  CLACK_VARIANTS,
+  CLANK_VARIANTS,
+  SQUEAK_VARIANTS,
+  WHISTLE_VARIANTS,
+  renderChuff,
+  renderRailClack,
+  renderRodClank,
+  renderSqueak,
+  renderWhistle,
+} from './trainFoley';
+import { TRACK_DECK } from './trainTrack';
 import { TRAIN_EVENT, TRAIN_EVENT_STRIDE, TRAIN_SOUND } from './trainSoundEvents';
 import {
   float32ToMonoAudioBuffer,
@@ -107,7 +120,18 @@ const RUSTLE_BACK_TRAVEL = 0.3;
 // beat of one wheel turn (two cylinders, valves never set quite evenly): chuff-chuff-chuff-chuff.
 const CHUFF_GAIN = 0.68;
 const CHUFF_BEAT_LEVEL = [1, 0.8, 0.93, 0.74];
-const CLACK_GAIN = 0.32;
+const CLACK_GAIN = 0.22;
+const WHISTLE_GAIN = 0.3;
+const CLANK_GAIN = 0.07;
+const SQUEAK_GAIN = 0.05;
+// Squeaks per second at full curve pressure; each car in a tight curve squeaks now and then.
+const SQUEAK_RATE = 1.6;
+// In the tunnel the chimney is heard through rock and out of the portals: the top closes to this
+// and the bore's air boom (a peak at the chuff's body) and its echo come up.
+const TUNNEL_TOP_HZ = 750;
+const TUNNEL_BOOM_DB = 7;
+const TUNNEL_BOOM_HZ = 180;
+const TUNNEL_WET = 0.6;
 // Events are scheduled this far ahead, minus how long ago in the frame they happened, so they
 // keep their spacing; the train's step is clamped to 50 ms, so this never clamps to "now".
 const TRAIN_LEAD_SEC = 0.06;
@@ -189,11 +213,25 @@ export function createSpatialAudio(
   // Steam train: one source rides the chimney (chuffs), clacks get a short-lived panner at the joint.
   let trainBus: GainNode | null = null;
   let locoSpatial: SpatialSource | null = null;
+  // Loco voices enter here, pass the tunnel colour, then the chimney source (air absorption, pan).
+  let locoIn: GainNode | null = null;
+  let locoTunnelLP: BiquadFilterNode | null = null;
+  let locoBoom: BiquadFilterNode | null = null;
+  let locoTunnelWet: GainNode | null = null;
+  // Clacks inside the bore share one boom and echo.
+  let tunnelClackBus: GainNode | null = null;
   const chuffBank: AudioBuffer[] = [];
-  const clackBank: AudioBuffer[] = [];
+  const clackBanks: AudioBuffer[][] = CLACK_DECKS.map(() => []);
+  const whistleBank: AudioBuffer[] = [];
+  const clankBank: AudioBuffer[] = [];
+  const squeakBank: AudioBuffer[] = [];
   let trainVoices = 0;
   let lastChuff = -1;
   let lastClack = -1;
+  let lastClank = -1;
+  let lastSqueak = -1;
+  let nextSqueakAt = 0;
+  const trainAt: [number, number, number, number] = [0, 0, 0, 0];
 
   // Event timers (anchored cleanly to actual `time` on first active update frame!)
   let timersPrimed = false;
@@ -1010,15 +1048,53 @@ export function createSpatialAudio(
       reverbSend: 0.22,
     });
     // makeSpatialSource feeds the shared dry bus; the train's own bus carries the joint voices.
-    // ~1.5 ms a sound: one per task so the first frames after start stay smooth.
+    locoIn = audioCtx.createGain();
+    locoTunnelLP = audioCtx.createBiquadFilter();
+    locoTunnelLP.type = 'lowpass';
+    locoTunnelLP.Q.value = 0.5;
+    locoTunnelLP.frequency.value = 20000;
+    locoBoom = audioCtx.createBiquadFilter();
+    locoBoom.type = 'peaking';
+    locoBoom.frequency.value = TUNNEL_BOOM_HZ;
+    locoBoom.Q.value = 0.9;
+    locoBoom.gain.value = 0;
+    locoTunnelWet = audioCtx.createGain();
+    locoTunnelWet.gain.value = 0;
+    locoIn.connect(locoTunnelLP);
+    locoTunnelLP.connect(locoBoom);
+    locoBoom.connect(locoSpatial.clarityLP);
+    // The bore's echo is taken after the panner, so it fades with distance like the dry sound.
+    locoSpatial.panner.connect(locoTunnelWet);
+    locoTunnelWet.connect(wetBus!);
+
+    tunnelClackBus = audioCtx.createGain();
+    const clackBoom = audioCtx.createBiquadFilter();
+    clackBoom.type = 'peaking';
+    clackBoom.frequency.value = TUNNEL_BOOM_HZ;
+    clackBoom.Q.value = 0.9;
+    clackBoom.gain.value = TUNNEL_BOOM_DB;
+    const clackTunnelWet = audioCtx.createGain();
+    clackTunnelWet.gain.value = TUNNEL_WET;
+    tunnelClackBus.connect(clackBoom);
+    clackBoom.connect(trainBus);
+    clackBoom.connect(clackTunnelWet);
+    clackTunnelWet.connect(wetBus!);
+
+    // ~1-5 ms a sound: one per task so the first frames after start stay smooth. What plays most
+    // often bakes first; the whistle is ~25 s away at the earliest.
     const sr = audioCtx.sampleRate;
+    const jobs: Array<() => void> = [];
+    for (let v = 0; v < CHUFF_VARIANTS; v++) jobs.push(() => chuffBank.push(float32ToMonoAudioBuffer(audioCtx, renderChuff(v + 1, sr), sr)));
+    for (let v = 0; v < CLACK_VARIANTS; v++) {
+      CLACK_DECKS.forEach((deck, d) => jobs.push(() => clackBanks[d].push(float32ToMonoAudioBuffer(audioCtx, renderRailClack(v + 1, deck, sr), sr))));
+    }
+    for (let v = 0; v < CLANK_VARIANTS; v++) jobs.push(() => clankBank.push(float32ToMonoAudioBuffer(audioCtx, renderRodClank(v + 1, sr), sr)));
+    for (let v = 0; v < SQUEAK_VARIANTS; v++) jobs.push(() => squeakBank.push(float32ToMonoAudioBuffer(audioCtx, renderSqueak(v + 1, sr), sr)));
+    for (let v = 0; v < WHISTLE_VARIANTS; v++) jobs.push(() => whistleBank.push(float32ToMonoAudioBuffer(audioCtx, renderWhistle(v + 1, sr), sr)));
     let job = 0;
     const bakeNext = () => {
-      if (disposed) return;
-      if (job < CHUFF_VARIANTS) chuffBank.push(float32ToMonoAudioBuffer(audioCtx, renderChuff(job + 1, sr), sr));
-      else if (job < CHUFF_VARIANTS + CLACK_VARIANTS) clackBank.push(float32ToMonoAudioBuffer(audioCtx, renderRailClack(job - CHUFF_VARIANTS + 1, sr), sr));
-      else return;
-      job++;
+      if (disposed || job >= jobs.length) return;
+      jobs[job++]();
       setTimeout(bakeNext, 0);
     };
     bakeNext();
@@ -1030,16 +1106,21 @@ export function createSpatialAudio(
     return v;
   }
 
-  /** Plays the train's events of this frame: chuffs into the chimney source, clacks at their joint. */
-  function drainTrain(now: number): void {
+  /** Plays the train's events of this frame: loco voices into the chimney source, clacks at their joint. */
+  function drainTrain(now: number, time: number): void {
     const n = TRAIN_SOUND.n;
     TRAIN_SOUND.n = 0;
-    if (!ctx || !trainBus || !locoSpatial) return;
+    if (!ctx || !trainBus || !locoSpatial || !locoIn || !tunnelClackBus) return;
     const loco = locoSpatial;
     loco.pos.set(TRAIN_SOUND.stackX, TRAIN_SOUND.stackY, TRAIN_SOUND.stackZ);
     loco.panner.positionX.setTargetAtTime(loco.pos.x, now, 0.03);
     loco.panner.positionY.setTargetAtTime(loco.pos.y, now, 0.03);
     loco.panner.positionZ.setTargetAtTime(loco.pos.z, now, 0.03);
+    const tun = TRAIN_SOUND.tunnel;
+    locoTunnelLP!.frequency.setTargetAtTime(20000 * Math.pow(TUNNEL_TOP_HZ / 20000, tun), now, 0.05);
+    locoBoom!.gain.setTargetAtTime(TUNNEL_BOOM_DB * tun, now, 0.05);
+    locoTunnelWet!.gain.setTargetAtTime(TUNNEL_WET * tun, now, 0.05);
+
     const ev = TRAIN_SOUND.ev;
     for (let i = 0; i < n; i++) {
       if (trainVoices >= TRAIN_MAX_VOICES) break;
@@ -1051,17 +1132,52 @@ export function createSpatialAudio(
       if (kind === TRAIN_EVENT.chuff) {
         if (chuffBank.length === 0) continue;
         lastChuff = pickVariant(chuffBank.length, lastChuff);
-        playTrainVoice(chuffBank[lastChuff], CHUFF_GAIN * CHUFF_BEAT_LEVEL[ev[o + 5] & 3], when, loco.clarityLP, null);
+        playTrainVoice(chuffBank[lastChuff], CHUFF_GAIN * CHUFF_BEAT_LEVEL[ev[o + 5] & 3], when, locoIn, null, false);
+      } else if (kind === TRAIN_EVENT.clank) {
+        if (clankBank.length === 0) continue;
+        lastClank = pickVariant(clankBank.length, lastClank);
+        playTrainVoice(clankBank[lastClank], CLANK_GAIN, when, locoIn, null, false);
+      } else if (kind === TRAIN_EVENT.whistle) {
+        if (whistleBank.length === 0) continue;
+        playTrainVoice(whistleBank[Math.floor(nextRand() * whistleBank.length)], WHISTLE_GAIN, when, locoIn, null, false);
       } else if (kind === TRAIN_EVENT.clack) {
-        if (clackBank.length === 0 || d > CLACK_MAX_DIST) continue;
-        lastClack = pickVariant(clackBank.length, lastClack);
-        playTrainVoice(clackBank[lastClack], CLACK_GAIN, when, trainBus, [x, y, z, d]);
+        if (d > CLACK_MAX_DIST) continue;
+        const deck = ev[o + 5];
+        const inBore = deck === TRACK_DECK.tunnel;
+        const bank = clackBanks[deck === TRACK_DECK.timber ? 1 : deck === TRACK_DECK.iron ? 2 : 0];
+        if (bank.length === 0) continue;
+        lastClack = pickVariant(bank.length, lastClack);
+        trainAt[0] = x; trainAt[1] = y; trainAt[2] = z; trainAt[3] = d;
+        playTrainVoice(bank[lastClack], CLACK_GAIN, when, inBore ? tunnelClackBus : trainBus, trainAt, inBore);
       }
     }
-  }
 
-  /** One train voice; `at` = [x, y, z, distance] gives it its own panner and air absorption. */
-  function playTrainVoice(buf: AudioBuffer, gain: number, when: number, dest: AudioNode, at: [number, number, number, number] | null): void {
+    // Flange squeaks: random, more often the harder the tightest car is pressed into its curve.
+    const sq = TRAIN_SOUND.squeal;
+    if (sq <= 0 || squeakBank.length === 0) {
+      nextSqueakAt = 0;
+    } else if (nextSqueakAt === 0) {
+      nextSqueakAt = time + 0.3 + nextRand() / (SQUEAK_RATE * sq);
+    } else if (time >= nextSqueakAt && trainVoices < TRAIN_MAX_VOICES) {
+      trainAt[0] = TRAIN_SOUND.squealX; trainAt[1] = TRAIN_SOUND.squealY; trainAt[2] = TRAIN_SOUND.squealZ;
+      trainAt[3] = Math.hypot(trainAt[0] - camPos.x, trainAt[1] - camPos.y, trainAt[2] - camPos.z);
+      lastSqueak = pickVariant(squeakBank.length, lastSqueak);
+      playTrainVoice(squeakBank[lastSqueak], SQUEAK_GAIN * (0.6 + 0.4 * sq), now + trainAt[3] * SOUND_SEC_PER_UNIT, trainBus, trainAt, false);
+      nextSqueakAt = time + (-Math.log(1 - nextRand()) + 0.25) / (SQUEAK_RATE * sq);
+    }
+  }
+  /**
+   * One train voice. `at` = [x, y, z, distance] gives it its own panner and air absorption (read at
+   * once, so a shared array is fine); `inBore` closes its top as in the tunnel.
+   */
+  function playTrainVoice(
+    buf: AudioBuffer,
+    gain: number,
+    when: number,
+    dest: AudioNode,
+    at: [number, number, number, number] | null,
+    inBore: boolean,
+  ): void {
     const audioCtx = ctx!;
     const src = audioCtx.createBufferSource();
     src.buffer = buf;
@@ -1077,7 +1193,7 @@ export function createSpatialAudio(
       lp.Q.value = 0.5;
       // Same air absorption curve as the loco source: 9 kHz close, 1.8 kHz at 25 units.
       const t = Math.max(0, Math.min(1, (at[3] - 1) / 24));
-      lp.frequency.value = 9000 / Math.pow(5, t * 0.92);
+      lp.frequency.value = Math.min(9000 / Math.pow(5, t * 0.92), inBore ? TUNNEL_TOP_HZ : 20000);
       panner = audioCtx.createPanner();
       panner.panningModel = 'HRTF';
       panner.distanceModel = 'inverse';
@@ -1214,7 +1330,7 @@ export function createSpatialAudio(
       listener.setPosition(camPos.x, camPos.y, camPos.z);
       listener.setOrientation(camFwd.x, camFwd.y, camFwd.z, camUp.x, camUp.y, camUp.z);
     }
-    drainTrain(now);
+    drainTrain(now, time);
 
     // 2. Move soaring sky-bird audio source along the exact flock orbit
     if (birdSkySpatial) {
@@ -1488,6 +1604,8 @@ export function createSpatialAudio(
     foliageBus = null;
     trainBus = null;
     locoSpatial = null;
+    locoIn = null;
+    tunnelClackBus = null;
     if (ctx) {
       void ctx.close();
       ctx = null;

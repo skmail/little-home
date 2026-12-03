@@ -32,6 +32,8 @@ export interface TrainTrackSystem {
   getTunnelBoreDist: (x: number, y: number, z: number) => number;
   /** Returns true when normalized parameter u is inside the mountain tunnel bore. */
   isInsideTunnelU: (u: number) => boolean;
+  /** What carries the rails at u: ground, a timber trestle, the iron viaduct, or the tunnel (TRACK_DECK). */
+  deckAtU: (u: number) => TrackDeck;
   setNight: (nightE: number) => void;
 }
 
@@ -39,6 +41,10 @@ export interface TrainTrackSystem {
 // TRACK CONSTANTS & UNIFIED GRAND LOOP CURVE (Single source of truth!)
 // =========================================================================
 export const TRACK_GAUGE = 0.34;
+
+/** What carries the rails: the train's wheels sound different on each. */
+export const TRACK_DECK = { ground: 0, timber: 1, iron: 2, tunnel: 3 } as const;
+export type TrackDeck = (typeof TRACK_DECK)[keyof typeof TRACK_DECK];
 export const RAIL_TOP_OFFSET = 0.068; // vertical offset from curve centerline (sleeper top) to rail running top
 
 // Mountain core center (replaces classic castle / modern rocket on LAYOUT.crag)
@@ -1042,6 +1048,28 @@ export function buildTrainTrack(
     group.add(footInst);
   }
 
+  // 5d. Deck along the loop, from the same rules that placed the structures: the rails stand on a
+  // bridge where the deck is clearly above the ground or water, iron on the viaduct sections the
+  // timber bents skip, timber elsewhere.
+  const DECK_BINS = 1024;
+  const deckTable = new Uint8Array(DECK_BINS);
+  const deckP = new THREE.Vector3();
+  for (let i = 0; i < DECK_BINS; i++) {
+    const u = (i + 0.5) / DECK_BINS;
+    if (isInsideTunnelU(u)) {
+      deckTable[i] = TRACK_DECK.tunnel;
+      continue;
+    }
+    trackCurve.getPointAt(u, deckP);
+    const riv = getRiverSample(deckP.x, deckP.z);
+    const terrainY = getTerrainHeight(deckP.x, deckP.z);
+    const groundY = riv.dist < riv.halfWidth ? Math.min(terrainY, riv.waterY) : terrainY;
+    if (deckP.y - groundY < 0.45) deckTable[i] = TRACK_DECK.ground;
+    else deckTable[i] = u < backPerimeterStartU || u > innerClimbIronStartU ? TRACK_DECK.iron : TRACK_DECK.timber;
+  }
+  const deckAtU = (u: number): TrackDeck =>
+    deckTable[Math.min(DECK_BINS - 1, Math.floor((((u % 1) + 1) % 1) * DECK_BINS))] as TrackDeck;
+
   // =========================================================================
   // 6. STORYTELLING RAILWAY PROPS (Detailed Semaphore Signal & Timber Interlocking Watchtowers!)
   // =========================================================================
@@ -1828,6 +1856,7 @@ export function buildTrainTrack(
     tunnelSamples,
     getTunnelBoreDist,
     isInsideTunnelU,
+    deckAtU,
     setNight: (nightE: number) => {
       signalLampMat.emissiveIntensity = 0.42 + nightE * 3.4;
       towerCabinGlassMat.emissiveIntensity = 0.10 + nightE * 1.65;

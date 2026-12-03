@@ -2,7 +2,7 @@
 // rules 2-3): decay >= 15 dB, energy above 6 kHz <= -20 dB, ring (peak to -40 dB) <= 0.4 s, and a
 // low-end cap (< 150 Hz share) so no event is a bare thud. "grain" = kurtosis over the 10 ms RMS.
 // Use: bun scratch/train/measure.ts [outDir]
-import { CHUFF_VARIANTS, CLACK_VARIANTS, renderChuff, renderRailClack } from '../../src/scene/trainFoley';
+import { CHUFF_VARIANTS, CLACK_DECKS, CLACK_VARIANTS, CLANK_VARIANTS, SQUEAK_VARIANTS, WHISTLE_VARIANTS, renderChuff, renderRailClack, renderRodClank, renderSqueak, renderWhistle } from '../../src/scene/trainFoley';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -78,17 +78,21 @@ function measure(x: Float32Array) {
 type Gate = { name: string; n: number; render: (v: number) => Float32Array; lf: number; ring: number };
 const GATES: Gate[] = [
   { name: 'chuff', n: CHUFF_VARIANTS, render: (v) => renderChuff(v + 1, SR), lf: -12, ring: 0.4 },
-  { name: 'clack', n: CLACK_VARIANTS, render: (v) => renderRailClack(v + 1, SR), lf: -15, ring: 0.4 },
+  ...CLACK_DECKS.map((d) => ({ name: `clack_${d}`, n: CLACK_VARIANTS, render: (v: number) => renderRailClack(v + 1, d, SR), lf: -15, ring: 0.4 })),
+  // The whistle and a squeak are events that last: ring is measured from the loudest moment.
+  { name: 'whistle', n: WHISTLE_VARIANTS, render: (v) => renderWhistle(v + 1, SR), lf: -20, ring: 2.0 },
+  { name: 'clank', n: CLANK_VARIANTS, render: (v) => renderRodClank(v + 1, SR), lf: -20, ring: 0.4 },
+  { name: 'squeak', n: SQUEAK_VARIANTS, render: (v) => renderSqueak(v + 1, SR), lf: -20, ring: 1.0 },
 ];
 let fails = 0;
-console.log('event      dur   decay  ring   >6k    <150   grain centroid');
+console.log('event            dur   decay  ring   >6k    <150   grain centroid');
 for (const g of GATES) for (let v = 0; v < g.n; v++) {
   const x = g.render(v);
   fs.writeFileSync(path.join(outDir, `${g.name}_${v}.wav`), wav(x));
   const m = measure(x);
   const ok = m.decay >= 15 && m.hf <= -20 && m.lf <= g.lf && m.ring <= g.ring;
   if (!ok) fails++;
-  console.log(`${(g.name + '_' + v).padEnd(10)} ${m.dur.toFixed(2)}  ${m.decay.toFixed(1).padStart(5)}  ${m.ring.toFixed(2)}  ${m.hf.toFixed(1).padStart(5)}  ${m.lf.toFixed(1).padStart(5)}  ${m.kurt.toFixed(1).padStart(4)}  ${m.centroid.toFixed(0).padStart(5)}${ok ? '' : '  FAIL'}`);
+  console.log(`${(g.name + '_' + v).padEnd(16)} ${m.dur.toFixed(2)}  ${m.decay.toFixed(1).padStart(5)}  ${m.ring.toFixed(2)}  ${m.hf.toFixed(1).padStart(5)}  ${m.lf.toFixed(1).padStart(5)}  ${m.kurt.toFixed(1).padStart(4)}  ${m.centroid.toFixed(0).padStart(5)}${ok ? '' : '  FAIL'}`);
 }
 const t0 = performance.now();
 for (const g of GATES) for (let v = 0; v < g.n; v++) g.render(v);

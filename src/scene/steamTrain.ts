@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { RAIL_TOP_OFFSET, TRACK_GAUGE, type TrainTrackSystem } from './trainTrack';
+import { RAIL_TOP_OFFSET, TRACK_DECK, TRACK_GAUGE, type TrainTrackSystem } from './trainTrack';
 import { TRAIN_EVENT, TRAIN_SOUND, pushTrainEvent } from './trainSoundEvents';
 import { WIND_UNIFORMS } from './wind';
 import type { ProceduralTextureSet } from './textures';
@@ -2888,6 +2888,29 @@ export function buildSteamTrain(
     }
   }
   const jointPos = new THREE.Vector3();
+  // Whistle: one blow as the engine comes up to the tunnel mouth, ~3 s (4.4 units) short of it.
+  // The train runs with u increasing, so it enters by the rear portal.
+  const whistleArc = trackSys.tunnelRearPortal.u * trackSys.trackLength - 4.4;
+  let lastWhistleLap = Math.floor((arcBase + distTraveled - whistleArc) / trackSys.trackLength);
+  // Squeal: horizontal curve radius along the loop. Flanges start to bind below ~3.2 units (~10 m)
+  // and are pressed hardest at the horseshoe's ~2.2 (~7 m).
+  const CURVE_BINS = 512;
+  const curveTight = new Float32Array(CURVE_BINS);
+  {
+    const ta = new THREE.Vector3();
+    const tb = new THREE.Vector3();
+    const du = 0.6 / trackSys.trackLength;
+    for (let i = 0; i < CURVE_BINS; i++) {
+      const u = i / CURVE_BINS;
+      trackSys.trackCurve.getTangentAt((u - du + 1) % 1, ta);
+      trackSys.trackCurve.getTangentAt((u + du) % 1, tb);
+      const cos = (ta.x * tb.x + ta.z * tb.z) / (Math.hypot(ta.x, ta.z) * Math.hypot(tb.x, tb.z));
+      const ang = Math.acos(Math.min(1, cos));
+      const radius = ang > 1e-6 ? 1.2 / ang : 1e9;
+      curveTight[i] = Math.max(0, Math.min(1, (3.2 - radius) / 1.0));
+    }
+  }
+  let tunnelSound = trackSys.isInsideTunnelU((((currentU + 0.54 / trackSys.trackLength) % 1) + 1) % 1) ? 1 : 0;
 
   return {
     group,
@@ -2922,12 +2945,23 @@ export function buildSteamTrain(
       TRAIN_SOUND.stackX = stackWorld.x;
       TRAIN_SOUND.stackY = stackWorld.y;
       TRAIN_SOUND.stackZ = stackWorld.z;
+      const stackIn = trackSys.isInsideTunnelU(stackU) ? 1 : 0;
+      tunnelSound += (stackIn - tunnelSound) * Math.min(1, clampedDt * 3.0);
+      TRAIN_SOUND.tunnel = tunnelSound;
       const beat = Math.floor(distTraveled / driveR / BEAT);
       if (beat !== lastBeat) {
         const ago = (distTraveled - beat * BEAT * driveR) / CRUISE_SPEED_MPS;
         pushTrainEvent(TRAIN_EVENT.chuff, ago, stackWorld.x, stackWorld.y, stackWorld.z, ((beat % 4) + 4) % 4);
+        // The rods knock twice a turn, at the half beats between the exhausts.
+        if ((beat & 1) === 1) pushTrainEvent(TRAIN_EVENT.clank, ago - (BEAT * 0.5 * driveR) / CRUISE_SPEED_MPS, stackWorld.x, stackWorld.y, stackWorld.z, 0);
         lastBeat = beat;
       }
+      const whistleLap = Math.floor((arcBase + distTraveled - whistleArc) / trackSys.trackLength);
+      if (whistleLap !== lastWhistleLap) {
+        pushTrainEvent(TRAIN_EVENT.whistle, 0, stackWorld.x, stackWorld.y, stackWorld.z, 0);
+        lastWhistleLap = whistleLap;
+      }
+      TRAIN_SOUND.squeal = 0;
       for (let i = 0; i < cars.length; i++) {
         for (let k = 0; k < 2; k++) {
           const sAxle = arcBase + distTraveled - cars[i].arcOffset + (k === 0 ? 1 : -1) * cars[i].halfWheelbase;
@@ -2936,7 +2970,18 @@ export function buildSteamTrain(
           lastJoint[i * 2 + k] = j;
           const uJ = (((j % railCount) + railCount) % railCount) / railCount;
           trackSys.trackCurve.getPointAt(uJ, jointPos);
-          pushTrainEvent(TRAIN_EVENT.clack, (sAxle - j * railLen) / CRUISE_SPEED_MPS, jointPos.x, jointPos.y + RAIL_TOP_OFFSET, jointPos.z, i);
+          pushTrainEvent(TRAIN_EVENT.clack, (sAxle - j * railLen) / CRUISE_SPEED_MPS, jointPos.x, jointPos.y + RAIL_TOP_OFFSET, jointPos.z, trackSys.deckAtU(uJ));
+        }
+        // The car pressed hardest into a curve squeals (judged at its leading axle, heard from its centre).
+        const sLead = arcBase + distTraveled - cars[i].arcOffset + cars[i].halfWheelbase;
+        const uLead = (((sLead / trackSys.trackLength) % 1) + 1) % 1;
+        const tight = curveTight[Math.floor(uLead * CURVE_BINS) % CURVE_BINS];
+        if (tight > TRAIN_SOUND.squeal && trackSys.deckAtU(uLead) !== TRACK_DECK.tunnel) {
+          TRAIN_SOUND.squeal = tight;
+          const m = cars[i].root.matrix.elements;
+          TRAIN_SOUND.squealX = m[12];
+          TRAIN_SOUND.squealY = m[13];
+          TRAIN_SOUND.squealZ = m[14];
         }
       }
 

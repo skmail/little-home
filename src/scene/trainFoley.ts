@@ -7,7 +7,10 @@
  *   open pipe, so a mid-pitched, quick "chuff") plus a softer blast-pipe hiss that dies first.
  * - A rail clack is one axle dropping over a rail joint: two contacts a few milliseconds apart
  *   (off the trailing rail end, onto the next), ringing the rail's bending modes, the wheel's tyre
- *   and a short sleeper knock.
+ *   and what carries the rail (sleeper, timber trestle or iron girders).
+ * - The whistle is three chimes blown by steam: pipe tones whose pitch follows the valve pressure.
+ * - A rod clank is the side rod tapping its crank pin as the load reverses.
+ * - A squeak is the wheel flange sticking and slipping on a tight curve, ringing the tyre.
  * Pure functions, no DOM: the bank is baked once at audio start and measured offline
  * (scratch/train/measure.ts) with the same code.
  */
@@ -126,11 +129,11 @@ export function renderChuff(seed: number, sr: number): Float32Array {
   // Smokebox volume: a low, heavily damped puff under the pipe modes.
   addMode(out, grainsBody, 175 + 30 * rand(), 1.1, 0.45, sr);
   // Blast-pipe hiss: broad, damped, gone by the time the body rings out.
-  addMode(out, grainsHiss, 1500 + 500 * rand(), 0.9, 0.34, sr);
-  addMode(out, grainsHiss, 2700 + 500 * rand(), 1.3, 0.16, sr);
+  addMode(out, grainsHiss, 1500 + 500 * rand(), 0.9, 0.2, sr);
+  addMode(out, grainsHiss, 2700 + 500 * rand(), 1.3, 0.06, sr);
 
   filterInPlace(out, biquad('hp', 120, 0.707, sr));
-  filterInPlace(out, biquad('lp', 4200, 0.707, sr));
+  filterInPlace(out, biquad('lp', 3400, 0.707, sr));
   filterInPlace(out, biquad('lp', 5600, 0.6, sr));
   return finish(out, 0.9, sr);
 }
@@ -138,16 +141,22 @@ export function renderChuff(seed: number, sr: number): Float32Array {
 /** Chuff variants baked. */
 export const CHUFF_VARIANTS = 8;
 
+/** What the rails stand on where the axle crosses the joint (the tunnel floor is ground). */
+export type ClackDeck = 'ground' | 'timber' | 'iron';
+export const CLACK_DECKS: readonly ClackDeck[] = ['ground', 'timber', 'iron'];
+
 /**
  * One axle over a rail joint: the wheel leaves the trailing rail end and strikes the next rail
  * 3-6 ms later, so each clack is a double contact ("cl-ack"), the second one harder. Each contact
- * is a ~0.2 ms half-sine force (steel on steel) that rings the rail's bending modes (inharmonic, damped by the
- * fastenings), the wheel tyre (a few bright, weak, long modes) and the sleeper (a short knock).
- * Output peaks at 0.9.
+ * is a ~0.2 ms half-sine force (steel on steel) that rings the rail's bending modes (inharmonic,
+ * damped by the fastenings), the wheel tyre (a few bright, weak, long modes) and what carries the
+ * rail: on ground a short sleeper knock; on a timber trestle a duller, woody knock of the bents
+ * and the rail rings less; on the iron viaduct the girders and deck plates ring hollow and low
+ * after the strike, and the rail, free of ballast, rings longer. Output peaks at 0.9.
  */
-export function renderRailClack(seed: number, sr: number): Float32Array {
-  const rand = mulberry32(seed * 2246822519 + 3);
-  const dur = 0.32;
+export function renderRailClack(seed: number, deck: ClackDeck, sr: number): Float32Array {
+  const rand = mulberry32(seed * 2246822519 + (deck === 'ground' ? 3 : deck === 'timber' ? 5 : 11));
+  const dur = deck === 'iron' ? 0.6 : 0.32;
   const n = Math.ceil(dur * sr);
   const force = new Float32Array(n);
   const gap = 0.003 + 0.003 * rand();
@@ -165,20 +174,154 @@ export function renderRailClack(seed: number, sr: number): Float32Array {
   // A band-pass's ring amplitude from an impulse falls as 1/Q, so each mode's level is given as
   // its ring level and multiplied back by Q here.
   // Rail bending modes: inharmonic, Q set so the rail rings ~60-120 ms (a tick with a short ring).
-  const rail: Array<[number, number, number]> = [[690, 30, 0.7], [1240, 40, 1.0], [1980, 45, 0.75], [2870, 48, 0.45]];
-  for (const [f, q, g] of rail) addMode(out, force, f * k * (0.97 + 0.06 * rand()), q, g * q, sr);
+  const railQ = deck === 'iron' ? 1.4 : deck === 'timber' ? 0.75 : 1;
+  const railG = deck === 'timber' ? 0.55 : 1;
+  const rail: Array<[number, number, number]> = [[690, 30, 0.7], [1240, 40, 1.0], [1980, 45, 0.6], [2870, 48, 0.28]];
+  for (const [f, q, g] of rail) addMode(out, force, f * k * (0.97 + 0.06 * rand()), q * railQ, g * railG * q * railQ, sr);
   // Wheel tyre: brighter, weaker, a little longer.
   const tyre = 2300 + 400 * rand();
-  addMode(out, force, tyre, 70, 0.12 * 70, sr);
-  addMode(out, force, tyre * 1.52, 80, 0.06 * 80, sr);
-  // Sleeper knock: the clack's weight, short and damped.
-  addMode(out, force, 210 + 50 * rand(), 3.0, 1.6 * 3, sr);
+  addMode(out, force, tyre, 70, 0.07 * 70, sr);
+  addMode(out, force, tyre * 1.52, 80, 0.03 * 80, sr);
+  if (deck === 'ground') {
+    // Sleeper knock in ballast: the clack's weight, short and damped.
+    addMode(out, force, 210 + 50 * rand(), 3.0, 1.6 * 3, sr);
+  } else if (deck === 'timber') {
+    // Trestle bents and stringers: a dull woody knock, lower and a little longer than a sleeper.
+    const w = 0.92 + 0.16 * rand();
+    const wood: Array<[number, number, number]> = [[165, 7, 1.3], [290, 8, 1.0], [470, 9, 0.55]];
+    for (const [f, q, g] of wood) addMode(out, force, f * w, q, g * q, sr);
+  } else {
+    // Iron girders and deck plates: a few low, lightly damped plate modes, the hollow ring
+    // (~0.25 s to -40 dB at 255 Hz); the tie on the girder gives only a light knock.
+    const w = 0.94 + 0.12 * rand();
+    const girder: Array<[number, number, number]> = [[255, 45, 0.85], [395, 55, 1.05], [610, 60, 0.75], [840, 60, 0.45], [1130, 55, 0.3]];
+    for (const [f, q, g] of girder) addMode(out, force, f * w * (0.98 + 0.04 * rand()), q, g * q, sr);
+    addMode(out, force, 230 + 40 * rand(), 3.0, 0.6 * 3, sr);
+  }
 
   filterInPlace(out, biquad('hp', 140, 0.707, sr));
-  filterInPlace(out, biquad('lp', 4600, 0.707, sr));
+  filterInPlace(out, biquad('lp', deck === 'timber' ? 3200 : 3800, 0.707, sr));
   filterInPlace(out, biquad('lp', 6000, 0.6, sr));
   return finish(out, 0.9, sr);
 }
 
-/** Rail clack variants baked. */
+/** Rail clack variants baked per deck. */
 export const CLACK_VARIANTS = 8;
+
+/**
+ * One blow of the little multi-chime whistle: three short pipes sounding a bright chord
+ * (~0.9-1.3 kHz). Steam pressure builds as the valve opens, so each chime scoops up into pitch
+ * over ~0.12 s behind a breath of steam, holds with the slow beating of pipes never quite in tune,
+ * and sags in pitch as the valve closes. Each chime is its pipe tone (fundamental, weak 2nd and 3rd
+ * partials) plus the jet's eddies ringing that pipe (a breathy edge). Output peaks at 0.9.
+ */
+export function renderWhistle(seed: number, sr: number): Float32Array {
+  const rand = mulberry32(seed * 3266489917 + 13);
+  const hold = 1.0 + 0.3 * rand();
+  const open = 0.09, close = 0.28;
+  const dur = open + hold + close + 0.45;
+  const n = Math.ceil(dur * sr);
+  const out = new Float32Array(n);
+  const base = 900 * (0.97 + 0.06 * rand());
+  const chimes = [1, 1.19, 1.5];
+  const jet = new Float32Array(n);
+  // Valve envelope 0..1 and the pressure that sets each chime's pitch.
+  const valve = (t: number) => (t < open ? Math.sin((t / open) * Math.PI * 0.5) ** 2 : t < open + hold ? 1 : t < open + hold + close ? Math.cos(((t - open - hold) / close) * Math.PI * 0.5) ** 2 : 0);
+  // Jet eddies: dense grains following the valve, a little stronger while it opens.
+  for (let i = 0; i < n; i++) {
+    const t = i / sr;
+    const v = valve(t);
+    if (v > 0 && rand() < 0.35) jet[i] = (rand() * 2 - 1) * v * (t < 0.15 ? 1.6 : 1);
+  }
+  for (let c = 0; c < chimes.length; c++) {
+    const f0 = base * chimes[c] * (1 + 0.004 * (rand() - 0.5));
+    const lvl = [1, 0.8, 0.62][c];
+    const vibHz = 4.5 + 2 * rand();
+    let ph = rand() * TAU;
+    for (let i = 0; i < n; i++) {
+      const t = i / sr;
+      const v = valve(t);
+      if (v <= 0 && t > open) continue;
+      // Pitch follows pressure: up from -6 % as the valve opens, down -4 % as it closes.
+      const scoop = t < 0.12 ? -0.06 * (1 - t / 0.12) ** 2 : 0;
+      const sag = t > open + hold ? -0.04 * Math.min(1, (t - open - hold) / close) : 0;
+      const f = f0 * (1 + scoop + sag + 0.0025 * Math.sin(TAU * vibHz * t));
+      ph += (TAU * f) / sr;
+      // The tone needs a little pressure before it speaks: it lags the breath by ~30 ms.
+      const speak = Math.min(1, Math.max(0, (t - 0.03) / 0.06));
+      const a = v * speak * lvl;
+      out[i] += a * (Math.sin(ph) + 0.16 * Math.sin(2 * ph + 0.4) + 0.05 * Math.sin(3 * ph + 1.1));
+    }
+    addMode(out, jet, f0, 60, 0.05 * 60 * lvl, sr);
+  }
+  // The breath itself: broad and soft, mostly heard in the first instant.
+  addMode(out, jet, 2200, 1.2, 0.05, sr);
+  filterInPlace(out, biquad('hp', 300, 0.707, sr));
+  filterInPlace(out, biquad('lp', 5000, 0.707, sr));
+  return finish(out, 0.9, sr);
+}
+
+/** Whistle variants baked. */
+export const WHISTLE_VARIANTS = 3;
+
+/**
+ * A soft side-rod knock: the rod's bushes have a little play, so as the load reverses at each dead
+ * centre the rod shifts and taps its crank pin. One soft contact (~0.4 ms) rings small steel
+ * parts (a few modes, ~40 ms) over a muffled thunk of the rod's mass. Output peaks at 0.9.
+ */
+export function renderRodClank(seed: number, sr: number): Float32Array {
+  const rand = mulberry32(seed * 668265263 + 29);
+  const n = Math.ceil(0.18 * sr);
+  const force = new Float32Array(n);
+  const len = Math.max(4, Math.round((0.0003 + 0.0002 * rand()) * sr));
+  const s0 = Math.floor(0.003 * sr);
+  for (let i = 0; i < len; i++) force[s0 + i] = Math.sin((Math.PI * i) / len) * (0.9 + 0.2 * rand());
+  const out = new Float32Array(n);
+  const k = 0.93 + 0.14 * rand();
+  const parts: Array<[number, number, number]> = [[1150, 18, 0.8], [1720, 22, 1.0], [2450, 26, 0.6], [3300, 28, 0.3]];
+  for (const [f, q, g] of parts) addMode(out, force, f * k * (0.97 + 0.06 * rand()), q, g * q, sr);
+  addMode(out, force, 420 + 60 * rand(), 5, 0.9 * 5, sr);
+  filterInPlace(out, biquad('hp', 250, 0.707, sr));
+  filterInPlace(out, biquad('lp', 3800, 0.707, sr));
+  return finish(out, 0.9, sr);
+}
+
+/** Rod clank variants baked. */
+export const CLANK_VARIANTS = 6;
+
+/**
+ * One flange squeak on a tight curve: the wheel tyre sticks and slips across the railhead, and each
+ * slip kicks the tyre's own ring mode, so the squeak is a tone (1.7-2.6 kHz) whose loudness
+ * wavers with the stick-slip. It fades in (~0.15 s) and out; no crisp attack. Output peaks at 0.9.
+ */
+export function renderSqueak(seed: number, sr: number): Float32Array {
+  const rand = mulberry32(seed * 1597334677 + 31);
+  const rise = 0.14 + 0.06 * rand();
+  const hold = 0.2 + 0.35 * rand();
+  const fall = 0.18 + 0.08 * rand();
+  const body = rise + hold + fall;
+  const n = Math.ceil((body / 0.72) * sr);
+  const fm = 1700 + 900 * rand();
+  const slips = new Float32Array(n);
+  // Stick-slip: one slip per tyre cycle with jitter, its strength wandering slowly (the squeak
+  // catches, falters, catches again).
+  const wobHz = 3 + 4 * rand();
+  const wobPh = rand() * TAU;
+  let t = 0;
+  while (t < body) {
+    const e = t < rise ? Math.sin((t / rise) * Math.PI * 0.5) ** 2 : t < rise + hold ? 1 : Math.cos(((t - rise - hold) / fall) * Math.PI * 0.5) ** 2;
+    const w = 0.6 + 0.4 * Math.sin(TAU * wobHz * t + wobPh);
+    const i = Math.floor(t * sr);
+    if (i < n) slips[i] += e * w * (0.8 + 0.4 * rand());
+    t += (1 / fm) * (1 + 0.02 * (rand() - 0.5));
+  }
+  const out = new Float32Array(n);
+  addMode(out, slips, fm, 120, 120, sr);
+  addMode(out, slips, fm * 1.48, 140, 0.08 * 140, sr);
+  filterInPlace(out, biquad('hp', 600, 0.707, sr));
+  filterInPlace(out, biquad('lp', 4200, 0.707, sr));
+  return finish(out, 0.9, sr);
+}
+
+/** Squeak variants baked. */
+export const SQUEAK_VARIANTS = 6;
