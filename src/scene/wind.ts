@@ -123,79 +123,65 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
           vec2 windOffset = uWindDir * sway + vec2(-uWindDir.y, uWindDir.x) * (detail * uWindAmp * 0.42 * hWeight);
           vec3 worldDelta = vec3(windOffset.x, -abs(sway) * 0.16, windOffset.y);
 
-          // First-person walker foliage push:
-          // 100% C1-continuous regularized radial vector field (ZERO sign flips, ZERO velocity-threshold snaps,
-          // ZERO per-vertex tearing!). Plants glide smoothly aside as you approach and elastically rebound behind you.
+          // First-person walker foliage push: a per-vertex field around the walker's body, so boughs and
+          // blades part around you instead of whole plants and spruce tiers tilting as rigid blocks.
           if (uPlayerActive > 0.5 && uPushScale > 0.001) {
             #ifdef USE_INSTANCING
               vec3 instOrigin = (modelMatrix * instanceMatrix * vec4(0.0, uWindAnchorY, 0.0, 1.0)).xyz;
             #else
               vec3 instOrigin = (modelMatrix * vec4(0.0, uWindAnchorY, 0.0, 1.0)).xyz;
             #endif
+            vec3 relP = wPos0.xyz - instOrigin;
 
-            float pRad = uWindCanopy > 0.5 ? 1.42 : (uRadialPush > 0.5 ? 0.92 : 0.78);
-            float pVert = uWindCanopy > 0.5 ? 1.35 : 0.85;
+            // The body is the segment from the walker to its lagging trail point: plants stay parted
+            // sideways along the wake and close in as the trail catches up. uPlayerPos is damped and
+            // trails the feet by ~v/14 s, so lead it by the same amount or plants react after contact.
+            vec2 bodyA = uPlayerPos.xz + uPlayerVel.xz * 0.07;
+            vec2 bodyAB = uPlayerTrailPos.xz - bodyA;
+            float along = clamp(dot(wPos0.xz - bodyA, bodyAB) / max(dot(bodyAB, bodyAB), 1e-5), 0.0, 1.0);
+            vec2 dBody = wPos0.xz - (bodyA + bodyAB * along);
+            float rBody = length(dBody);
 
-            // Smooth bell weight + regularized radial vector d / (r + eps) -> glides continuously through 0, NEVER flips!
-            vec2 d0 = instOrigin.xz - uPlayerPos.xz;
-            float r0 = length(d0);
-            float v0 = 1.0 - smoothstep(pVert * 0.42, pVert, abs(instOrigin.y - uPlayerPos.y));
-            float w0 = 1.0 - smoothstep(0.0, pRad, r0);
-            w0 = w0 * w0 * v0;
-            vec2 pushVec = (d0 / (r0 + 0.18)) * w0;
+            // Contact radius = body (0.14) + how far a plant of this kind reaches into you.
+            float reach = (uWindCanopy > 0.5 ? 0.50 : (uRadialPush > 0.5 ? 0.40 : 0.34)) * (1.0 - 0.35 * along);
+            float wReach = 1.0 - smoothstep(0.0, reach, rBody);
+            // Only what is level with the body is touched (feet to just above the head, eye is 0.5).
+            float feetY = uPlayerPos.y - 0.30;
+            float wLevel = smoothstep(feetY - 0.20, feetY + 0.02, wPos0.y) * (1.0 - smoothstep(feetY + 0.56, feetY + 0.86, wPos0.y));
 
-            // Elastic trailing wake from lagging uPlayerTrailPos so foliage rebounds naturally behind you
-            vec2 d1 = instOrigin.xz - uPlayerTrailPos.xz;
-            float r1 = length(d1);
-            float v1 = 1.0 - smoothstep(pVert * 0.45, pVert * 1.06, abs(instOrigin.y - uPlayerTrailPos.y));
-            float w1 = 1.0 - smoothstep(0.0, pRad * 1.08, r1);
-            w1 = w1 * w1 * v1;
-            pushVec += (d1 / (r1 + 0.18)) * (w1 * 0.52);
+            // How free this vertex is to move: roots, stems and the trunk side of a whorl stay put.
+            float flex;
+            if (uWindCanopy > 0.5) {
+              flex = smoothstep(0.04, 0.55, length(relP.xz));
+            } else if (uRadialPush > 0.5) {
+              flex = smoothstep(0.02, 0.32, length(relP));
+            } else {
+              flex = min(pushPivot, 1.2);
+            }
 
-            float pushMag = length(pushVec);
-            if (pushMag > 0.0005) {
-              vec2 pushDir = pushVec / pushMag;
-              float pushAmt = min(1.0, pushMag) * uPushScale;
-              vec3 rotAxis = vec3(pushDir.y, 0.0, -pushDir.x);
-
-              // Slow, organic elastic sway ripple while brushing through (calm 5.5 rad/s, never nervous jitter!)
+            float amt = wReach * wLevel * flex;
+            if (amt > 0.0005) {
+              // d/(r+eps) is continuous through r = 0, so the direction never flips under the body.
+              vec2 pushDir = dBody / (rBody + 0.03);
+              // Peak below 0.67 x reach keeps r -> r + disp(r) monotonic: foliage never folds through itself.
               float speedNorm = clamp(uPlayerVel.y / 1.6, 0.0, 1.0);
-              float swayBreath = sin(uWindTime * 5.5 + instOrigin.x * 3.7 + instOrigin.z * 3.1) * pushAmt * speedNorm * 0.035;
-
-              if (uWindCanopy > 0.5) {
-                // Bushes, deciduous leaf sprigs & pine boughs:
-                // Smooth, weighty whole-instance yield (gentle ~12° tilt + silky horizontal sway, zero tearing/sinking!)
-                float tiltAng = clamp(pushAmt * 0.22 + swayBreath, 0.0, 0.28);
-                vec3 relP = wPos0.xyz - instOrigin;
-                float cA = cos(tiltAng);
-                float sA = sin(tiltAng);
-                vec3 rotP = relP * cA + cross(rotAxis, relP) * sA + rotAxis * dot(rotAxis, relP) * (1.0 - cA);
-                float horizYield = pushAmt * 0.18;
-                worldDelta += (instOrigin + rotP) - wPos0.xyz + vec3(pushDir.x * horizYield, 0.0, pushDir.y * horizYield);
-              } else if (uRadialPush > 0.5) {
-                // Fern rosettes: smooth gentle whole-rosette yield (14°) + subtle outward frond tip deflection
-                // (root stays 100% planted, leaflets keep rigid crisp shape, zero splitting or flicker!)
-                vec3 relP = wPos0.xyz - instOrigin;
-                float tiltAng = clamp(pushAmt * 0.24 + swayBreath, 0.0, 0.30);
-                float cA = cos(tiltAng);
-                float sA = sin(tiltAng);
-                vec3 rotP = relP * cA + cross(rotAxis, relP) * sA + rotAxis * dot(rotAxis, relP) * (1.0 - cA);
-                float tipW = smoothstep(0.04, 0.48, length(relP.xz));
-                float tipSlide = pushAmt * tipW * 0.11;
-                worldDelta += (instOrigin + rotP) - wPos0.xyz + vec3(pushDir.x * tipSlide, -tipSlide * 0.18, pushDir.y * tipSlide);
+              float rustle = 1.0 + 0.12 * speedNorm * sin(uWindTime * 5.5 + instOrigin.x * 3.7 + instOrigin.z * 3.1);
+              float disp = amt * reach * min(0.62 * uPushScale, 0.64) * rustle;
+              float dropY;
+              if (uWindCanopy > 0.5 || uRadialPush > 0.5) {
+                // Boughs and fronds dip as they are pushed aside, never lift toward the walker.
+                dropY = -disp * (uWindCanopy > 0.5 ? 0.18 : 0.30);
               } else {
-                // Grass, wildflowers, spires & reeds: silky root-hinge Rodrigues lean (0° -> 32°, zero stretch/burial!)
-                float bendAngle = clamp(pushAmt * 0.54 + swayBreath, 0.0, 0.60);
-                vec3 relP = wPos0.xyz - instOrigin;
-                float cA = cos(bendAngle);
-                float sA = sin(bendAngle);
-                vec3 rotP = relP * cA + cross(rotAxis, relP) * sA + rotAxis * dot(rotAxis, relP) * (1.0 - cA);
-                worldDelta += (instOrigin + rotP) - wPos0.xyz;
+                // Rooted blade keeps its length: lean the tip on a circle around the root, never under it.
+                float hgt = max(relP.y, 0.0);
+                disp = min(disp, hgt * 0.85);
+                dropY = sqrt(max(hgt * hgt - disp * disp, 0.0)) - hgt;
               }
+              worldDelta += vec3(pushDir.x * disp, dropY, pushDir.y * disp);
             }
           }
 
-          // Convert world wind + rigid push-rotation delta cleanly back into local space (exact even under non-uniform scale!)
+          // Convert world wind + push delta cleanly back into local space (exact even under non-uniform scale!)
           #ifdef USE_INSTANCING
             mat3 worldBasis = mat3(modelMatrix) * mat3(instanceMatrix);
             transformed += inverse(worldBasis) * worldDelta;
