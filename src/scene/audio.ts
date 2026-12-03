@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { LAYOUT } from './layout';
 import type { ControlMode, SceneVariant } from './params';
 import { WIND_UNIFORMS } from './wind';
-import { FOLIAGE_SWINGS, type FoliageSwingSum } from '../foliageSprings';
+import { FOLIAGE_SWINGS, clearSwingSum, emptyFamilySwings, type FamilySwings, type FoliageSwingSum } from '../foliageSprings';
 import { FOLIAGE_FAMILIES, FOLIAGE_VARIANTS, renderFoliageEvent, type FoliageFamily, type FoliagePhase } from './foliageFoley';
 import {
   float32ToMonoAudioBuffer,
@@ -97,6 +97,9 @@ const RUSTLE_GAIN: Record<FoliageFamily, number> = { grass: 0.04, fern: 0.05, bu
 const RUSTLE_GAP: Record<FoliageFamily, number> = { grass: 0.24, fern: 0.28, bush: 0.26, broadleaf: 0.3, spruce: 0.28 };
 const RUSTLE_REF_SPEED = 3.8;
 const RUSTLE_MAX_VOICES = 12;
+// How far (m) a voice glides the way the leaves travel: pushed aside, then swinging home.
+const RUSTLE_PUSH_TRAVEL = 0.45;
+const RUSTLE_BACK_TRAVEL = 0.3;
 
 export function createSpatialAudio(
   variant: SceneVariant = 'classic',
@@ -157,12 +160,14 @@ export function createSpatialAudio(
   // First-person plant rustle: synthesised swing events (foliageFoley.ts), one bank baked at start.
   let foliageBus: GainNode | null = null;
   let rustleBank: Record<FoliageFamily, Record<FoliagePhase, AudioBuffer[]>> | null = null;
-  // Per family: when a voice may next start, the swings merged while it waits, and the last variant.
-  const rustleNext = Object.fromEntries(FOLIAGE_FAMILIES.map((f) => [f, 0])) as Record<FoliageFamily, number>;
+  // Per family and side (left, right of the path): when a voice may next start, and the swings
+  // merged while it waits. Per family: the last variant played.
+  const rustleNext = Object.fromEntries(FOLIAGE_FAMILIES.map((f) => [f, [0, 0]])) as Record<FoliageFamily, [number, number]>;
   const rustleLast = Object.fromEntries(FOLIAGE_FAMILIES.map((f) => [f, -1])) as Record<FoliageFamily, number>;
-  const rustlePending = Object.fromEntries(
-    FOLIAGE_FAMILIES.map((f) => [f, { push: { n: 0, e: 0, max: 0, x: 0, y: 0, z: 0 }, back: { n: 0, e: 0, max: 0, x: 0, y: 0, z: 0 } }]),
-  ) as Record<FoliageFamily, { push: FoliageSwingSum; back: FoliageSwingSum }>;
+  const rustlePending = Object.fromEntries(FOLIAGE_FAMILIES.map((f) => [f, emptyFamilySwings()])) as Record<
+    FoliageFamily,
+    FamilySwings
+  >;
   let rustleVoices = 0;
 
   // Event timers (anchored cleanly to actual `time` on first active update frame!)
@@ -909,13 +914,30 @@ export function createSpatialAudio(
       nightGain: 0, // roosting
     });
 
-    // Plant rustle bank: 5 families x push/back x 6 variants, ~60 ms to bake. Groves use it too.
+    // Plant rustle bank: 5 families x push/back x 10 variants, ~390 ms of work in all, so it bakes
+    // one sound per task in the background (~4 ms each): every family's first variant first, so
+    // each can speak within ~40 ms. Groves use it too.
     const sr = audioCtx.sampleRate;
-    const bakePhase = (fam: FoliageFamily, ph: FoliagePhase) =>
-      Array.from({ length: FOLIAGE_VARIANTS }, (_, v) => float32ToMonoAudioBuffer(audioCtx, renderFoliageEvent(fam, ph, v + 1, sr), sr));
-    rustleBank = Object.fromEntries(
-      FOLIAGE_FAMILIES.map((f) => [f, { push: bakePhase(f, 'push'), back: bakePhase(f, 'back') }]),
-    ) as Record<FoliageFamily, Record<FoliagePhase, AudioBuffer[]>>;
+    const bank = Object.fromEntries(
+      FOLIAGE_FAMILIES.map((f) => [f, { push: [] as AudioBuffer[], back: [] as AudioBuffer[] }]),
+    ) as Record<
+      FoliageFamily,
+      Record<FoliagePhase, AudioBuffer[]>
+    >;
+    rustleBank = bank;
+    let job = 0;
+    const bakeNext = () => {
+      if (disposed || rustleBank !== bank) return;
+      const per = FOLIAGE_FAMILIES.length * 2;
+      const v = Math.floor(job / per);
+      if (v >= FOLIAGE_VARIANTS) return;
+      const fam = FOLIAGE_FAMILIES[Math.floor((job % per) / 2)];
+      const ph: FoliagePhase = job % 2 === 0 ? 'push' : 'back';
+      bank[fam][ph].push(float32ToMonoAudioBuffer(audioCtx, renderFoliageEvent(fam, ph, v + 1, sr), sr));
+      job++;
+      setTimeout(bakeNext, 0);
+    };
+    bakeNext();
 
     // --- 9. FIRST-PERSON FOLEY BUS (plant rustle, wading) ---
     if (isWalker && dryBus && wetBus) {
@@ -1215,18 +1237,21 @@ export function createSpatialAudio(
 
   /**
    * Starts one rustle voice: a random variant (never the last one twice), pitched ±7 % for leaf size.
-   * `at` places it at the plant with an HRTF panner; null plays it into `dest` as it is (grove chain).
+   * `at` places it at the plant with an HRTF panner that glides the way the leaves travel, so the
+   * swish moves past the listener as the plant gives way; null plays it into `dest` as it is (grove chain).
    */
   function playRustle(fam: FoliageFamily, phase: FoliagePhase, gain: number, dest: AudioNode, at: FoliageSwingSum | null): void {
     if (!ctx || !rustleBank || rustleVoices >= RUSTLE_MAX_VOICES) return;
     const bank = rustleBank[fam][phase];
+    if (bank.length === 0) return;
     let v = Math.floor(nextRand() * bank.length);
     if (v === rustleLast[fam]) v = (v + 1) % bank.length;
     rustleLast[fam] = v;
     const t0 = ctx.currentTime;
     const src = ctx.createBufferSource();
     src.buffer = bank[v];
-    src.playbackRate.value = 0.93 + nextRand() * 0.14;
+    const rate = 0.93 + nextRand() * 0.14;
+    src.playbackRate.value = rate;
     const g = ctx.createGain();
     g.gain.value = gain;
     src.connect(g);
@@ -1237,9 +1262,22 @@ export function createSpatialAudio(
       panner.distanceModel = 'inverse';
       panner.refDistance = 1;
       panner.rolloffFactor = 1;
-      panner.positionX.value = at.x / at.e;
+      const x = at.x / at.e;
+      const z = at.z / at.e;
+      panner.positionX.value = x;
       panner.positionY.value = at.y / at.e;
-      panner.positionZ.value = at.z / at.e;
+      panner.positionZ.value = z;
+      const dl = Math.hypot(at.dx, at.dz);
+      if (dl > 1e-6) {
+        // Leaves sweep up to ~0.45 m over the push (less on the way home); the glide ends at the
+        // swing's fastest point plus a little, then the tail rings where the leaves came to rest.
+        const travel = (phase === 'push' ? RUSTLE_PUSH_TRAVEL : RUSTLE_BACK_TRAVEL) / dl;
+        const tEnd = t0 + (bank[v].duration / rate) * 0.55;
+        panner.positionX.setValueAtTime(x, t0);
+        panner.positionZ.setValueAtTime(z, t0);
+        panner.positionX.linearRampToValueAtTime(x + at.dx * travel, tEnd);
+        panner.positionZ.linearRampToValueAtTime(z + at.dz * travel, tEnd);
+      }
       g.connect(panner);
       panner.connect(dest);
     } else {
@@ -1256,35 +1294,39 @@ export function createSpatialAudio(
   }
 
   /**
-   * Drains the plants' swing events. Each family speaks at most once per RUSTLE_GAP; swings that
-   * land while it waits are merged (energy summed, position energy-weighted) into the next voice,
-   * so a bush of many sprigs is one rustle, louder, not a burst of copies.
+   * Drains the plants' swing events. Each family speaks at most once per RUSTLE_GAP on each side of
+   * the path; swings that land while it waits are merged (energy summed, position and direction
+   * energy-weighted) into the next voice, so a bush of many sprigs is one rustle, louder, not a
+   * burst of copies, and plants parted to both sides are two voices moving apart.
    */
   function updateFoliageBrush(time: number): void {
     const live = started && ctx && ctx.state === 'running' && !muted && foliageBus && rustleBank;
     for (const fam of FOLIAGE_FAMILIES) {
       const src = FOLIAGE_SWINGS[fam];
       const pend = rustlePending[fam];
-      for (const ph of ['push', 'back'] as const) {
-        const a = src[ph];
-        if (live && a.n > 0) {
-          const b = pend[ph];
-          b.n += a.n; b.e += a.e; b.x += a.x; b.y += a.y; b.z += a.z;
-          if (a.max > b.max) b.max = a.max;
+      for (let side = 0; side < 2; side++) {
+        for (const ph of ['push', 'back'] as const) {
+          const a = src[ph][side];
+          if (live && a.n > 0) {
+            const b = pend[ph][side];
+            b.n += a.n; b.e += a.e; b.x += a.x; b.y += a.y; b.z += a.z; b.dx += a.dx; b.dz += a.dz;
+            if (a.max > b.max) b.max = a.max;
+          }
+          clearSwingSum(a);
         }
-        a.n = a.e = a.max = a.x = a.y = a.z = 0;
+        if (!live || time < rustleNext[fam][side]) continue;
+        // A push and a return in the same window: the push speaks (it is the louder, driven swing).
+        const ph: FoliagePhase = pend.push[side].n > 0 ? 'push' : 'back';
+        const p = pend[ph][side];
+        if (p.n === 0) continue;
+        // Loudness from the merged swing energy, soft-saturating: one grass blade at full swing
+        // (~4.5 rad/s) is ~0.7, a crowd of them approaches 1. A return swing is half of that.
+        const level = (1 - Math.exp(-Math.sqrt(p.e) / RUSTLE_REF_SPEED)) * (ph === 'push' ? 1 : 0.5);
+        playRustle(fam, ph, RUSTLE_GAIN[fam] * level, foliageBus!, p);
+        rustleNext[fam][side] = time + RUSTLE_GAP[fam] * (0.85 + 0.3 * nextRand());
+        clearSwingSum(pend.push[side]);
+        clearSwingSum(pend.back[side]);
       }
-      if (!live || time < rustleNext[fam]) continue;
-      // A push and a return in the same window: the push speaks (it is the louder, driven swing).
-      const ph: FoliagePhase = pend.push.n > 0 ? 'push' : 'back';
-      const p = pend[ph];
-      if (p.n === 0) continue;
-      // Loudness from the merged swing energy, soft-saturating: one grass blade at full swing
-      // (~4.5 rad/s) is ~0.7, a crowd of them approaches 1. A return swing is half of that.
-      const level = (1 - Math.exp(-Math.sqrt(p.e) / RUSTLE_REF_SPEED)) * (ph === 'push' ? 1 : 0.5);
-      playRustle(fam, ph, RUSTLE_GAIN[fam] * level, foliageBus!, p);
-      rustleNext[fam] = time + RUSTLE_GAP[fam] * (0.85 + 0.3 * nextRand());
-      for (const q of [pend.push, pend.back]) q.n = q.e = q.max = q.x = q.y = q.z = 0;
     }
   }
 

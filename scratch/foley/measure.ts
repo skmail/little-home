@@ -1,6 +1,6 @@
 // Renders every foliage rustle variant with the shipping code and gates it (rules 2-3 of
 // generated-sfx-must-decay): decay >= 15 dB, energy above 6 kHz <= -20 dB, low end <= -20 dB
-// (click gate), ring (peak to -40 dB) <= 0.4 s. "grain" = kurtosis of the signal over its own
+// (click gate), ring (peak to -40 dB) <= 0.4 s, or 3/4 of the event when the swing itself lasts longer. "grain" = kurtosis of the signal over its own
 // 10 ms RMS: Gaussian noise reads 3; discrete contacts read well above it.
 // Use: bun scratch/foley/measure.ts [outDir]   (writes <family>_<phase>_<n>.wav)
 import { FOLIAGE_FAMILIES, FOLIAGE_VARIANTS, renderFoliageEvent } from '../../src/scene/foliageFoley';
@@ -84,7 +84,7 @@ for (const fam of FOLIAGE_FAMILIES) for (const ph of ['push', 'back'] as const) 
     const x = renderFoliageEvent(fam, ph, v + 1, SR);
     fs.writeFileSync(path.join(outDir, `${fam}_${ph}_${v}.wav`), wav(x));
     const m = measure(x);
-    const ok = m.decay >= 15 && m.hf <= -20 && m.lf <= -20 && m.ring <= 0.4;
+    const ok = m.decay >= 15 && m.hf <= -20 && m.lf <= -20 && m.ring <= Math.max(0.4, m.dur * 0.75);
     if (!ok) fails++;
     rows.push(m);
     console.log(`${(fam + '_' + ph + '_' + v).padEnd(18)} ${m.dur.toFixed(2)}  ${m.decay.toFixed(1).padStart(5)}  ${m.ring.toFixed(2)}  ${m.hf.toFixed(1).padStart(5)}  ${m.lf.toFixed(1).padStart(5)}  ${m.kurt.toFixed(1).padStart(4)}  ${m.centroid.toFixed(0).padStart(5)}${ok ? '' : '  FAIL'}`);

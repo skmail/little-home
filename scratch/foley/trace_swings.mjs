@@ -24,7 +24,7 @@ await page.waitForTimeout(800);
 const out = await page.evaluate(([sx, sz, yaw, plan]) => {
   window.requestAnimationFrame = () => 0;
   const fp = window.__FP__, S = window.__SWINGS__;
-  const drain = () => { const ev = []; for (const fam in S) for (const ph of ['push', 'back']) { const s = S[fam][ph]; if (s.n) ev.push({ fam, ph, n: s.n, max: s.max, e: s.e, x: s.x / s.e, z: s.z / s.e }); s.n = s.e = s.max = s.x = s.y = s.z = 0; } return ev; };
+  const drain = () => { const ev = []; for (const fam in S) for (const ph of ["push", "back"]) for (const s of S[fam][ph]) { if (s.n) ev.push({ fam, ph, n: s.n, max: s.max, e: s.e, x: s.x / s.e, z: s.z / s.e, dx: s.dx, dz: s.dz }); s.n = s.e = s.max = s.x = s.y = s.z = s.dx = s.dz = 0; } return ev; };
   fp.setPose(sx, 2.2, sz, yaw, -0.32);
   for (let i = 0; i < 70; i++) fp.stepInput(1 / 60, {});
   drain();
@@ -42,6 +42,6 @@ for (const e of out) {
   byFam[k].frames++; byFam[k].plants += e.n; byFam[k].max = Math.max(byFam[k].max, e.max); byFam[k].peaks.push(e.max);
 }
 for (const [k, v] of Object.entries(byFam)) { v.peaks.sort((a, b) => a - b); console.log(`${k.padEnd(16)} frames with events ${v.frames}, plants ${v.plants}, peak max ${v.max.toFixed(2)}, median ${v.peaks[v.peaks.length >> 1].toFixed(2)} rad/s`); }
-if (process.env.VERBOSE) for (const e of out) console.log(`${e.t.toFixed(2)} ${e.fam} ${e.ph} n=${e.n} max=${e.max.toFixed(2)} at (${e.x.toFixed(2)},${e.z.toFixed(2)}) walker (${e.px.toFixed(2)},${e.pz.toFixed(2)})`);
+if (process.env.VERBOSE) for (const e of out) console.log(`${e.t.toFixed(2)} ${e.fam} ${e.ph} n=${e.n} max=${e.max.toFixed(2)} at (${e.x.toFixed(2)},${e.z.toFixed(2)}) dir (${(e.dx / Math.hypot(e.dx, e.dz)).toFixed(2)},${(e.dz / Math.hypot(e.dx, e.dz)).toFixed(2)}) walker (${e.px.toFixed(2)},${e.pz.toFixed(2)})`);
 fs.writeFileSync(path.resolve('scratch/foley/trace.json'), JSON.stringify(out));
 await browser.close(); server.close();

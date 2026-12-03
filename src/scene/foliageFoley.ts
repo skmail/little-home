@@ -102,7 +102,7 @@ function mulberry32(seed: number): () => number {
   };
 }
 
-/** Swing envelope 0..1: smooth rise to the fastest point, then an exponential settle to zero. */
+/** Swing envelope 0..1: smooth rise to the fastest point, then a long soft settle to zero. */
 function swingEnv(t: number, rise: number, fall: number): number {
   if (t < 0) return 0;
   if (t < rise) {
@@ -111,8 +111,8 @@ function swingEnv(t: number, rise: number, fall: number): number {
   }
   const u = (t - rise) / fall;
   if (u >= 1) return 0;
-  // exp(-4.5u) reaches -39 dB at the end; the (1-u) factor lands it exactly on zero.
-  return Math.exp(-4.5 * u) * (1 - u);
+  // exp(-3u) leaves a long quiet "shhh" tail (-19 dB halfway); the (1-u) factor lands it on zero.
+  return Math.exp(-3 * u) * (1 - u);
 }
 
 /** RBJ band-pass (0 dB peak) and 2nd-order low/high-pass coefficients. */
@@ -175,43 +175,56 @@ function addGrain(
 }
 
 /**
- * Renders one rustle event. `push` is the full swing; `back` is the plant swinging home on its own:
- * a shorter, sparser envelope (fewer leaves still touching), so it is softer by nature, not only by gain.
- * Output is peak-normalised to 0.9; runtime gain sets the level.
+ * Renders one rustle event, shaped "she-sss-shhh": a soft darker onset, brightest where the plant
+ * moves fastest, then a long tail that darkens as it settles. A variant is 1-3 overlapping
+ * sub-swishes (leaves passing one after another), each with its own timing, level and leaf size.
+ * `back` is the plant swinging home on its own: fewer sub-swishes, sparser contacts, so it is softer
+ * by nature, not only by gain. Output is peak-normalised to 0.9; runtime gain sets the level.
  */
 export function renderFoliageEvent(family: FoliageFamily, phase: FoliagePhase, seed: number, sr: number): Float32Array {
   const spec = SPECS[family];
   const rand = mulberry32(seed * 2654435761 + (phase === 'push' ? 17 : 91));
   const back = phase === 'back';
-  // Each variant has its own swing timing (±20 %) and leaf size (±12 % band shift).
-  const rise = spec.rise * (back ? 1.2 : 1) * (0.8 + 0.4 * rand());
-  const fall = spec.fall * (back ? 0.85 : 1) * (0.8 + 0.4 * rand());
-  const bandShift = 0.88 + 0.24 * rand();
-  const dur = rise + fall;
+  const subs = 1 + Math.floor(rand() * (back ? 2 : 3));
+  const sub: Array<{ at: number; rise: number; fall: number; gain: number; band: number }> = [];
+  let dur = 0;
+  for (let k = 0; k < subs; k++) {
+    const rise = spec.rise * (back ? 1.2 : 1) * (0.75 + 0.5 * rand());
+    const fall = spec.fall * 1.2 * (back ? 0.85 : 1) * (0.75 + 0.5 * rand());
+    const at = k === 0 ? 0 : sub[k - 1].at + 0.05 + 0.11 * rand();
+    sub.push({ at, rise, fall, gain: k === 0 ? 1 : 0.5 + 0.35 * rand(), band: 0.88 + 0.24 * rand() });
+    dur = Math.max(dur, at + rise + fall);
+  }
   const out = new Float32Array(Math.ceil((dur + 0.06) * sr));
+  // Overlapping sub-swishes share the contact budget, so a cluster is fuller, not denser.
+  const density = (back ? 0.5 : 1) / Math.sqrt(subs);
 
-  for (const L of spec.layers) {
-    const rate = L.rate * (back ? 0.5 : 1);
-    const flutterPh = rand() * Math.PI * 2;
-    const flutterHz = L.flutterHz * (0.85 + 0.3 * rand());
-    // Poisson process at the peak rate, thinned by the envelope (and the flutter comb).
-    let t = -Math.log(1 - rand()) / rate;
-    while (t < dur) {
-      const e = swingEnv(t, rise, fall);
-      let accept = e;
-      if (flutterHz > 0) {
-        const c = 0.5 + 0.5 * Math.sin(2 * Math.PI * flutterHz * t + flutterPh);
-        accept *= 0.35 + 0.65 * c * c;
+  for (const sw of sub) {
+    const swDur = sw.rise + sw.fall;
+    for (const L of spec.layers) {
+      const rate = L.rate * density;
+      const flutterPh = rand() * Math.PI * 2;
+      const flutterHz = L.flutterHz * (0.85 + 0.3 * rand());
+      // Poisson process at the peak rate, thinned by the envelope (and the flutter comb).
+      let t = -Math.log(1 - rand()) / rate;
+      while (t < swDur) {
+        const e = swingEnv(t, sw.rise, sw.fall);
+        let accept = e;
+        if (flutterHz > 0) {
+          const c = 0.5 + 0.5 * Math.sin(2 * Math.PI * flutterHz * t + flutterPh);
+          accept *= 0.35 + 0.65 * c * c;
+        }
+        if (rand() < accept) {
+          // Brightest at the fastest point; the tail darkens as the plant settles.
+          const settle = t > sw.rise ? 1 - 0.2 * ((t - sw.rise) / sw.fall) : 1;
+          const f = (L.fLo + (L.fHi - L.fLo) * rand()) * sw.band * (0.78 + 0.4 * e) * settle;
+          const ex = L.exLo + (L.exHi - L.exLo) * rand();
+          // Louder contacts at the fastest point; even sizes keep it a slide, not a crackle.
+          const amp = L.gain * sw.gain * Math.sqrt(e) * (0.5 + 0.5 * rand());
+          addGrain(out, Math.floor((sw.at + t) * sr), sr, rand, f, L.q, ex, L.mode2, L.mode2Gain, amp);
+        }
+        t += -Math.log(1 - rand()) / rate;
       }
-      if (rand() < accept) {
-        // The sweep: the band brightens as the plant speeds up and darkens as it settles.
-        const f = (L.fLo + (L.fHi - L.fLo) * rand()) * bandShift * (0.8 + 0.3 * e);
-        const ex = L.exLo + (L.exHi - L.exLo) * rand();
-        // Louder contacts at the fastest point; even sizes keep it a slide, not a crackle.
-        const amp = L.gain * Math.sqrt(e) * (0.5 + 0.5 * rand());
-        addGrain(out, Math.floor(t * sr), sr, rand, f, L.q, ex, L.mode2, L.mode2Gain, amp);
-      }
-      t += -Math.log(1 - rand()) / rate;
     }
   }
 
@@ -232,4 +245,4 @@ export function renderFoliageEvent(family: FoliageFamily, phase: FoliagePhase, s
 }
 
 /** Variants baked per family and phase. */
-export const FOLIAGE_VARIANTS = 6;
+export const FOLIAGE_VARIANTS = 10;

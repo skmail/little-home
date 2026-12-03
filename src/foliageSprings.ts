@@ -18,8 +18,9 @@ import { FOLIAGE_FAMILIES, type FoliageFamily } from './scene/foliageFoley';
  * are summed per plant family into FOLIAGE_SWINGS, which the audio drains each frame.
  */
 
-/** Swing events summed since the last drain: count, energy (sum of peak^2), loudest peak, and the
- *  energy-weighted root position (x/y/z hold sums; divide by e). */
+/** Swing events summed since the last drain: count, energy (sum of peak^2), loudest peak, the
+ *  energy-weighted root position and the energy-weighted direction the leaves travel (unit vectors
+ *  summed; x/y/z/dx/dz hold sums, so divide the position by e and normalise the direction). */
 export interface FoliageSwingSum {
   n: number;
   e: number;
@@ -27,11 +28,31 @@ export interface FoliageSwingSum {
   x: number;
   y: number;
   z: number;
+  dx: number;
+  dz: number;
 }
 
+export const emptySwingSum = (): FoliageSwingSum => ({ n: 0, e: 0, max: 0, x: 0, y: 0, z: 0, dx: 0, dz: 0 });
+
+export function clearSwingSum(s: FoliageSwingSum): void {
+  s.n = s.e = s.max = s.x = s.y = s.z = s.dx = s.dz = 0;
+}
+
+/** Per phase, [left, right]: the side of the walker's path the leaves travel toward. Kept apart so
+ *  plants parted to both sides at once are two voices moving apart, not one that cancels out. */
+export interface FamilySwings {
+  push: [FoliageSwingSum, FoliageSwingSum];
+  back: [FoliageSwingSum, FoliageSwingSum];
+}
+
+export const emptyFamilySwings = (): FamilySwings => ({
+  push: [emptySwingSum(), emptySwingSum()],
+  back: [emptySwingSum(), emptySwingSum()],
+});
+
 export const FOLIAGE_SWINGS = Object.fromEntries(
-  FOLIAGE_FAMILIES.map((f) => [f, { push: { n: 0, e: 0, max: 0, x: 0, y: 0, z: 0 }, back: { n: 0, e: 0, max: 0, x: 0, y: 0, z: 0 } }]),
-) as Record<FoliageFamily, { push: FoliageSwingSum; back: FoliageSwingSum }>;
+  FOLIAGE_FAMILIES.map((f) => [f, emptyFamilySwings()]),
+) as Record<FoliageFamily, FamilySwings>;
 
 /** One sound per plant: a flower's centre and petals share its stem's instances, so only the stem speaks. */
 const SWING_FAMILY: Record<string, FoliageFamily> = {
@@ -55,14 +76,24 @@ const SWING_REARM = 0.35;
 const BOUGH_SPEED = 0.35 / 0.6;
 const BOUGH_SMOOTH = 0.04;
 
-function addSwing(sum: FoliageSwingSum, peak: number, x: number, y: number, z: number): void {
+/** (dirX, dirZ): the direction the leaves travel, any length (normalised here; zero = none). */
+/** Files a swing under its phase and side: (nx, nz) is the left normal of the walker's path. */
+function addSwing(
+  fam: FamilySwings, push: boolean, nx: number, nz: number,
+  peak: number, x: number, y: number, z: number, dirX: number, dirZ: number,
+): void {
+  const sum = (push ? fam.push : fam.back)[dirX * nx + dirZ * nz >= 0 ? 0 : 1];
   const e = peak * peak;
+  const dl = Math.sqrt(dirX * dirX + dirZ * dirZ);
+  const de = dl > 1e-6 ? e / dl : 0;
   sum.n++;
   sum.e += e;
   if (peak > sum.max) sum.max = peak;
   sum.x += x * e;
   sum.y += y * e;
   sum.z += z * e;
+  sum.dx += dirX * de;
+  sum.dz += dirZ * de;
 }
 
 /**
@@ -116,7 +147,7 @@ interface SpringMesh {
   grid: Map<number, Int32Array>;
   reach0: number;
   maxAng: number;
-  family: { push: FoliageSwingSum; back: FoliageSwingSum } | null;
+  family: FamilySwings | null;
   peak: Float32Array;
 }
 
@@ -135,7 +166,7 @@ interface BoughRings {
   liveCount: number;
   next: Int32Array;
   grid: Map<number, Int32Array>;
-  family: { push: FoliageSwingSum; back: FoliageSwingSum };
+  family: FamilySwings;
 }
 
 interface WindPushData {
@@ -361,7 +392,8 @@ export class FoliageSprings {
         if (m.family) {
           const peak = trackPeak(m.peak, i, Math.sqrt(vx * vx + vz * vz));
           // Still driven by the walker at its fastest: a push. Otherwise it swings home alone.
-          if (peak > 0) addSwing(amt > 1e-4 ? m.family.push : m.family.back, peak, rx, ry, rz);
+          // The tip travels along the angular velocity (tilt and velocity share the tip's frame).
+          if (peak > 0) addSwing(m.family, amt > 1e-4, nx, nz, peak, rx, ry, rz, vx, vz);
           if (restNow) m.peak[i] = 0;
         }
         m.tx[i] = tx;
@@ -433,7 +465,9 @@ export class FoliageSprings {
         if (peak > 0) {
           // Heard where the body meets the boughs: the ring's point nearest the walker.
           const k = Math.min(r.radius[i], dist) / Math.max(dist, 1e-4);
-          addSwing(rate > 0 ? r.family.push : r.family.back, peak, rx - dx * k, ry, rz - dz * k);
+          // Boughs give way sideways off the body and swing back toward it.
+          const s = rate > 0 ? 1 : -1;
+          addSwing(r.family, rate > 0, nx, nz, peak, rx - dx * k, ry, rz - dz * k, dx * s, dz * s);
         }
         if (touch > 1e-4 || Math.abs(rate) > 1e-3) r.live[live++] = i;
         else r.touch[i] = r.rate[i] = r.peak[i] = 0;
@@ -446,7 +480,7 @@ export class FoliageSprings {
 function buildRings(
   obj: THREE.InstancedMesh,
   anchorY: number,
-  family: { push: FoliageSwingSum; back: FoliageSwingSum },
+  family: FamilySwings,
 ): BoughRings {
   const count = obj.count;
   obj.geometry.computeBoundingBox();
