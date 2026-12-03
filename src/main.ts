@@ -16,7 +16,7 @@ import { bakeFlowObstacleTextureAsync } from './waterSimPass';
 import { createSliceYield, nextPaintFrame } from './frameYield';
 import { passWarmJobs, sceneWarmJobs, warmProgramsAsync } from './shaderWarmup';
 import { HybridShadowSystem, installHybridPCSSShadowChunk } from './scene/hybridShadows';
-import { getControlMode, getSceneVariant, SCENE_PARAMS } from './scene/params';
+import { getControlMode, getSceneVariant, SCENE_PARAMS, type SceneVariant } from './scene/params';
 import { createFirstPersonController, type FirstPersonHandle } from './firstPerson';
 import { installDebugCopy } from './debugInfo';
 import { updateProceduralFavicon } from './favicon';
@@ -1061,59 +1061,60 @@ if (!isCapture) {
   soundBar.className = 'scene-bar';
 
   const ICON_AUDIO_ON =
-    '<svg class="scene-pill-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
     '<path d="M2.5 6.2h2.4l3.3-2.7v9L4.9 9.8H2.5a.8.8 0 0 1-.8-.8V7a.8.8 0 0 1 .8-.8z"/>' +
     '<path d="M11 5.6a3.4 3.4 0 0 1 0 4.8"/><path d="M13 3.7a6 6 0 0 1 0 8.6"/></svg>';
   const ICON_AUDIO_OFF =
-    '<svg class="scene-pill-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
     '<path d="M2.5 6.2h2.4l3.3-2.7v9L4.9 9.8H2.5a.8.8 0 0 1-.8-.8V7a.8.8 0 0 1 .8-.8z"/>' +
     '<path d="M11 6l3.2 4"/><path d="M14.2 6L11 10"/></svg>';
   const ICON_MUSIC_ON =
-    '<svg class="scene-pill-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
     '<path d="M6.2 12.2V4.3l7-1.5v7.9"/><circle cx="4.5" cy="12.2" r="1.7"/><circle cx="11.5" cy="10.7" r="1.7"/></svg>';
   const ICON_MUSIC_OFF =
-    '<svg class="scene-pill-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
     '<path d="M6.2 12.2V4.3l7-1.5v5.1"/><circle cx="4.5" cy="12.2" r="1.7"/><path d="M2.2 2.2l11.6 11.6"/></svg>';
   const ICON_SUN =
-    '<svg class="scene-pill-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
     '<circle cx="8" cy="8" r="2.9"/><path d="M8 1.6v1.5M8 12.9v1.5M1.6 8h1.5M12.9 8h1.5M3.5 3.5l1.1 1.1M11.4 11.4l1.1 1.1M12.5 3.5l-1.1 1.1M4.6 11.4l-1.1 1.1"/></svg>';
   const ICON_MOON =
-    '<svg class="scene-pill-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
     '<path d="M13.2 9.8A5.4 5.4 0 0 1 6.2 2.8a5.6 5.6 0 1 0 7 7z"/></svg>';
 
   const audioBtn = document.createElement('button');
   audioBtn.type = 'button';
-  audioBtn.className = 'scene-pill';
+  audioBtn.className = 'scene-icon-btn';
 
   const musicBtn = document.createElement('button');
   musicBtn.type = 'button';
-  musicBtn.className = 'scene-pill';
+  musicBtn.className = 'scene-icon-btn';
 
   const dayNightBtn = document.createElement('button');
   dayNightBtn.type = 'button';
-  dayNightBtn.className = 'scene-pill';
+  dayNightBtn.className = 'scene-icon-btn';
 
-  const setPillContent = (btn: HTMLButtonElement, iconSvg: string, label: string, keyHint: string) => {
-    btn.innerHTML = `${iconSvg}<span>${label}</span><span class="scene-pill-key">${keyHint}</span>`;
+  // Icon only: the icon shows the state; aria-label names the action (keys M, N, T still work).
+  const setIcon = (btn: HTMLButtonElement, iconSvg: string) => {
+    btn.innerHTML = iconSvg;
   };
 
   const refreshAudioLabel = () => {
     const active = Boolean(spatialAudio?.isStarted() && !spatialAudio.isMuted());
-    setPillContent(audioBtn, active ? ICON_AUDIO_ON : ICON_AUDIO_OFF, '3D Audio', 'M');
+    setIcon(audioBtn, active ? ICON_AUDIO_ON : ICON_AUDIO_OFF);
     audioBtn.classList.toggle('is-audio-on', active);
     audioBtn.setAttribute('aria-pressed', String(active));
     audioBtn.setAttribute('aria-label', active ? 'Mute 3D Audio' : 'Unmute 3D Audio');
   };
   const refreshMusicLabel = () => {
     const active = Boolean(cozyMusic?.isStarted() && !cozyMusic.isMuted());
-    setPillContent(musicBtn, active ? ICON_MUSIC_ON : ICON_MUSIC_OFF, 'Music', 'N');
+    setIcon(musicBtn, active ? ICON_MUSIC_ON : ICON_MUSIC_OFF);
     musicBtn.classList.toggle('is-music-on', active);
     musicBtn.setAttribute('aria-pressed', String(active));
     musicBtn.setAttribute('aria-label', active ? 'Mute Music' : 'Unmute Music');
   };
   const refreshDayNightLabel = () => {
     const isNight = built.isNightTarget();
-    setPillContent(dayNightBtn, isNight ? ICON_MOON : ICON_SUN, isNight ? 'Night' : 'Day', 'T');
+    setIcon(dayNightBtn, isNight ? ICON_MOON : ICON_SUN);
     dayNightBtn.classList.toggle('is-night', isNight);
     dayNightBtn.classList.toggle('is-day', !isNight);
     dayNightBtn.setAttribute('aria-pressed', String(isNight));
@@ -1127,6 +1128,38 @@ if (!isCapture) {
   soundBar.appendChild(audioBtn);
   soundBar.appendChild(musicBtn);
   soundBar.appendChild(dayNightBtn);
+
+  // Scene picker: a native dropdown (phones get the system picker). Picking a scene reloads the
+  // page with its ?scene=; other query parameters, such as ?control=first, are kept.
+  const SCENES: Array<{ variant: SceneVariant; name: string }> = [
+    { variant: 'classic', name: 'Classic' },
+    { variant: 'modern', name: 'Modern' },
+    { variant: 'train', name: 'Train' },
+  ];
+  const scenePicker = document.createElement('label');
+  scenePicker.className = 'scene-select';
+  const sceneSelect = document.createElement('select');
+  sceneSelect.setAttribute('aria-label', 'Scene');
+  for (const sc of SCENES) {
+    const opt = document.createElement('option');
+    opt.value = sc.variant;
+    opt.textContent = sc.name;
+    sceneSelect.appendChild(opt);
+  }
+  sceneSelect.value = sceneVariant;
+  sceneSelect.addEventListener('change', () => {
+    const params = new URLSearchParams(window.location.search);
+    if (sceneSelect.value === 'classic') params.delete('scene');
+    else params.set('scene', sceneSelect.value);
+    const query = params.toString();
+    window.location.assign(`${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash}`);
+  });
+  scenePicker.appendChild(sceneSelect);
+  scenePicker.insertAdjacentHTML(
+    'beforeend',
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 6.5L8 10l3.5-3.5"/></svg>'
+  );
+  soundBar.appendChild(scenePicker);
   document.body.appendChild(soundBar);
 
   let userExplicitMute = false;

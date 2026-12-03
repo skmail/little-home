@@ -107,96 +107,104 @@ canvas {
   z-index: 10;
 }
 
-.scene-pill {
+/* Round icon buttons: icon only, full ink in every state (the icon shows the state). */
+.scene-icon-btn {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  height: 32px;
-  padding: 0 11px 0 10px;
-  border-radius: 8px;
-  border: 1px solid rgba(255, 255, 255, 0.26);
-  background: rgba(255, 255, 255, 0.38);
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.44);
+  background: rgba(255, 255, 255, 0.70);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
-  color: rgba(28, 25, 22, 0.56);
-  font: 500 11.5px/1 system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
-  letter-spacing: 0.01em;
+  color: #1c1916;
   cursor: pointer;
   user-select: none;
   -webkit-user-select: none;
   touch-action: manipulation;
-  transition: background-color 0.16s ease, color 0.16s ease, border-color 0.16s ease, transform 0.12s ease;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 0.16s ease, box-shadow 0.16s ease, transform 0.12s ease;
 }
 
-.scene-pill:hover {
-  background: rgba(255, 255, 255, 0.86);
-  border-color: rgba(255, 255, 255, 0.55);
-  color: #191715;
-}
-
-.scene-pill:active {
-  transform: scale(0.97);
-}
-
-.scene-pill svg {
-  width: 14px;
-  height: 14px;
-  flex-shrink: 0;
+.scene-icon-btn svg {
+  width: 16px;
+  height: 16px;
   display: block;
 }
 
-.scene-pill-key {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
-  border-radius: 4px;
-  background: rgba(28, 25, 22, 0.07);
-  color: rgba(28, 25, 22, 0.48);
-  font: 600 9.5px/1 system-ui, -apple-system, sans-serif;
-  letter-spacing: 0.02em;
+.scene-icon-btn:active {
+  transform: scale(0.95);
 }
 
-.scene-pill.is-audio-on,
-.scene-pill.is-music-on,
-.scene-pill.is-day,
-.scene-pill.is-night {
-  background: rgba(255, 255, 255, 0.70);
-  border-color: rgba(255, 255, 255, 0.44);
+/* Scene dropdown: same surface as the buttons, round-ended; space (not a divider) sets it apart. */
+.scene-select {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  margin-left: 10px;
   color: #1c1916;
 }
 
-.scene-pill.is-audio-on:hover,
-.scene-pill.is-music-on:hover,
-.scene-pill.is-day:hover,
-.scene-pill.is-night:hover {
-  background: rgba(255, 255, 255, 0.88);
-  color: #11100e;
+.scene-select select {
+  appearance: none;
+  -webkit-appearance: none;
+  height: 36px;
+  padding: 0 32px 0 15px;
+  border-radius: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.44);
+  background: rgba(255, 255, 255, 0.70);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: inherit;
+  font: 500 13px/1 system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 0.16s ease, box-shadow 0.16s ease;
 }
 
-.scene-pill.is-audio-on .scene-pill-key,
-.scene-pill.is-music-on .scene-pill-key,
-.scene-pill.is-day .scene-pill-key,
-.scene-pill.is-night .scene-pill-key {
-  background: rgba(28, 25, 22, 0.08);
-  color: rgba(28, 25, 22, 0.58);
+.scene-select svg {
+  position: absolute;
+  right: 11px;
+  width: 14px;
+  height: 14px;
+  pointer-events: none;
+}
+
+/* Hover and keyboard focus: a thin accent ring outside the shape (no glow). */
+.scene-icon-btn:hover,
+.scene-select select:hover {
+  background: rgba(255, 255, 255, 0.88);
+}
+
+.scene-icon-btn:hover,
+.scene-icon-btn:focus-visible,
+.scene-select select:hover,
+.scene-select select:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.9), 0 0 0 3.5px rgba(48, 108, 110, 0.55);
 }
 
 @media (pointer: coarse) {
-  .scene-pill {
-    height: 38px;
-    padding: 0 14px 0 12px;
-    font-size: 12.5px;
-    gap: 8px;
+  .scene-icon-btn {
+    width: 44px;
+    height: 44px;
   }
-  .scene-pill svg {
-    width: 15px;
-    height: 15px;
+  .scene-icon-btn svg {
+    width: 18px;
+    height: 18px;
   }
-  .scene-pill-key {
-    display: none;
+  .scene-select select {
+    height: 44px;
+    border-radius: 22px;
+    padding: 0 36px 0 18px;
+    font-size: 15px;
+  }
+  .scene-icon-btn:hover,
+  .scene-select select:hover {
+    box-shadow: none;
   }
 }
 
