@@ -218,8 +218,26 @@ export const CLACK_VARIANTS = 8;
  */
 export function renderWhistle(seed: number, sr: number): Float32Array {
   const rand = mulberry32(seed * 3266489917 + 13);
-  const hold = 1.0 + 0.3 * rand();
-  const open = 0.09, close = 0.28;
+  return blowWhistle(rand, 1.0 + 0.3 * rand(), 0.09, 0.28, sr);
+}
+
+/** Whistle variants baked. */
+export const WHISTLE_VARIANTS = 3;
+
+/**
+ * One short peep of the same whistle, a warning to someone on the line: the valve is snapped open
+ * and shut, so the chord barely settles (~0.15 s of tone) before it sags away. Output peaks at 0.9.
+ */
+export function renderWhistlePeep(seed: number, sr: number): Float32Array {
+  const rand = mulberry32(seed * 2246822519 + 29);
+  return blowWhistle(rand, 0.1 + 0.04 * rand(), 0.05, 0.09, sr);
+}
+
+/** Peep variants baked. */
+export const PEEP_VARIANTS = 3;
+
+/** One blow with the valve open `hold` s, opening over `open` s and closing over `close` s. */
+function blowWhistle(rand: () => number, hold: number, open: number, close: number, sr: number): Float32Array {
   const dur = open + hold + close + 0.45;
   const n = Math.ceil(dur * sr);
   const out = new Float32Array(n);
@@ -244,7 +262,7 @@ export function renderWhistle(seed: number, sr: number): Float32Array {
       const v = valve(t);
       if (v <= 0 && t > open) continue;
       // Pitch follows pressure: up from -6 % as the valve opens, down -4 % as it closes.
-      const scoop = t < 0.12 ? -0.06 * (1 - t / 0.12) ** 2 : 0;
+      const scoop = t < open + 0.03 ? -0.06 * (1 - t / (open + 0.03)) ** 2 : 0;
       const sag = t > open + hold ? -0.04 * Math.min(1, (t - open - hold) / close) : 0;
       const f = f0 * (1 + scoop + sag + 0.0025 * Math.sin(TAU * vibHz * t));
       ph += (TAU * f) / sr;
@@ -262,8 +280,38 @@ export function renderWhistle(seed: number, sr: number): Float32Array {
   return finish(out, 0.9, sr);
 }
 
-/** Whistle variants baked. */
-export const WHISTLE_VARIANTS = 3;
+/**
+ * The brakes going on: steam let into the brake cylinder and out at the ejector, a jet of fine
+ * eddies ringing broad bands around 1-2.5 kHz. It bursts in over ~0.12 s (soft, no click), eases as
+ * the pressure equalises, and dies away over ~1.5 s. Kept dark, nothing much above 4 kHz, so it
+ * reads as steam, not hiss. Output peaks at 0.9.
+ */
+export function renderBrakeHiss(seed: number, sr: number): Float32Array {
+  const rand = mulberry32(seed * 1597334677 + 41);
+  const dur = 2.2;
+  const n = Math.ceil(dur * sr);
+  const jet = new Float32Array(n);
+  const rate = 6000;
+  const fall = 0.5 + 0.1 * rand();
+  let t = -Math.log(1 - rand()) / rate;
+  while (t < dur) {
+    const rise = Math.min(1, t / 0.12);
+    const env = rise * rise * (3 - 2 * rise) * (0.35 + 0.65 * Math.exp(-t / 0.25)) * Math.exp(-Math.max(0, t - 0.25) / fall);
+    jet[Math.floor(t * sr)] += (rand() * 2 - 1) * env;
+    t += -Math.log(1 - rand()) / rate;
+  }
+  const out = new Float32Array(n);
+  addMode(out, jet, 1100 * (0.95 + 0.1 * rand()), 1.3, 1.0, sr);
+  addMode(out, jet, 2100 * (0.95 + 0.1 * rand()), 1.6, 0.5, sr);
+  addMode(out, jet, 650, 1.2, 0.3, sr);
+  filterInPlace(out, biquad('hp', 400, 0.707, sr));
+  filterInPlace(out, biquad('lp', 3400, 0.707, sr));
+  filterInPlace(out, biquad('lp', 4200, 0.6, sr));
+  return finish(out, 0.9, sr);
+}
+
+/** Brake hiss variants baked. */
+export const BRAKE_VARIANTS = 2;
 
 /**
  * A soft side-rod knock: the rod's bushes have a little play, so as the load reverses at each dead

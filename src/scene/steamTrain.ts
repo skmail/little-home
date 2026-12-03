@@ -3,6 +3,7 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { RAIL_TOP_OFFSET, TRACK_DECK, TRACK_GAUGE, type TrainTrackSystem } from './trainTrack';
 import { TRAIN_EVENT, TRAIN_SOUND, pushTrainEvent } from './trainSoundEvents';
+import { TRAIN_BODY, TRAIN_CAR_STRIDE, TRAIN_WALKER } from './trainContact';
 import { WIND_UNIFORMS } from './wind';
 import type { ProceduralTextureSet } from './textures';
 
@@ -2641,6 +2642,27 @@ export function buildSteamTrain(
   updateCarTransforms(initialU, startUOffset * trackSys.trackLength);
   group.updateMatrixWorld(true);
 
+  // Each car's solid body in its own frame (x across, y up from the rail top, z along the track),
+  // from its opaque meshes; the coaches' bodies are the shared instanced batch.
+  const carBodies = cars.map((c, i) => {
+    const body = new THREE.Box3();
+    const part = new THREE.Box3();
+    const toCar = c.root.matrixWorld.clone().invert();
+    const rel = new THREE.Matrix4();
+    const add = (m: THREE.Mesh, local: THREE.Matrix4) => {
+      const mat = Array.isArray(m.material) ? m.material[0] : m.material;
+      if (mat.transparent) return;
+      if (!m.geometry.boundingBox) m.geometry.computeBoundingBox();
+      body.union(part.copy(m.geometry.boundingBox!).applyMatrix4(local));
+    };
+    c.root.traverse((o) => {
+      if (o instanceof THREE.Mesh) add(o, rel.multiplyMatrices(toCar, o.matrixWorld));
+    });
+    if (coachCarIndices.includes(i)) for (const m of coachBodyInsts) add(m, m.matrix);
+    return body;
+  });
+  TRAIN_BODY.count = Math.min(cars.length, TRAIN_BODY.car.length / TRAIN_CAR_STRIDE);
+
   // =========================================================================
   // 7. DYNAMIC VOLUMETRIC BILLOWING STEAM PLUME + CYLINDER STEAM WISPS
   // =========================================================================
@@ -2872,6 +2894,88 @@ export function buildSteamTrain(
   let tunnelDarkness = trackSys.isInsideTunnelU(currentU) ? 1 : 0;
   const CRUISE_SPEED_MPS = 1.45;
 
+  // Driving. The train cruises, and stops for a walker close in front on the track: two short
+  // peeps, brakes (with a hiss) to rest ~2 m short of them, two peeps again every 3 s while they
+  // stay close. Once they step off or walk on ahead (out of its zone) it waits, peeps once and
+  // pulls away slowly. 1 unit is ~3.2 m.
+  const STOP_GAP = 0.62;
+  // It reacts to a walker inside its zone: the room it needs to stop from its speed at the service
+  // rate, plus CLOSE (~3 m) beyond the stop point. At rest the zone is ~5 m; at cruise ~20 m.
+  // Leaving it needs ZONE_SLACK more, so the edge does not flicker.
+  const SERVICE_DECEL = 0.22;
+  const CLOSE = 0.9;
+  const ZONE_SLACK = 0.3;
+  // The look ahead along the line covers the zone at cruise.
+  const SIGHT = 7.0;
+  const MAX_DECEL = 0.6;
+  const DEPART_ACCEL = 0.09;
+  // Brake and regulator come on and off at this rate (units/s³), so no change of pull is a jolt.
+  const JERK = 0.4;
+  const PEEP_EVERY = 3.0;
+  const PEEP_SPACING = 0.3;
+  const DEPART_WAIT = 1.5;
+  // The walker is on the track when the loco would strike them (its half width and their radius,
+  // a little to spare); someone at the foot of the deck beside it does not hold the train.
+  // Leaving needs a little more.
+  const locoBody = carBodies[0];
+  const onTrackHalf = (locoBody.max.x - locoBody.min.x) * 0.5 + TRAIN_WALKER.radius + 0.04;
+  const offTrackHalf = onTrackHalf + 0.05;
+  let speed = CRUISE_SPEED_MPS;
+  let accel = 0;
+  let driveClock = 0;
+  let seen = false;
+  let held = false;
+  let braking = false;
+  let nextPeepAt = 0;
+  let clearSince = -1;
+  let departPeeped = false;
+  // Probe hook (scratch/train/stop_probe.mjs): the drive state, when each peep and brake sounded
+  // on the drive clock, and the car bodies and line table the walker and driver use.
+  const drive = {
+    speed: 0, gap: Infinity, seen: false, held: false, clock: 0, sNose: 0, chuffs: 0, clacks: 0,
+    peeps: [] as number[], brakes: [] as number[], body: TRAIN_BODY, line: null as unknown,
+  };
+  group.userData.drive = drive;
+  const peep = (count: number) => {
+    for (let k = 0; k < count; k++) {
+      pushTrainEvent(TRAIN_EVENT.peep, -k * PEEP_SPACING, stackWorld.x, stackWorld.y, stackWorld.z, 0);
+      if (drive.peeps.length < 256) drive.peeps.push(driveClock + k * PEEP_SPACING);
+    }
+  };
+  // The line as a table for the driver's look ahead: rail-top points every ~5 cm of arc.
+  const sightN = Math.ceil(trackSys.trackLength / 0.05);
+  const sightStep = trackSys.trackLength / sightN;
+  const sightX = new Float32Array(sightN);
+  const sightY = new Float32Array(sightN);
+  const sightZ = new Float32Array(sightN);
+  {
+    const p = new THREE.Vector3();
+    for (let i = 0; i < sightN; i++) {
+      trackSys.trackCurve.getPointAt(i / sightN, p);
+      sightX[i] = p.x;
+      sightY[i] = p.y + RAIL_TOP_OFFSET;
+      sightZ[i] = p.z;
+    }
+  }
+  drive.line = { x: sightX, y: sightY, z: sightZ, step: sightStep, length: trackSys.trackLength };
+  /** Arc distance from the loco's buffer beam (at arc sNose) to the walker's body, if they stand
+   *  on the track within sight ahead; Infinity otherwise. */
+  const walkerGapAhead = (sNose: number, halfWidth: number): number => {
+    const w = TRAIN_WALKER;
+    if (!w.active) return Infinity;
+    let best = halfWidth * halfWidth;
+    let bestS = NaN;
+    const i1 = Math.ceil((sNose + SIGHT) / sightStep);
+    for (let i = Math.floor((sNose - w.radius) / sightStep); i <= i1; i++) {
+      const k = ((i % sightN) + sightN) % sightN;
+      if (Math.abs(w.y - sightY[k]) > 0.35) continue;
+      const dx = w.x - sightX[k], dz = w.z - sightZ[k];
+      const d2 = dx * dx + dz * dz;
+      if (d2 < best) { best = d2; bestS = i * sightStep; }
+    }
+    return Number.isNaN(bestS) ? Infinity : Math.max(0, bestS - sNose - w.radius);
+  };
+
   // Sound: four exhaust beats per driving-wheel turn (two double-acting cylinders), and a clack
   // from every axle as it crosses a rail joint. Rails are ~9 m (2.8 units) long, a whole number
   // of them round the loop so the joints stay put as the train laps.
@@ -2879,6 +2983,7 @@ export function buildSteamTrain(
   const railLen = trackSys.trackLength / railCount;
   const BEAT = Math.PI * 0.5;
   let lastBeat = Math.floor(distTraveled / driveR / BEAT);
+  let lastHalfBeat = Math.floor(distTraveled / driveR / BEAT - 0.5);
   // Arc position of the lead car's centre, unwrapped so joint indices only ever count up.
   const arcBase = trackSys.heroLocomotiveU * trackSys.trackLength;
   const lastJoint = new Float64Array(cars.length * 2);
@@ -2925,7 +3030,59 @@ export function buildSteamTrain(
     },
     update: (time: number, dt: number) => {
       const clampedDt = Math.min(dt, 0.05);
-      const stepDist = CRUISE_SPEED_MPS * clampedDt;
+      driveClock += clampedDt;
+      const sNose = arcBase + distTraveled + locoBody.max.z;
+      const gap = walkerGapAhead(sNose, seen ? offTrackHalf : onTrackHalf);
+      drive.sNose = sNose;
+      const wasSeen = seen;
+      const zone = STOP_GAP + CLOSE + (speed * speed) / (2 * SERVICE_DECEL) + (seen ? ZONE_SLACK : 0);
+      seen = gap < zone;
+      let want = 0;
+      if (seen) {
+        if (!wasSeen || driveClock >= nextPeepAt) {
+          peep(2);
+          nextPeepAt = driveClock + PEEP_EVERY;
+        }
+        held = true;
+        clearSince = -1;
+        departPeeped = false;
+        // The deceleration that comes to rest exactly at the stop point, from the speed now.
+        const room = gap - STOP_GAP;
+        if (speed > 0) want = room > 1e-3 ? -Math.min(MAX_DECEL, (speed * speed) / (2 * room)) : -MAX_DECEL;
+        if (want < -0.02 && !braking) {
+          braking = true;
+          pushTrainEvent(TRAIN_EVENT.brake, 0, stackWorld.x, stackWorld.y, stackWorld.z, 0);
+          if (drive.brakes.length < 64) drive.brakes.push(driveClock);
+        }
+      } else if (held) {
+        // Clear: wait (holding the speed it has), one peep, then away slowly back to cruise.
+        braking = false;
+        if (clearSince < 0) clearSince = driveClock;
+        if (driveClock - clearSince >= DEPART_WAIT) {
+          if (!departPeeped) {
+            peep(1);
+            departPeeped = true;
+          }
+          // Eases off over the last ~0.25 units/s so it settles into cruise without a jolt.
+          want = DEPART_ACCEL * Math.min(1, (CRUISE_SPEED_MPS - speed) / 0.25 + 0.05);
+          if (speed >= CRUISE_SPEED_MPS) held = false;
+        }
+      }
+      // Someone stepping in closer than a service stop gets the emergency brake, applied fast.
+      const jerkStep = (want <= -MAX_DECEL ? 5 * JERK : JERK) * clampedDt;
+      accel = want < accel ? Math.max(want, accel - jerkStep) : Math.min(want, accel + jerkStep);
+      speed = Math.min(CRUISE_SPEED_MPS, Math.max(0, speed + accel * clampedDt));
+      if (speed === 0 && accel < 0) accel = 0;
+      TRAIN_BODY.speed = speed;
+      TRAIN_SOUND.roll = speed / CRUISE_SPEED_MPS;
+      drive.speed = speed;
+      drive.gap = gap;
+      drive.seen = seen;
+      drive.held = held;
+      drive.clock = driveClock;
+      const stepDist = speed * clampedDt;
+      // An event `over` units of travel past its point happened that long ago in this step.
+      const agoOf = (over: number) => (speed > 1e-4 ? Math.min(clampedDt, over / speed) : 0);
       distTraveled += stepDist;
       currentU = (currentU + stepDist / trackSys.trackLength) % 1;
 
@@ -2950,11 +3107,15 @@ export function buildSteamTrain(
       TRAIN_SOUND.tunnel = tunnelSound;
       const beat = Math.floor(distTraveled / driveR / BEAT);
       if (beat !== lastBeat) {
-        const ago = (distTraveled - beat * BEAT * driveR) / CRUISE_SPEED_MPS;
-        pushTrainEvent(TRAIN_EVENT.chuff, ago, stackWorld.x, stackWorld.y, stackWorld.z, ((beat % 4) + 4) % 4);
-        // The rods knock twice a turn, at the half beats between the exhausts.
-        if ((beat & 1) === 1) pushTrainEvent(TRAIN_EVENT.clank, ago - (BEAT * 0.5 * driveR) / CRUISE_SPEED_MPS, stackWorld.x, stackWorld.y, stackWorld.z, 0);
+        pushTrainEvent(TRAIN_EVENT.chuff, agoOf(distTraveled - beat * BEAT * driveR), stackWorld.x, stackWorld.y, stackWorld.z, ((beat % 4) + 4) % 4);
+        drive.chuffs++;
         lastBeat = beat;
+      }
+      // The rods knock twice a turn, at the half beats between the exhausts (after odd beats).
+      const halfBeat = Math.floor(distTraveled / driveR / BEAT - 0.5);
+      if (halfBeat !== lastHalfBeat) {
+        if ((halfBeat & 1) === 1) pushTrainEvent(TRAIN_EVENT.clank, agoOf(distTraveled - (halfBeat + 0.5) * BEAT * driveR), stackWorld.x, stackWorld.y, stackWorld.z, 0);
+        lastHalfBeat = halfBeat;
       }
       const whistleLap = Math.floor((arcBase + distTraveled - whistleArc) / trackSys.trackLength);
       if (whistleLap !== lastWhistleLap) {
@@ -2971,7 +3132,27 @@ export function buildSteamTrain(
           lastJoint[i * 2 + k] = j;
           const uJ = (((j % railCount) + railCount) % railCount) / railCount;
           trackSys.trackCurve.getPointAt(uJ, jointPos);
-          pushTrainEvent(TRAIN_EVENT.clack, (sAxle - j * railLen) / CRUISE_SPEED_MPS, jointPos.x, jointPos.y + RAIL_TOP_OFFSET, jointPos.z, trackSys.deckAtU(uJ));
+          drive.clacks++;
+          pushTrainEvent(TRAIN_EVENT.clack, agoOf(sAxle - j * railLen), jointPos.x, jointPos.y + RAIL_TOP_OFFSET, jointPos.z, trackSys.deckAtU(uJ));
+        }
+        if (i < TRAIN_BODY.count) {
+          // The car's body box in the world: centre, heading, and its height range widened by any grade.
+          const m = cars[i].root.matrix.elements;
+          const b = carBodies[i];
+          const o = i * TRAIN_CAR_STRIDE;
+          const lx = (b.min.x + b.max.x) * 0.5, ly = (b.min.y + b.max.y) * 0.5, lz = (b.min.z + b.max.z) * 0.5;
+          const fh = Math.hypot(m[8], m[10]) || 1;
+          const halfLen = (b.max.z - b.min.z) * 0.5;
+          const halfH = (b.max.y - b.min.y) * 0.5 + halfLen * Math.abs(m[9]);
+          const cy = m[1] * lx + m[5] * ly + m[9] * lz + m[13];
+          TRAIN_BODY.car[o] = m[0] * lx + m[4] * ly + m[8] * lz + m[12];
+          TRAIN_BODY.car[o + 1] = m[2] * lx + m[6] * ly + m[10] * lz + m[14];
+          TRAIN_BODY.car[o + 2] = m[8] / fh;
+          TRAIN_BODY.car[o + 3] = m[10] / fh;
+          TRAIN_BODY.car[o + 4] = halfLen;
+          TRAIN_BODY.car[o + 5] = (b.max.x - b.min.x) * 0.5;
+          TRAIN_BODY.car[o + 6] = cy - halfH;
+          TRAIN_BODY.car[o + 7] = cy + halfH;
         }
         if (i < TRAIN_SOUND.carCount) {
           const cm = cars[i].root.matrix.elements;

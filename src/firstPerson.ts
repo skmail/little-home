@@ -3,6 +3,7 @@ import { getTerrainHeight } from './scene/terrain';
 import { SCENE_PARAMS, type SceneVariant } from './scene/params';
 import { WIND_UNIFORMS } from './scene/wind';
 import { FoliageSprings } from './foliageSprings';
+import { TRAIN_BODY, TRAIN_CAR_STRIDE, TRAIN_WALKER } from './scene/trainContact';
 
 export type FoliageType = 'grass' | 'fern' | 'flower' | 'reed' | 'bush' | 'pine';
 
@@ -35,6 +36,8 @@ export interface FirstPersonHandle {
     colliderCylinders: number;
     foliageIndexed: number;
     foliageContact: FoliageBrushContact;
+    /** The eased velocity a moving train car is pushing the walker with (x, z). */
+    trainPush: [number, number];
   };
   /** Test helper: simulate movement inputs for one physics tick (used by automated collision tests). */
   stepInput: (dt: number, input: { forward?: number; right?: number; sprint?: boolean; jump?: boolean }) => void;
@@ -75,6 +78,14 @@ const CROUCH_SPEED = 0.78;
 const JUMP_SPEED = 2.65;
 const GRAVITY = 9.2;
 const ISLAND_WALK_RADIUS = SCENE_PARAMS.island.radius - 0.26;
+// A moving train car eases the walker aside within a band of its body (TRAIN_PUSH_BAND, wider by
+// TRAIN_PUSH_REACH s of the car's speed): off the line at up to TRAIN_PUSH_SPEED, and ahead of a
+// surface coming at them a little faster than it comes. The push comes on and off over
+// TRAIN_PUSH_EASE s, so it is never a shove.
+const TRAIN_PUSH_BAND = 0.12;
+const TRAIN_PUSH_REACH = 0.3;
+const TRAIN_PUSH_SPEED = 1.1;
+const TRAIN_PUSH_EASE = 0.15;
 
 const SKIP_SUBTREE_RE =
   /ivy|foliage|grass|flower|fern|shrub|bush|pine|spire|cloud|bird|butterfly|firefly|smoke|mist|water|foam|backdrop|sky|table|plate|shadow|cattail|reed|lily|mushroom|sheep|sunbeam|particle|spray|eddy|brook|stream|pour|moss|skirt|lip|root|clod|hen_|rabbit/i;
@@ -255,6 +266,9 @@ class ColliderWorld {
       }
 
       if (ancestorMatches(obj, SKIP_SUBTREE_RE)) return;
+      // The train moves: it is collided live (resolveTrain), never baked where it stood at load.
+      if (isInsideNamedSubtree(obj, 'steamTrain')) return;
+
 
       const mat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
       if (!mat) return;
@@ -658,6 +672,60 @@ class ColliderWorld {
   }
 }
 
+/**
+ * Keeps the walker's capsule (feet `pos`, `radius`, `height`) out of every train car (TRAIN_BODY:
+ * boxes on the ground plane with a height range), sliding them along the sides like a wall.
+ * Writes into `push` the velocity a moving car eases the walker to (off the line, and ahead of a
+ * surface coming at them), from the car nearest to touching them; zero when none is in reach.
+ */
+function resolveTrain(pos: THREE.Vector3, radius: number, height: number, push: { x: number; z: number; w: number }): void {
+  push.w = 0;
+  push.x = 0;
+  push.z = 0;
+  const speed = TRAIN_BODY.speed;
+  const band = TRAIN_PUSH_BAND + speed * TRAIN_PUSH_REACH;
+  const c = TRAIN_BODY.car;
+  for (let i = 0; i < TRAIN_BODY.count; i++) {
+    const o = i * TRAIN_CAR_STRIDE;
+    if (pos.y + height < c[o + 6] || pos.y > c[o + 7] - 0.02) continue;
+    const fx = c[o + 2], fz = c[o + 3], hl = c[o + 4], hw = c[o + 5];
+    // Car frame: a along the track, b across (to the car's right, (fz, -fx)).
+    const dx = pos.x - c[o], dz = pos.z - c[o + 1];
+    const a = dx * fx + dz * fz;
+    const b = dx * fz - dz * fx;
+    const ea = a - Math.max(-hl, Math.min(hl, a));
+    const eb = b - Math.max(-hw, Math.min(hw, b));
+    const dist = Math.hypot(ea, eb);
+    // Outward normal in the car frame (along, across) and how far to push out along it.
+    let na = 0, nb = 0, pen = 0;
+    if (dist < 1e-6) {
+      // Inside (the car moved onto them this step): out by the shorter way.
+      const pa = hl - Math.abs(a), pb = hw - Math.abs(b);
+      if (pa < pb) { na = a < 0 ? -1 : 1; pen = pa + radius; } else { nb = b < 0 ? -1 : 1; pen = pb + radius; }
+    } else {
+      na = ea / dist; nb = eb / dist;
+      if (dist < radius) pen = radius - dist;
+    }
+    if (pen > 0) {
+      pen += 0.0015;
+      pos.x += (na * fx + nb * fz) * pen;
+      pos.z += (na * fz - nb * fx) * pen;
+    }
+    if (speed > 0.02 && dist < radius + band) {
+      const t = Math.min(1, 1 - (Math.max(dist, radius) - radius) / band);
+      const w = t * t * (3 - 2 * t);
+      if (w > push.w) {
+        // The car moves along +forward, so its surface comes at them at speed * na.
+        const ahead = Math.max(0, speed * na + 0.3) * w;
+        const off = (b < 0 ? -1 : 1) * TRAIN_PUSH_SPEED * w;
+        push.w = w;
+        push.x = (ahead * na) * fx + (ahead * nb + off) * fz;
+        push.z = (ahead * na) * fz - (ahead * nb + off) * fx;
+      }
+    }
+  }
+}
+
 interface FoliagePoint {
   x: number;
   y: number;
@@ -827,6 +895,10 @@ export function createFirstPersonController(
     posZ: 0,
   };
   let velY = 0;
+  // Eased push from a moving train car (world velocity) toward the target its contact last set.
+  const trainPush = { x: 0, z: 0, w: 0 };
+  let trainPushVx = 0;
+  let trainPushVz = 0;
   let yaw = spawn.yaw;
   let pitch = spawn.pitch;
   let grounded = true;
@@ -1020,6 +1092,13 @@ export function createFirstPersonController(
       moveZ = (-cosY * f - sinY * r) * speed;
     }
 
+    // A moving car within reach eases the walker off the line (weight from the last contact).
+    const pushLerp = 1 - Math.exp(-safeDt / TRAIN_PUSH_EASE);
+    trainPushVx += (trainPush.x - trainPushVx) * pushLerp;
+    trainPushVz += (trainPush.z - trainPushVz) * pushLerp;
+    moveX += trainPushVx;
+    moveZ += trainPushVz;
+
     if (wantJump && grounded) {
       velY = JUMP_SPEED;
       grounded = false;
@@ -1034,8 +1113,9 @@ export function createFirstPersonController(
       feetPos.x += moveX * subDt;
       feetPos.z += moveZ * subDt;
 
-      // Resolve walls/railing/trees/boulders/island rim
+      // Resolve walls/railing/trees/boulders/island rim, then the train (last: never left inside it)
       colliders.resolveHorizontal(feetPos, PLAYER_RADIUS, curHeight);
+      resolveTrain(feetPos, PLAYER_RADIUS, curHeight, trainPush);
 
       // Vertical gravity + ground + smooth stair auto-step
       velY -= GRAVITY * subDt;
@@ -1069,7 +1149,14 @@ export function createFirstPersonController(
 
       // Secondary horizontal pass after vertical step-up in case new elevation touches an overhanging soffit/railing
       colliders.resolveHorizontal(feetPos, PLAYER_RADIUS, curHeight);
+      resolveTrain(feetPos, PLAYER_RADIUS, curHeight, trainPush);
     }
+    TRAIN_WALKER.active = true;
+    TRAIN_WALKER.x = feetPos.x;
+    TRAIN_WALKER.y = feetPos.y;
+    TRAIN_WALKER.z = feetPos.z;
+    TRAIN_WALKER.radius = PLAYER_RADIUS;
+
 
     // Smooth camera eye height easing (buttery stair climbing with zero vertical snap!)
     const targetEyeY = feetPos.y + (crouch ? EYE_HEIGHT_CROUCH : EYE_HEIGHT_STAND);
@@ -1169,6 +1256,7 @@ export function createFirstPersonController(
         posY: +foliageContact.posY.toFixed(3),
         posZ: +foliageContact.posZ.toFixed(3),
       },
+      trainPush: [+trainPushVx.toFixed(4), +trainPushVz.toFixed(4)],
     }),
     stepInput: (dt, input) => {
       stepPhysics(
@@ -1191,6 +1279,7 @@ export function createFirstPersonController(
       applyCameraPose();
     },
     dispose: () => {
+      TRAIN_WALKER.active = false;
       WIND_UNIFORMS.uPlayerActive.value = 0.0;
       WIND_UNIFORMS.uPlayerPos.value.set(0, -100, 0);
       WIND_UNIFORMS.uPlayerTrailPos.value.set(0, -100, 0);

@@ -16,6 +16,10 @@ export const TRAIN_EVENT = {
   whistle: 2,
   /** The side rods tapping their crank pins as the load reverses, at the chimney. */
   clank: 3,
+  /** One short peep of the whistle (a warning to someone on the line), at the chimney. */
+  peep: 4,
+  /** The brakes going on: a hiss of steam at the engine. */
+  brake: 5,
 } as const;
 
 /** Floats per event: kind, ago, x, y, z, a. */
@@ -30,6 +34,8 @@ export const TRAIN_SOUND = {
   stackZ: 0,
   /** 0..1: how far the chimney is inside the tunnel (eased), for muffling and boom. */
   tunnel: 0,
+  /** Speed as a share of cruise (0 at rest): the rolling beds follow it. */
+  roll: 1,
   /** 0..1: how hard the tightest-curving car is pressed into its curve; 0 on easy track. */
   squeal: 0,
   /** That car's centre (world). */

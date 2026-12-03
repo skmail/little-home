@@ -11,6 +11,8 @@ import {
   CLANK_VARIANTS,
   SQUEAK_VARIANTS,
   WHISTLE_VARIANTS,
+  PEEP_VARIANTS,
+  BRAKE_VARIANTS,
   renderChuff,
   renderRailClack,
   rollLoopSteps,
@@ -18,6 +20,8 @@ import {
   renderRodClank,
   renderSqueak,
   renderWhistle,
+  renderWhistlePeep,
+  renderBrakeHiss,
 } from './trainFoley';
 import { TRACK_DECK } from './trainTrack';
 import { TRAIN_EVENT, TRAIN_EVENT_STRIDE, TRAIN_SOUND } from './trainSoundEvents';
@@ -129,6 +133,9 @@ const ROLL_GAIN = 0.075;
 const ROLL_ROLLOFF = 0.7;
 const HISS_GAIN = 0.06;
 const WHISTLE_GAIN = 0.3;
+// A warning peep is a short blow of the same whistle, a little softer than the tunnel blow.
+const PEEP_GAIN = 0.24;
+const BRAKE_GAIN = 0.1;
 const CLANK_GAIN = 0.07;
 const SQUEAK_GAIN = 0.05;
 // Squeaks per second at full curve pressure; each car in a tight curve squeaks now and then.
@@ -230,6 +237,8 @@ export function createSpatialAudio(
   const chuffBank: AudioBuffer[] = [];
   const clackBanks: AudioBuffer[][] = CLACK_DECKS.map(() => []);
   const whistleBank: AudioBuffer[] = [];
+  const peepBank: AudioBuffer[] = [];
+  const brakeBank: AudioBuffer[] = [];
   const clankBank: AudioBuffer[] = [];
   const squeakBank: AudioBuffer[] = [];
   let trainVoices = 0;
@@ -241,6 +250,8 @@ export function createSpatialAudio(
   // Rolling bed: one loop per deck (ground, timber, iron), mixed by the cars nearest the listener.
   let rollSpatial: SpatialSource | null = null;
   const rollDeckGains: GainNode[] = [];
+  // The rolling loops, slowed with the train so the rumble falls in pitch as well as level.
+  const rollSources: AudioBufferSourceNode[] = [];
   let rollTunnelLP: BiquadFilterNode | null = null;
   let rollBoom: BiquadFilterNode | null = null;
   let rollTunnelWet: GainNode | null = null;
@@ -1148,6 +1159,8 @@ export function createSpatialAudio(
     CLACK_DECKS.forEach((deck, d) => jobs.push(stepped(rollLoopSteps(deck, sr), (x) => (rollBeds[d] = float32ToMonoAudioBuffer(audioCtx, x, sr)))));
     jobs.push(stepped(steamHissLoopSteps(sr), (x) => (hissBed = float32ToMonoAudioBuffer(audioCtx, x, sr))));
     for (let v = 0; v < SQUEAK_VARIANTS; v++) jobs.push(once(() => squeakBank.push(float32ToMonoAudioBuffer(audioCtx, renderSqueak(v + 1, sr), sr))));
+    for (let v = 0; v < PEEP_VARIANTS; v++) jobs.push(once(() => peepBank.push(float32ToMonoAudioBuffer(audioCtx, renderWhistlePeep(v + 1, sr), sr))));
+    for (let v = 0; v < BRAKE_VARIANTS; v++) jobs.push(once(() => brakeBank.push(float32ToMonoAudioBuffer(audioCtx, renderBrakeHiss(v + 1, sr), sr))));
     for (let v = 0; v < WHISTLE_VARIANTS; v++) jobs.push(once(() => whistleBank.push(float32ToMonoAudioBuffer(audioCtx, renderWhistle(v + 1, sr), sr))));
     let job = 0;
     const bakeNext = () => {
@@ -1182,9 +1195,10 @@ export function createSpatialAudio(
 
     const ev = TRAIN_SOUND.ev;
     for (let i = 0; i < n; i++) {
-      if (trainVoices >= TRAIN_MAX_VOICES) break;
       const o = i * TRAIN_EVENT_STRIDE;
       const kind = ev[o];
+      // A warning peep or the brakes always sound; the busy rolling voices give way at the cap.
+      if (trainVoices >= TRAIN_MAX_VOICES && kind !== TRAIN_EVENT.peep && kind !== TRAIN_EVENT.brake) continue;
       const x = ev[o + 2], y = ev[o + 3], z = ev[o + 4];
       const d = Math.hypot(x - camPos.x, y - camPos.y, z - camPos.z);
       const when = now + Math.max(0, TRAIN_LEAD_SEC - ev[o + 1] + d * SOUND_SEC_PER_UNIT);
@@ -1199,6 +1213,12 @@ export function createSpatialAudio(
       } else if (kind === TRAIN_EVENT.whistle) {
         if (whistleBank.length === 0) continue;
         playTrainVoice(whistleBank[Math.floor(nextRand() * whistleBank.length)], WHISTLE_GAIN, when, locoIn, null, false);
+      } else if (kind === TRAIN_EVENT.peep) {
+        if (peepBank.length === 0) continue;
+        playTrainVoice(peepBank[Math.floor(nextRand() * peepBank.length)], PEEP_GAIN, when, locoIn, null, false);
+      } else if (kind === TRAIN_EVENT.brake) {
+        if (brakeBank.length === 0) continue;
+        playTrainVoice(brakeBank[Math.floor(nextRand() * brakeBank.length)], BRAKE_GAIN, when, locoIn, null, false);
       } else if (kind === TRAIN_EVENT.clack) {
         if (d > CLACK_MAX_DIST) continue;
         const deck = ev[o + 5];
@@ -1242,8 +1262,9 @@ export function createSpatialAudio(
         g.connect(dest);
         src.start(now, nextRand() * buf.duration);
         runningNodes.push(src);
+        return src;
       };
-      rollBeds.forEach((b, d) => loop(b!, rollDeckGains[d], ROLL_GAIN));
+      rollBeds.forEach((b, d) => rollSources.push(loop(b!, rollDeckGains[d], ROLL_GAIN)));
       loop(hissBed, locoIn, HISS_GAIN);
     }
     // Nearest point on the line through the car centres.
@@ -1278,10 +1299,13 @@ export function createSpatialAudio(
         if (deck === TRACK_DECK.tunnel) wTunnel += w;
       }
     }
-    // Power-balanced so a crossing from one deck to the next does not dip.
-    rollDeckGains[0].gain.setTargetAtTime(Math.sqrt(wGround), now, 0.25);
-    rollDeckGains[1].gain.setTargetAtTime(Math.sqrt(wTimber), now, 0.25);
-    rollDeckGains[2].gain.setTargetAtTime(Math.sqrt(wIron), now, 0.25);
+    // Power-balanced so a crossing from one deck to the next does not dip; the rumble follows the
+    // speed down to silence at rest and back up.
+    const roll = TRAIN_SOUND.roll;
+    rollDeckGains[0].gain.setTargetAtTime(Math.sqrt(wGround) * roll, now, 0.25);
+    rollDeckGains[1].gain.setTargetAtTime(Math.sqrt(wTimber) * roll, now, 0.25);
+    rollDeckGains[2].gain.setTargetAtTime(Math.sqrt(wIron) * roll, now, 0.25);
+    for (const src of rollSources) src.playbackRate.setTargetAtTime(0.7 + 0.3 * roll, now, 0.25);
     rollTunnelLP!.frequency.setTargetAtTime(20000 * Math.pow(TUNNEL_TOP_HZ / 20000, wTunnel), now, 0.25);
     rollBoom!.gain.setTargetAtTime(TUNNEL_BOOM_DB * wTunnel, now, 0.25);
     rollTunnelWet!.gain.setTargetAtTime(TUNNEL_WET * wTunnel, now, 0.25);
