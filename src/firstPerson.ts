@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { getTerrainHeight } from './scene/terrain';
 import { SCENE_PARAMS, type SceneVariant } from './scene/params';
 import { WIND_UNIFORMS } from './scene/wind';
+import { FoliageSprings } from './foliageSprings';
 
 export type FoliageType = 'grass' | 'fern' | 'flower' | 'reed' | 'bush' | 'pine';
 
@@ -761,6 +762,7 @@ export function createFirstPersonController(
 ): FirstPersonHandle {
   const colliders = new ColliderWorld(scene);
   const foliageSensor = new FoliageSensor(scene);
+  const foliageSprings = new FoliageSprings(scene);
 
   // Switch camera to natural crisp first-person optics
   camera.fov = 62;
@@ -807,6 +809,7 @@ export function createFirstPersonController(
     WIND_UNIFORMS.uPlayerTrailPos.value.set(feetPos.x, torsoY, feetPos.z);
     WIND_UNIFORMS.uPlayerVel.value.set(0, 0, 0);
     WIND_UNIFORMS.uPlayerHeading.value.set(0, 0);
+    foliageSprings.reset();
     prevFeetPos.copy(feetPos);
     smoothVel.set(0, 0, 0);
     foliageSensor.sample(feetPos.x, torsoY, feetPos.z, foliageContact);
@@ -1080,10 +1083,11 @@ export function createFirstPersonController(
     // Heading turns toward the walking direction only while walking and holds when you stop.
     if (horizSpeed > 0.2) {
       const heading = WIND_UNIFORMS.uPlayerHeading.value;
-      const headLerp = 1 - Math.exp(-safeDt * 8.0);
+      const headLerp = 1 - Math.exp(-safeDt * 5.0);
       heading.x += (smoothVel.x / horizSpeed - heading.x) * headLerp;
       heading.y += (smoothVel.z / horizSpeed - heading.y) * headLerp;
     }
+    foliageSprings.step(safeDt);
 
     foliageSensor.sample(feetPos.x, torsoY, feetPos.z, foliageContact);
     foliageContact.speed = horizSpeed;
@@ -1161,6 +1165,7 @@ export function createFirstPersonController(
       WIND_UNIFORMS.uPlayerTrailPos.value.set(0, -100, 0);
       WIND_UNIFORMS.uPlayerVel.value.set(0, 0, 0);
       WIND_UNIFORMS.uPlayerHeading.value.set(0, 0);
+      foliageSprings.dispose();
       document.removeEventListener('pointerlockchange', onPointerLockChange);
       window.removeEventListener('mousemove', onMouseMove);
       domElement.removeEventListener('pointerdown', onPointerDown);

@@ -15,7 +15,7 @@ await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const exe = process.env.HOME + '/Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing';
 const browser = await chromium.launch({ executablePath: exe, headless: true, args: ['--use-gl=angle', '--use-angle=metal', '--ignore-gpu-blocklist', '--no-sandbox'] });
 const page = await browser.newPage({ viewport: { width: 400, height: 300 } });
-await page.goto(`http://localhost:${server.address().port}/?probe=1&scene=modern&control=first`, { waitUntil: 'load' });
+await page.goto(`http://localhost:${server.address().port}/?probe=1&scene=${process.argv[3] || "modern"}&control=first`, { waitUntil: 'load' });
 await page.waitForFunction(() => window.__SCENE_READY__ === true && window.__FP__, null, { timeout: 120000 });
 await page.waitForFunction(() => window.__FP__.getState().foliageIndexed > 0, null, { timeout: 60000 });
 await page.waitForTimeout(1500);

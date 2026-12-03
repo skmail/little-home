@@ -832,7 +832,7 @@ export function buildVegetation(
       alphaToCoverage: true,
       side: THREE.FrontSide,
     })),
-    { amplitude: 0.085, flutter: 0.9, canopyMode: true, translucency: useVolumetricTrees ? 0.24 : 0.12, pushScale: 0.85 }
+    { amplitude: 0.085, flutter: 0.9, canopyMode: true, translucency: useVolumetricTrees ? 0.24 : 0.12, pushScale: 0.85, crownPivot: 'ring' }
   );
 
   // Inner plush evergreen core cone inside each spruce (classic diorama only; modern/train use real volumetric double-faced boughs!)
@@ -1024,7 +1024,7 @@ export function buildVegetation(
       alphaToCoverage: true,
       side: THREE.FrontSide,
     })),
-    { amplitude: 0.072, flutter: 1.35, canopyMode: true, translucency: 0.18 }
+    { amplitude: 0.072, flutter: 1.35, canopyMode: true, translucency: 0.18, crownPivot: 'ground' }
   );
 
   const foliageSprigs: Array<{ mat: THREE.Matrix4; col: THREE.Color }> = [];

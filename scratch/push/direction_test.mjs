@@ -19,7 +19,7 @@ const exe = process.env.HOME + '/Library/Caches/ms-playwright/chromium-1255/chro
 const browser = await chromium.launch({ executablePath: exe, headless: true, args: ['--use-gl=angle', '--use-angle=metal', '--ignore-gpu-blocklist', '--no-sandbox'] });
 const page = await browser.newPage({ viewport: { width: 400, height: 400 } });
 page.on('console', (m) => { if (m.type() === 'error') console.log('console', m.text().slice(0, 200)); });
-await page.goto(`http://localhost:${server.address().port}/?probe=1&scene=modern`, { waitUntil: 'load' });
+await page.goto(`http://localhost:${server.address().port}/?probe=1&scene=${process.argv[4] || "modern"}`, { waitUntil: 'load' });
 await page.waitForFunction(() => window.__SCENE_READY__ === true, null, { timeout: 120000 });
 await page.waitForTimeout(1000);
 const out = await page.evaluate((OFFSET) => {
