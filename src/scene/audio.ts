@@ -87,6 +87,7 @@ interface AcousticBuffers {
   waterCascadeA: AudioBuffer;
   waterCascadeB: AudioBuffer;
   minnaertBubbles: AudioBuffer;
+  brookBabble: AudioBuffer;
   leafRustle: AudioBuffer;
   pineWhisper: AudioBuffer;
   crackleNoise: AudioBuffer;
@@ -107,6 +108,7 @@ function hydrateAcousticBuffers(ctx: AudioContext, raw: PrebakedAudioRaw): Acous
     waterCascadeA: float32ToMonoAudioBuffer(ctx, raw.waterCascadeA, sr),
     waterCascadeB: float32ToMonoAudioBuffer(ctx, raw.waterCascadeB, sr),
     minnaertBubbles: float32ToMonoAudioBuffer(ctx, raw.minnaertBubbles, sr),
+    brookBabble: float32ToMonoAudioBuffer(ctx, raw.brookBabble, sr),
     leafRustle: float32ToMonoAudioBuffer(ctx, raw.leafRustle, sr),
     pineWhisper: float32ToMonoAudioBuffer(ctx, raw.pineWhisper, sr),
     crackleNoise: float32ToMonoAudioBuffer(ctx, raw.crackleNoise, sr),
@@ -846,10 +848,13 @@ export function createSpatialAudio(
       farDist: 22.0,
       reverbSend: 0.12,
     });
-    const bkBubbleG = audioCtx.createGain();
-    bkBubbleG.gain.value = 0.68;
-    bkBubbleG.connect(brook.clarityLP);
-    startLoop(audioCtx, buffers.minnaertBubbles, 1.9, bkBubbleG, 1.0);
+    // Babble, not bubbles: the sine bubbles stood out as single "boq" pings at the bridge (user,
+    // 2026-12-04). At the bubbles' band level (250 Hz-2 kHz, scratch/audio/water_probe.mjs) the
+    // steady babble was "a bit loud": -3 dB under it.
+    const bkBabbleG = audioCtx.createGain();
+    bkBabbleG.gain.value = 0.48;
+    bkBabbleG.connect(brook.clarityLP);
+    startLoop(audioCtx, buffers.brookBabble, 1.9, bkBabbleG, 1.0);
 
     const bkFlowLP = audioCtx.createBiquadFilter();
     bkFlowLP.type = 'lowpass';

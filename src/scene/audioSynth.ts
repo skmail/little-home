@@ -11,6 +11,7 @@ export interface PrebakedAudioRaw {
   waterCascadeA: Float32Array;
   waterCascadeB: Float32Array;
   minnaertBubbles: Float32Array;
+  brookBabble: Float32Array;
   leafRustle: Float32Array;
   pineWhisper: Float32Array;
   crackleNoise: Float32Array;
@@ -153,7 +154,47 @@ export function synthesizeAllAudioRaw(sr = 48000): PrebakedAudioRaw {
   const waterCascadeA = buildGranularCascade(21401, 3400);
   const waterCascadeB = buildGranularCascade(33911, 2950);
 
-  // 4. Physical Minnaert Resonant Water Bubbles
+  // 4a. Brook babble, for the stream under the stone bridge: dense noise grains (~40 overlapping)
+  // through a broad resonance that glides up a little as each one fades, like a bubble's chirp but
+  // never a pitch. Even grain levels, so no single "boq" stands out of the flow (the sine
+  // bubbles below did: user, 2026-12-04). 350-1500 Hz body, no bright top.
+  const brookBabble = new Float32Array(len);
+  {
+    const rng = makeRng(58321);
+    const grains = Math.round(durSec * 1000);
+    for (let g = 0; g < grains; g++) {
+      const start = Math.floor(rng() * len);
+      const gLen = Math.floor((0.025 + rng() * 0.035) * sr);
+      const amp = 0.75 + rng() * 0.25;
+      const fStart = 350 * Math.pow(1500 / 350, rng());
+      const glide = 0.15 + rng() * 0.2;
+      let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+      let b0 = 0, a1 = 0, a2 = 0;
+      for (let k = 0; k < gLen; k++) {
+        const t = k / gLen;
+        // RBJ band-pass (0 dB peak), Q 2.2: liquid colour, still noise. Coefficients every 32
+        // samples are smooth enough for a 15-35 % glide.
+        if ((k & 31) === 0) {
+          const w0 = (2 * Math.PI * fStart * (1 + glide * t)) / sr;
+          const alpha = Math.sin(w0) / (2 * 2.2);
+          const a0 = 1 + alpha;
+          b0 = alpha / a0;
+          a1 = (-2 * Math.cos(w0)) / a0;
+          a2 = (1 - alpha) / a0;
+        }
+        const x = rng() * 2 - 1;
+        const y = b0 * x - b0 * x2 - a1 * y1 - a2 * y2;
+        x2 = x1; x1 = x; y2 = y1; y1 = y;
+        const env = 0.5 - 0.5 * Math.cos(2 * Math.PI * t);
+        brookBabble[(start + k) % len] += y * env * amp;
+      }
+    }
+    filterBufferWarm(brookBabble, sr, 2000, 220);
+    makeSeamlessLoop(brookBabble, xf);
+    normalizeBuffer(brookBabble, 0.72);
+  }
+
+  // 4b. Physical Minnaert Resonant Water Bubbles
   const minnaertBubbles = new Float32Array(len);
   {
     const rng = makeRng(47809);
@@ -311,6 +352,7 @@ export function synthesizeAllAudioRaw(sr = 48000): PrebakedAudioRaw {
     waterCascadeA,
     waterCascadeB,
     minnaertBubbles,
+    brookBabble,
     leafRustle,
     pineWhisper,
     crackleNoise,
@@ -328,6 +370,7 @@ export function collectAudioTransferables(raw: PrebakedAudioRaw): Transferable[]
     raw.waterCascadeA.buffer,
     raw.waterCascadeB.buffer,
     raw.minnaertBubbles.buffer,
+    raw.brookBabble.buffer,
     raw.leafRustle.buffer,
     raw.pineWhisper.buffer,
     raw.crackleNoise.buffer,
