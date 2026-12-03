@@ -2,6 +2,7 @@
 // ~3.2 m) at a ground-level stretch ahead of the loco; records the master for 14 s while the train
 // passes. Logs the loco's distance every 100 ms. Writes master.wav and run.json.
 // Use: node scratch/train/listen.mjs <distDir> <offsetUnits> <outDir> [aheadSec]
+// ORBIT=1: orbit camera instead of the walker, `offset` units beside the rails and 0.5 up, looking at them (zoomed in).
 import { chromium } from 'playwright-core';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -42,13 +43,14 @@ await page.addInitScript(() => {
     return r;
   };
 });
-await page.goto(`http://localhost:${server.address().port}/?probe=1&scene=train&control=first`, { waitUntil: 'load' });
-await page.waitForFunction(() => window.__SCENE_READY__ === true && window.__FP__, null, { timeout: 180000 });
+const orbit = !!process.env.ORBIT;
+await page.goto(`http://localhost:${server.address().port}/?probe=1&scene=train${orbit ? '' : '&control=first'}`, { waitUntil: 'load' });
+await page.waitForFunction((orbit) => window.__SCENE_READY__ === true && (orbit || window.__FP__), orbit, { timeout: 180000 });
 await page.keyboard.press('n');
 await page.keyboard.press('x');
 await page.waitForTimeout(3000);
 // Pick a ground-level stretch ahead of the loco: sleepers are laid in track order (u = i / count).
-const pick = await page.evaluate(([offset, aheadSec]) => {
+const pick = await page.evaluate(([offset, aheadSec, orbit]) => {
   const sc = window.__SCENE__;
   const sl = sc.getObjectByName('railwaySleepers');
   const loco = sc.getObjectByName('steamLocomotive');
@@ -60,6 +62,13 @@ const pick = await page.evaluate(([offset, aheadSec]) => {
   const sp = len / n;
   const fp = window.__FP__;
   const tries = [];
+  if (orbit) {
+    const i = (i0 + Math.round((aheadSec * 1.45) / sp)) % n;
+    const p = P[i], q = P[(i + 1) % n];
+    const tx = q[0] - p[0], tz = q[2] - p[2], tl = Math.hypot(tx, tz);
+    const nx = -tz / tl, nz = tx / tl;
+    return { ok: true, orbit: true, s: aheadSec, i, x: p[0] + nx * offset, y: p[1] + 0.5, z: p[2] + nz * offset, nx, nz, track: p, i0 };
+  }
   for (let s = aheadSec; s < aheadSec + 60; s += 0.5) {
     const i = (i0 + Math.round((s * 1.45) / sp)) % n;
     // Tunnel bore is u ~0.43-0.50 (trainTrack.ts): skip it and its portals.
@@ -79,10 +88,11 @@ const pick = await page.evaluate(([offset, aheadSec]) => {
     }
   }
   return { ok: false, tries: tries.sort((a, b) => b.nr - a.nr).slice(0, 8) };
-}, [offset, aheadSec]);
+}, [offset, aheadSec, orbit]);
 console.log('pick', JSON.stringify(pick));
 if (!pick.ok) { await browser.close(); server.close(); process.exit(1); }
-await page.evaluate((pk) => window.__FP__.setPose(pk.x, pk.y, pk.z, Math.atan2(-pk.nx, -pk.nz), -0.05), pick);
+if (pick.orbit) await page.evaluate((pk) => window.__SET_CAMERA__(pk.x, pk.y, pk.z, pk.track[0], pk.track[1], pk.track[2]), pick);
+else await page.evaluate((pk) => window.__FP__.setPose(pk.x, pk.y, pk.z, Math.atan2(-pk.nx, -pk.nz), -0.05), pick);
 await page.evaluate(() => { const r = window.__REC__; r.on = true; r.t0 = r.ctx.currentTime; });
 const track = [];
 const recSec = pick.s + 9;

@@ -1,7 +1,8 @@
 // Each train layer as a 4 s stream at its runtime gain and rate (same distance), per band, so the
 // layer that carries a band can be named. Rates: chuff 7.4/s, clack ~7/s (12 axles), clank 3.7/s,
-// squeak ~1/s on a curve.
-import { renderChuff, renderRailClack, renderRodClank, renderSqueak } from '../../src/scene/trainFoley';
+// squeak ~1/s on a curve; beds at their loop level.
+import { renderChuff, renderRailClack, renderRodClank, renderSqueak, rollLoopSteps, steamHissLoopSteps } from '../../src/scene/trainFoley';
+const run = (g: Generator<void, Float32Array>) => { for (;;) { const r = g.next(); if (r.done) return r.value; } };
 const SR = 48000, T = 4, N = SR * T;
 const src = await Bun.file('src/scene/audio.ts').text();
 const g = (k: string) => +src.match(new RegExp(`^const ${k}_GAIN = ([\\d.]+);`, 'm'))![1];
@@ -18,10 +19,13 @@ function band(x: Float64Array, lo: number, hi: number) {
 }
 const layers: Array<[string, Float64Array]> = [
   ['chuff', stream((v) => renderChuff(v, SR), 0.135, g('CHUFF') * 0.87)],
-  ['clack ground', stream((v) => renderRailClack(v, 'ground', SR), 0.14, g('CLACK'))],
-  ['clack iron', stream((v) => renderRailClack(v, 'iron', SR), 0.14, g('CLACK'))],
+  ['clack ground', stream((v) => renderRailClack(v, 'ground', SR), 0.163, g('CLACK'))],
+  ['clack iron', stream((v) => renderRailClack(v, 'iron', SR), 0.163, g('CLACK'))],
+  ['roll ground', Float64Array.from(run(rollLoopSteps('ground', SR)).subarray(0, N), (v) => v * g('ROLL'))],
+  ['roll iron', Float64Array.from(run(rollLoopSteps('iron', SR)).subarray(0, N), (v) => v * g('ROLL'))],
+  ['hiss', Float64Array.from(run(steamHissLoopSteps(SR)).subarray(0, N), (v) => v * g('HISS'))],
   ['clank', stream((v) => renderRodClank(v, SR), 0.27, g('CLANK'))],
   ['squeak', stream((v) => renderSqueak(v, SR), 1.0, g('SQUEAK'))],
 ];
-console.log('layer          250-1k  1-1.6k  1.6-2.8k  2.8-5k');
-for (const [name, x] of layers) console.log(`${name.padEnd(14)} ${[[250, 1000], [1000, 1600], [1600, 2800], [2800, 5000]].map(([a, b]) => band(x, a, b).toFixed(1).padStart(6)).join('  ')}`);
+console.log("layer          100-400 250-1k  1-1.6k  1.6-2.8k  2.8-5k");
+for (const [name, x] of layers) console.log(`${name.padEnd(14)} ${[[100, 400], [250, 1000], [1000, 1600], [1600, 2800], [2800, 5000]].map(([a, b]) => band(x, a, b).toFixed(1).padStart(6)).join('  ')}`);

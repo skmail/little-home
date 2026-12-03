@@ -13,6 +13,8 @@ import {
   WHISTLE_VARIANTS,
   renderChuff,
   renderRailClack,
+  rollLoopSteps,
+  steamHissLoopSteps,
   renderRodClank,
   renderSqueak,
   renderWhistle,
@@ -118,9 +120,14 @@ const RUSTLE_BACK_TRAVEL = 0.3;
 
 // Steam train (?scene=train). Level per voice before distance; the chuff pattern is the uneven
 // beat of one wheel turn (two cylinders, valves never set quite evenly): chuff-chuff-chuff-chuff.
-const CHUFF_GAIN = 0.68;
+const CHUFF_GAIN = 0.55;
 const CHUFF_BEAT_LEVEL = [1, 0.8, 0.93, 0.74];
-const CLACK_GAIN = 0.22;
+const CLACK_GAIN = 0.11;
+// Steady beds under the events: the train rolling (heard from the part of the train nearest the
+// listener, so it fades like a line, not a point) and a soft steam hiss at the engine.
+const ROLL_GAIN = 0.075;
+const ROLL_ROLLOFF = 0.7;
+const HISS_GAIN = 0.06;
 const WHISTLE_GAIN = 0.3;
 const CLANK_GAIN = 0.07;
 const SQUEAK_GAIN = 0.05;
@@ -231,6 +238,15 @@ export function createSpatialAudio(
   let lastClank = -1;
   let lastSqueak = -1;
   let nextSqueakAt = 0;
+  // Rolling bed: one loop per deck (ground, timber, iron), mixed by the cars nearest the listener.
+  let rollSpatial: SpatialSource | null = null;
+  const rollDeckGains: GainNode[] = [];
+  let rollTunnelLP: BiquadFilterNode | null = null;
+  let rollBoom: BiquadFilterNode | null = null;
+  let rollTunnelWet: GainNode | null = null;
+  const rollBeds: Array<AudioBuffer | null> = CLACK_DECKS.map(() => null);
+  let hissBed: AudioBuffer | null = null;
+  let trainBedsStarted = false;
   const trainAt: [number, number, number, number] = [0, 0, 0, 0];
 
   // Event timers (anchored cleanly to actual `time` on first active update frame!)
@@ -1067,6 +1083,39 @@ export function createSpatialAudio(
     locoSpatial.panner.connect(locoTunnelWet);
     locoTunnelWet.connect(wetBus!);
 
+    // Rolling source: deck loops -> tunnel colour -> air absorption and pan at the nearest car.
+    rollSpatial = makeSpatialSource(audioCtx, TRAIN_SOUND.stackX, TRAIN_SOUND.stackY, TRAIN_SOUND.stackZ, {
+      refDistance: 3.0,
+      rolloff: ROLL_ROLLOFF,
+      baseGain: 1.0,
+      minCutoff: 1500,
+      maxCutoff: 7000,
+      nearDist: 1.0,
+      farDist: 25.0,
+      reverbSend: 0.22,
+    });
+    rollTunnelLP = audioCtx.createBiquadFilter();
+    rollTunnelLP.type = 'lowpass';
+    rollTunnelLP.Q.value = 0.5;
+    rollTunnelLP.frequency.value = 20000;
+    rollBoom = audioCtx.createBiquadFilter();
+    rollBoom.type = 'peaking';
+    rollBoom.frequency.value = TUNNEL_BOOM_HZ;
+    rollBoom.Q.value = 0.9;
+    rollBoom.gain.value = 0;
+    rollTunnelWet = audioCtx.createGain();
+    rollTunnelWet.gain.value = 0;
+    for (let d = 0; d < CLACK_DECKS.length; d++) {
+      const g = audioCtx.createGain();
+      g.gain.value = 0;
+      g.connect(rollTunnelLP);
+      rollDeckGains.push(g);
+    }
+    rollTunnelLP.connect(rollBoom);
+    rollBoom.connect(rollSpatial.clarityLP);
+    rollSpatial.panner.connect(rollTunnelWet);
+    rollTunnelWet.connect(wetBus!);
+
     tunnelClackBus = audioCtx.createGain();
     const clackBoom = audioCtx.createBiquadFilter();
     clackBoom.type = 'peaking';
@@ -1083,18 +1132,27 @@ export function createSpatialAudio(
     // ~1-5 ms a sound: one per task so the first frames after start stay smooth. What plays most
     // often bakes first; the whistle is ~25 s away at the earliest.
     const sr = audioCtx.sampleRate;
-    const jobs: Array<() => void> = [];
-    for (let v = 0; v < CHUFF_VARIANTS; v++) jobs.push(() => chuffBank.push(float32ToMonoAudioBuffer(audioCtx, renderChuff(v + 1, sr), sr)));
+    // A job returns true when done; the beds take ~10 steps of ~5 ms each.
+    const jobs: Array<() => boolean> = [];
+    const once = (f: () => void) => () => (f(), true);
+    const stepped = (g: Generator<void, Float32Array>, done: (x: Float32Array) => void) => () => {
+      const r = g.next();
+      if (r.done) done(r.value);
+      return r.done === true;
+    };
+    for (let v = 0; v < CHUFF_VARIANTS; v++) jobs.push(once(() => chuffBank.push(float32ToMonoAudioBuffer(audioCtx, renderChuff(v + 1, sr), sr))));
     for (let v = 0; v < CLACK_VARIANTS; v++) {
-      CLACK_DECKS.forEach((deck, d) => jobs.push(() => clackBanks[d].push(float32ToMonoAudioBuffer(audioCtx, renderRailClack(v + 1, deck, sr), sr))));
+      CLACK_DECKS.forEach((deck, d) => jobs.push(once(() => clackBanks[d].push(float32ToMonoAudioBuffer(audioCtx, renderRailClack(v + 1, deck, sr), sr)))));
     }
-    for (let v = 0; v < CLANK_VARIANTS; v++) jobs.push(() => clankBank.push(float32ToMonoAudioBuffer(audioCtx, renderRodClank(v + 1, sr), sr)));
-    for (let v = 0; v < SQUEAK_VARIANTS; v++) jobs.push(() => squeakBank.push(float32ToMonoAudioBuffer(audioCtx, renderSqueak(v + 1, sr), sr)));
-    for (let v = 0; v < WHISTLE_VARIANTS; v++) jobs.push(() => whistleBank.push(float32ToMonoAudioBuffer(audioCtx, renderWhistle(v + 1, sr), sr)));
+    for (let v = 0; v < CLANK_VARIANTS; v++) jobs.push(once(() => clankBank.push(float32ToMonoAudioBuffer(audioCtx, renderRodClank(v + 1, sr), sr))));
+    CLACK_DECKS.forEach((deck, d) => jobs.push(stepped(rollLoopSteps(deck, sr), (x) => (rollBeds[d] = float32ToMonoAudioBuffer(audioCtx, x, sr)))));
+    jobs.push(stepped(steamHissLoopSteps(sr), (x) => (hissBed = float32ToMonoAudioBuffer(audioCtx, x, sr))));
+    for (let v = 0; v < SQUEAK_VARIANTS; v++) jobs.push(once(() => squeakBank.push(float32ToMonoAudioBuffer(audioCtx, renderSqueak(v + 1, sr), sr))));
+    for (let v = 0; v < WHISTLE_VARIANTS; v++) jobs.push(once(() => whistleBank.push(float32ToMonoAudioBuffer(audioCtx, renderWhistle(v + 1, sr), sr))));
     let job = 0;
     const bakeNext = () => {
       if (disposed || job >= jobs.length) return;
-      jobs[job++]();
+      if (jobs[job]()) job++;
       setTimeout(bakeNext, 0);
     };
     bakeNext();
@@ -1120,6 +1178,7 @@ export function createSpatialAudio(
     locoTunnelLP!.frequency.setTargetAtTime(20000 * Math.pow(TUNNEL_TOP_HZ / 20000, tun), now, 0.05);
     locoBoom!.gain.setTargetAtTime(TUNNEL_BOOM_DB * tun, now, 0.05);
     locoTunnelWet!.gain.setTargetAtTime(TUNNEL_WET * tun, now, 0.05);
+    updateTrainBeds(now);
 
     const ev = TRAIN_SOUND.ev;
     for (let i = 0; i < n; i++) {
@@ -1166,6 +1225,68 @@ export function createSpatialAudio(
       nextSqueakAt = time + (-Math.log(1 - nextRand()) + 0.25) / (SQUEAK_RATE * sq);
     }
   }
+  /** Starts the bed loops once baked; then moves the rolling source to the part of the train
+   *  nearest the listener and mixes the deck loops by what carries the rails there. */
+  function updateTrainBeds(now: number): void {
+    if (!ctx || !rollSpatial || !locoIn) return;
+    if (!trainBedsStarted) {
+      if (!hissBed || rollBeds.some((b) => !b)) return;
+      trainBedsStarted = true;
+      const loop = (buf: AudioBuffer, dest: AudioNode, gain: number) => {
+        const src = ctx!.createBufferSource();
+        src.buffer = buf;
+        src.loop = true;
+        const g = ctx!.createGain();
+        g.gain.value = gain;
+        src.connect(g);
+        g.connect(dest);
+        src.start(now, nextRand() * buf.duration);
+        runningNodes.push(src);
+      };
+      rollBeds.forEach((b, d) => loop(b!, rollDeckGains[d], ROLL_GAIN));
+      loop(hissBed, locoIn, HISS_GAIN);
+    }
+    // Nearest point on the line through the car centres.
+    const nc = TRAIN_SOUND.carCount;
+    const cp = TRAIN_SOUND.carPos;
+    let best = Infinity, bi = 0, bt = 0;
+    for (let i = 0; i + 1 < nc; i++) {
+      const ax = cp[i * 3], ay = cp[i * 3 + 1], az = cp[i * 3 + 2];
+      const dx = cp[i * 3 + 3] - ax, dy = cp[i * 3 + 4] - ay, dz = cp[i * 3 + 5] - az;
+      const len2 = dx * dx + dy * dy + dz * dz;
+      const t = len2 > 1e-9 ? Math.max(0, Math.min(1, ((camPos.x - ax) * dx + (camPos.y - ay) * dy + (camPos.z - az) * dz) / len2)) : 0;
+      const px = ax + dx * t - camPos.x, py = ay + dy * t - camPos.y, pz = az + dz * t - camPos.z;
+      const d2 = px * px + py * py + pz * pz;
+      if (d2 < best) { best = d2; bi = i; bt = t; }
+    }
+    if (nc < 2) return;
+    const o = bi * 3;
+    const x = cp[o] + (cp[o + 3] - cp[o]) * bt, y = cp[o + 1] + (cp[o + 4] - cp[o + 1]) * bt, z = cp[o + 2] + (cp[o + 5] - cp[o + 2]) * bt;
+    rollSpatial.pos.set(x, y, z);
+    rollSpatial.panner.positionX.setTargetAtTime(x, now, 0.05);
+    rollSpatial.panner.positionY.setTargetAtTime(y, now, 0.05);
+    rollSpatial.panner.positionZ.setTargetAtTime(z, now, 0.05);
+    // Deck weights from the two cars either side of that point; the tunnel rolls on ground, muffled.
+    let wGround = 0, wTimber = 0, wIron = 0, wTunnel = 0;
+    for (let k = 0; k < 2; k++) {
+      const w = k === 0 ? 1 - bt : bt;
+      const deck = TRAIN_SOUND.carDeck[bi + k];
+      if (deck === TRACK_DECK.timber) wTimber += w;
+      else if (deck === TRACK_DECK.iron) wIron += w;
+      else {
+        wGround += w;
+        if (deck === TRACK_DECK.tunnel) wTunnel += w;
+      }
+    }
+    // Power-balanced so a crossing from one deck to the next does not dip.
+    rollDeckGains[0].gain.setTargetAtTime(Math.sqrt(wGround), now, 0.25);
+    rollDeckGains[1].gain.setTargetAtTime(Math.sqrt(wTimber), now, 0.25);
+    rollDeckGains[2].gain.setTargetAtTime(Math.sqrt(wIron), now, 0.25);
+    rollTunnelLP!.frequency.setTargetAtTime(20000 * Math.pow(TUNNEL_TOP_HZ / 20000, wTunnel), now, 0.25);
+    rollBoom!.gain.setTargetAtTime(TUNNEL_BOOM_DB * wTunnel, now, 0.25);
+    rollTunnelWet!.gain.setTargetAtTime(TUNNEL_WET * wTunnel, now, 0.25);
+  }
+
   /**
    * One train voice. `at` = [x, y, z, distance] gives it its own panner and air absorption (read at
    * once, so a shared array is fine); `inBore` closes its top as in the tunnel.
@@ -1194,6 +1315,12 @@ export function createSpatialAudio(
       // Same air absorption curve as the loco source: 9 kHz close, 1.8 kHz at 25 units.
       const t = Math.max(0, Math.min(1, (at[3] - 1) / 24));
       lp.frequency.value = Math.min(9000 / Math.pow(5, t * 0.92), inBore ? TUNNEL_TOP_HZ : 20000);
+      // Orbit only: zoomed right in, the camera is inside every reference distance at once; taper
+      // like the fixed sources do, so the joints under the lens are not the loudest thing.
+      if (!isWalker) {
+        const close = Math.max(0, Math.min(1, (6.0 - at[3]) / 4.8));
+        g.gain.value = gain * (1 - close * close * (3 - 2 * close) * 0.66);
+      }
       panner = audioCtx.createPanner();
       panner.panningModel = 'HRTF';
       panner.distanceModel = 'inverse';
@@ -1606,6 +1733,7 @@ export function createSpatialAudio(
     locoSpatial = null;
     locoIn = null;
     tunnelClackBus = null;
+    rollSpatial = null;
     if (ctx) {
       void ctx.close();
       ctx = null;

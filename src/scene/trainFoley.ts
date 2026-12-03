@@ -88,7 +88,7 @@ function finish(out: Float32Array, peak: number, sr: number): Float32Array {
 /**
  * One exhaust beat. The blast is a burst of eddy grains whose rate follows the valve opening:
  * a fast rise (~6 ms) and a quick fall as the cylinder empties, with a softer tail as the
- * last steam leaves the chimney. The grains ring the chimney air column (fundamental ~330-400 Hz,
+ * last steam leaves the chimney. The grains ring the chimney air column (fundamental ~380-450 Hz,
  * odd-ish partials of a short flared pipe) for the "chuff" body, and a broad 1.2-3.2 kHz blast
  * hiss that dies first, so the onset is crisp and the tail is round. Output peaks at 0.9.
  */
@@ -121,18 +121,18 @@ export function renderChuff(seed: number, sr: number): Float32Array {
   }
 
   const out = new Float32Array(n);
-  // Chimney: a short flared pipe. Its modes sit a little off integer ratios.
-  const f0 = 330 + 70 * rand();
+  // Chimney: a short flared pipe on a small engine. Its modes sit a little off integer ratios.
+  const f0 = 380 + 70 * rand();
   addMode(out, grainsBody, f0, 3.2, 1.0, sr);
   addMode(out, grainsBody, f0 * 2.06, 4.0, 0.62, sr);
   addMode(out, grainsBody, f0 * 3.1, 4.5, 0.36, sr);
-  // Smokebox volume: a low, heavily damped puff under the pipe modes.
-  addMode(out, grainsBody, 175 + 30 * rand(), 1.1, 0.45, sr);
+  // Smokebox volume: only a trace of a low puff (a full one read as a heavy, woody thump).
+  addMode(out, grainsBody, 190 + 30 * rand(), 1.1, 0.12, sr);
   // Blast-pipe hiss: broad, damped, gone by the time the body rings out.
   addMode(out, grainsHiss, 1500 + 500 * rand(), 0.9, 0.2, sr);
   addMode(out, grainsHiss, 2700 + 500 * rand(), 1.3, 0.06, sr);
 
-  filterInPlace(out, biquad('hp', 120, 0.707, sr));
+  filterInPlace(out, biquad('hp', 220, 0.707, sr));
   filterInPlace(out, biquad('lp', 3400, 0.707, sr));
   filterInPlace(out, biquad('lp', 5600, 0.6, sr));
   return finish(out, 0.9, sr);
@@ -148,7 +148,7 @@ export const CLACK_DECKS: readonly ClackDeck[] = ['ground', 'timber', 'iron'];
 /**
  * One axle over a rail joint: the wheel leaves the trailing rail end and strikes the next rail
  * 3-6 ms later, so each clack is a double contact ("cl-ack"), the second one harder. Each contact
- * is a ~0.2 ms half-sine force (steel on steel) that rings the rail's bending modes (inharmonic,
+ * is a ~0.35 ms half-sine force (a worn wheel on a worn rail end) that rings the rail's bending modes (inharmonic,
  * damped by the fastenings), the wheel tyre (a few bright, weak, long modes) and what carries the
  * rail: on ground a short sleeper knock; on a timber trestle a duller, woody knock of the bents
  * and the rail rings less; on the iron viaduct the girders and deck plates ring hollow and low
@@ -156,13 +156,13 @@ export const CLACK_DECKS: readonly ClackDeck[] = ['ground', 'timber', 'iron'];
  */
 export function renderRailClack(seed: number, deck: ClackDeck, sr: number): Float32Array {
   const rand = mulberry32(seed * 2246822519 + (deck === 'ground' ? 3 : deck === 'timber' ? 5 : 11));
-  const dur = deck === 'iron' ? 0.6 : 0.32;
+  const dur = deck === 'iron' ? 0.45 : 0.32;
   const n = Math.ceil(dur * sr);
   const force = new Float32Array(n);
   const gap = 0.003 + 0.003 * rand();
   const hits: Array<[number, number]> = [[0.004, 0.55 + 0.15 * rand()], [0.004 + gap, 1]];
   for (const [at, amp] of hits) {
-    const len = Math.max(3, Math.round((0.00018 + 0.00012 * rand()) * sr));
+    const len = Math.max(4, Math.round((0.0003 + 0.00015 * rand()) * sr));
     const s = Math.floor(at * sr);
     for (let i = 0; i < len && s + i < n; i++) force[s + i] += amp * Math.sin((Math.PI * i) / len);
   }
@@ -183,23 +183,24 @@ export function renderRailClack(seed: number, deck: ClackDeck, sr: number): Floa
   addMode(out, force, tyre, 70, 0.07 * 70, sr);
   addMode(out, force, tyre * 1.52, 80, 0.03 * 80, sr);
   if (deck === 'ground') {
-    // Sleeper knock in ballast: the clack's weight, short and damped.
-    addMode(out, force, 210 + 50 * rand(), 3.0, 1.6 * 3, sr);
+    // Sleeper knock in ballast: a light weight under the steel, short and damped.
+    addMode(out, force, 260 + 50 * rand(), 3.0, 0.6 * 3, sr);
   } else if (deck === 'timber') {
-    // Trestle bents and stringers: a dull woody knock, lower and a little longer than a sleeper.
+    // Trestle bents and stringers: a soft, dull knock under a damped rail.
     const w = 0.92 + 0.16 * rand();
-    const wood: Array<[number, number, number]> = [[165, 7, 1.3], [290, 8, 1.0], [470, 9, 0.55]];
+    const wood: Array<[number, number, number]> = [[290, 8, 0.5], [470, 9, 0.4]];
     for (const [f, q, g] of wood) addMode(out, force, f * w, q, g * q, sr);
   } else {
     // Iron girders and deck plates: a few low, lightly damped plate modes, the hollow ring
-    // (~0.25 s to -40 dB at 255 Hz); the tie on the girder gives only a light knock.
+    // (~0.18 s to -40 dB at 255 Hz, short enough that the next axle's clack lands on silence);
+    // the tie on the girder gives only a light knock.
     const w = 0.94 + 0.12 * rand();
-    const girder: Array<[number, number, number]> = [[255, 45, 0.85], [395, 55, 1.05], [610, 60, 0.75], [840, 60, 0.45], [1130, 55, 0.3]];
+    const girder: Array<[number, number, number]> = [[255, 32, 0.85], [395, 38, 1.05], [610, 42, 0.75], [840, 42, 0.45], [1130, 40, 0.3]];
     for (const [f, q, g] of girder) addMode(out, force, f * w * (0.98 + 0.04 * rand()), q, g * q, sr);
     addMode(out, force, 230 + 40 * rand(), 3.0, 0.6 * 3, sr);
   }
 
-  filterInPlace(out, biquad('hp', 140, 0.707, sr));
+  filterInPlace(out, biquad('hp', 220, 0.707, sr));
   filterInPlace(out, biquad('lp', deck === 'timber' ? 3200 : 3800, 0.707, sr));
   filterInPlace(out, biquad('lp', 6000, 0.6, sr));
   return finish(out, 0.9, sr);
@@ -325,3 +326,126 @@ export function renderSqueak(seed: number, sr: number): Float32Array {
 
 /** Squeak variants baked. */
 export const SQUEAK_VARIANTS = 6;
+
+/** Seconds in one bed loop. Every slow modulation completes whole cycles in it, so it loops seamlessly. */
+export const BED_LOOP_SEC = 6;
+
+/**
+ * Runs a two-pole filter over a looping buffer twice and keeps the second pass, so the filter's
+ * state at the loop point is its steady state and the wrap has no seam.
+ */
+function addModeLooped(out: Float32Array, src: Float32Array, f: number, q: number, gain: number, sr: number): void {
+  if (f >= sr * 0.45) return;
+  const [b0, b1, b2, a1, a2] = biquad('bp', f, q, sr);
+  let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 0; i < src.length; i++) {
+      const xi = src[i];
+      const yi = b0 * xi + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+      x2 = x1; x1 = xi; y2 = y1; y1 = yi;
+      if (pass === 1) out[i] += yi * gain;
+    }
+  }
+}
+
+function filterLooped(x: Float32Array, c: Biquad): void {
+  const [b0, b1, b2, a1, a2] = c;
+  let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+  const copy = Float32Array.from(x);
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 0; i < copy.length; i++) {
+      const xi = copy[i];
+      const yi = b0 * xi + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+      x2 = x1; x1 = xi; y2 = y1; y1 = yi;
+      if (pass === 1) x[i] = yi;
+    }
+  }
+}
+
+/** Scales to a given RMS (beds are mixed by their steady level, not their peaks). */
+function toRms(out: Float32Array, rms: number): Float32Array {
+  let e = 0;
+  for (let i = 0; i < out.length; i++) e += out[i] * out[i];
+  const k = rms / Math.sqrt(e / out.length + 1e-20);
+  for (let i = 0; i < out.length; i++) out[i] *= k;
+  return out;
+}
+
+/**
+ * The train rolling, as one seamless loop: the wheels run over the rail's fine roughness, each
+ * bump a tiny contact (thousands a second, sizes uneven) that rings the wheel-rail contact band
+ * of small light wheels (~0.9-1.6 kHz) over a faint trace of the car bodies. What carries the
+ * rails adds a little: a faint knock on the timber trestle, a light hollow drum on the iron
+ * viaduct; on ground nothing (the ballast soaks it up). The
+ * roughness swells and eases slowly (worn and smooth stretches of rail). RMS 0.25.
+ * A generator: each step is one pass (~5 ms), so a bake spreads over background tasks.
+ */
+export function* rollLoopSteps(deck: ClackDeck, sr: number): Generator<void, Float32Array> {
+  const rand = mulberry32(deck === 'ground' ? 101 : deck === 'timber' ? 103 : 107);
+  const n = Math.round(BED_LOOP_SEC * sr);
+  const bumps = new Float32Array(n);
+  const rate = 2600;
+  // Slow swell: whole cycles per loop (1, 2 and 5 per 6 s).
+  const ph = [rand() * TAU, rand() * TAU, rand() * TAU];
+  let t = -Math.log(1 - rand()) / rate;
+  while (t < BED_LOOP_SEC) {
+    const u = t / BED_LOOP_SEC;
+    const swell = 1 + 0.22 * Math.sin(TAU * u + ph[0]) + 0.14 * Math.sin(TAU * 2 * u + ph[1]) + 0.1 * Math.sin(TAU * 5 * u + ph[2]);
+    bumps[Math.floor(t * sr) % n] += (rand() < 0.5 ? -1 : 1) * swell * (0.3 + 0.7 * rand() ** 2);
+    t += -Math.log(1 - rand()) / rate;
+  }
+  yield;
+  const out = new Float32Array(n);
+  // Wheel-rail contact band of small, light wheels, with only a trace of the car bodies under it
+  // (a heavy low body read as woody and loud close up).
+  const modes: Array<[number, number, number]> = [
+    [900 + 80 * rand(), 1.3, 0.6],
+    [1500 + 100 * rand(), 1.6, 0.35],
+    [240 + 30 * rand(), 1.4, 0.18],
+  ];
+  if (deck === 'timber') modes.push([320, 4, 0.14]);
+  else if (deck === 'iron') modes.push([395, 12, 0.3], [610, 12, 0.3], [840, 12, 0.2]);
+  for (const [f, q, g] of modes) {
+    addModeLooped(out, bumps, f, q, g, sr);
+    yield;
+  }
+  filterLooped(out, biquad('hp', 200, 0.707, sr));
+  yield;
+  filterLooped(out, biquad('lp', 2800, 0.707, sr));
+  yield;
+  filterLooped(out, biquad('lp', 3400, 0.6, sr));
+  return toRms(out, 0.25);
+}
+
+/**
+ * A soft steam hiss from the engine, as one seamless loop: steam escaping past glands and the
+ * cylinder drains, a jet of fine eddies ringing broad bands around 1.5-3 kHz, its strength
+ * wandering slowly as the leaks breathe. Kept dark (nothing much above 4 kHz) so it reads as
+ * steam, not as hiss. RMS 0.25. A generator: each step is one pass (~5 ms).
+ */
+export function* steamHissLoopSteps(sr: number): Generator<void, Float32Array> {
+  const rand = mulberry32(211);
+  const n = Math.round(BED_LOOP_SEC * sr);
+  const eddies = new Float32Array(n);
+  const rate = 7000;
+  const ph = [rand() * TAU, rand() * TAU, rand() * TAU];
+  let t = -Math.log(1 - rand()) / rate;
+  while (t < BED_LOOP_SEC) {
+    const u = t / BED_LOOP_SEC;
+    const breathe = 1 + 0.35 * Math.sin(TAU * 2 * u + ph[0]) + 0.2 * Math.sin(TAU * 3 * u + ph[1]) + 0.12 * Math.sin(TAU * 7 * u + ph[2]);
+    eddies[Math.floor(t * sr) % n] += (rand() * 2 - 1) * breathe;
+    t += -Math.log(1 - rand()) / rate;
+  }
+  yield;
+  const out = new Float32Array(n);
+  for (const [f, q, g] of [[1500, 1.1, 1.0], [2500, 1.4, 0.55], [800, 1.2, 0.35]] as const) {
+    addModeLooped(out, eddies, f, q, g, sr);
+    yield;
+  }
+  filterLooped(out, biquad('hp', 500, 0.707, sr));
+  yield;
+  filterLooped(out, biquad('lp', 3200, 0.707, sr));
+  yield;
+  filterLooped(out, biquad('lp', 4200, 0.6, sr));
+  return toRms(out, 0.25);
+}

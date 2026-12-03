@@ -2873,9 +2873,9 @@ export function buildSteamTrain(
   const CRUISE_SPEED_MPS = 1.45;
 
   // Sound: four exhaust beats per driving-wheel turn (two double-acting cylinders), and a clack
-  // from every axle as it crosses a rail joint. Rails are ~7 m (2.3 units) long, a whole number
+  // from every axle as it crosses a rail joint. Rails are ~9 m (2.8 units) long, a whole number
   // of them round the loop so the joints stay put as the train laps.
-  const railCount = Math.round(trackSys.trackLength / 2.3);
+  const railCount = Math.round(trackSys.trackLength / 2.8);
   const railLen = trackSys.trackLength / railCount;
   const BEAT = Math.PI * 0.5;
   let lastBeat = Math.floor(distTraveled / driveR / BEAT);
@@ -2962,6 +2962,7 @@ export function buildSteamTrain(
         lastWhistleLap = whistleLap;
       }
       TRAIN_SOUND.squeal = 0;
+      TRAIN_SOUND.carCount = Math.min(cars.length, TRAIN_SOUND.carDeck.length);
       for (let i = 0; i < cars.length; i++) {
         for (let k = 0; k < 2; k++) {
           const sAxle = arcBase + distTraveled - cars[i].arcOffset + (k === 0 ? 1 : -1) * cars[i].halfWheelbase;
@@ -2971,6 +2972,14 @@ export function buildSteamTrain(
           const uJ = (((j % railCount) + railCount) % railCount) / railCount;
           trackSys.trackCurve.getPointAt(uJ, jointPos);
           pushTrainEvent(TRAIN_EVENT.clack, (sAxle - j * railLen) / CRUISE_SPEED_MPS, jointPos.x, jointPos.y + RAIL_TOP_OFFSET, jointPos.z, trackSys.deckAtU(uJ));
+        }
+        if (i < TRAIN_SOUND.carCount) {
+          const cm = cars[i].root.matrix.elements;
+          TRAIN_SOUND.carPos[i * 3] = cm[12];
+          TRAIN_SOUND.carPos[i * 3 + 1] = cm[13];
+          TRAIN_SOUND.carPos[i * 3 + 2] = cm[14];
+          const uCar = ((((arcBase + distTraveled - cars[i].arcOffset) / trackSys.trackLength) % 1) + 1) % 1;
+          TRAIN_SOUND.carDeck[i] = trackSys.deckAtU(uCar);
         }
         // The car pressed hardest into a curve squeals (judged at its leading axle, heard from its centre).
         const sLead = arcBase + distTraveled - cars[i].arcOffset + cars[i].halfWheelbase;

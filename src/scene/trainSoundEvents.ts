@@ -21,6 +21,7 @@ export const TRAIN_EVENT = {
 /** Floats per event: kind, ago, x, y, z, a. */
 const STRIDE = 6;
 const CAP = 48;
+const MAX_CARS = 8;
 
 export const TRAIN_SOUND = {
   /** The chimney, where the chuffs come from (world). */
@@ -35,6 +36,11 @@ export const TRAIN_SOUND = {
   squealX: 0,
   squealY: 0,
   squealZ: 0,
+  /** Car centres front to back (world, x y z per car) and what carries each car's rails
+   *  (TRACK_DECK): the rolling sound comes from the part of the train nearest the listener. */
+  carCount: 0,
+  carPos: new Float32Array(MAX_CARS * 3),
+  carDeck: new Uint8Array(MAX_CARS),
   n: 0,
   ev: new Float32Array(CAP * STRIDE),
 };
