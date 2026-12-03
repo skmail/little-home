@@ -298,19 +298,20 @@ const SLP_NOISE_GLSL = /* glsl */ `
         }`;
 
 /**
- * Weathered oak sleepers, aged the way the house concrete is: a plain body, and stains that each
- * have a cause. All in sleeper space (x along the tie +-0.32, y +-0.022, z +-0.044), so the stains
+ * Pressed-steel trough sleepers, aged the way the house concrete is: a plain body, and stains that
+ * each have a cause. The rail sits on steel, the steel on the girders. All in sleeper space (x along
+ * the tie +-0.32, top at y 0.022, skirts down to -0.022, spades to -0.034, z +-0.046), so the stains
  * sit at the same place on every tie whatever the curve does; a per-tie seed moves their details.
- *   - body: calm lengthwise grain, sun bleaches the top grey, the shaded sides stay browner,
- *   - end grain drinks rain: dark ends, and a damp foot where the tie sits on a girder,
- *   - each tie plate weeps rust: a halo on the top, and short runs down both sides,
- *   - the guard-timber lag bolts weep a smaller rust run,
+ *   - body: rust-brown steel, with dark mill scale left in patches where rain does not wash,
+ *   - rain runs from the top edge down the skirts dry as orange rust bloom,
+ *   - water held under each tie plate corrodes the steel around it hardest, and runs down below it,
+ *   - the guard-timber bolts weep a smaller run,
  *   - engines drip oil between the rails, heavy on some ties, none on others,
- *   - a few drying checks split in from the ends.
- * Thin detail fades out by pixel footprint, so it never shimmers at distance.
+ *   - the foot of each skirt stays damp over a girder; the hollow underside is dark,
+ *   - fine pitting on the top, faded by pixel footprint so it never shimmers.
  */
 function ageSleeperMaterial(mat: THREE.MeshLambertMaterial, halfGauge: number, guardX: number): void {
-  mat.customProgramCacheKey = () => 'sleeperAge';
+  mat.customProgramCacheKey = () => 'steelSleeperAge';
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uSlpRail = { value: new THREE.Vector2(halfGauge, guardX) };
     shader.vertexShader = shader.vertexShader
@@ -371,55 +372,47 @@ function ageSleeperMaterial(mat: THREE.MeshLambertMaterial, halfGauge: number, g
           float top = smoothstep(0.6, 0.95, n.y);
           float side = smoothstep(0.6, 0.95, abs(n.z));
           float endF = smoothstep(0.6, 0.95, abs(n.x));
-          float chamf = smoothstep(0.3, 0.5, n.y) * smoothstep(0.3, 0.5, abs(n.x));
           float dTop = 0.022 - p.y;
           // Pixel footprint: fine detail fades before it can alias.
           float fw = length(fwidth(p));
           float fine = 1.0 - smoothstep(0.0008, 0.003, fw);
 
-          // Body: long, low-contrast grain along the tie.
-          float g1 = slpNoise(vec3(p.x * 5.0 + sd * 31.0, p.y * 60.0, p.z * 60.0));
-          float g2 = slpNoise(vec3(p.x * 16.0, p.y * 210.0 + sd * 17.0, p.z * 210.0));
-          float blot = slpNoise(vec3(p.x * 9.0, p.z * 9.0 + sd * 5.0, p.y * 9.0));
-          // A few darker late-wood streaks give the grain direction without stripes.
-          float streak = smoothstep(0.58, 0.72, g1) * 0.10;
-          vec3 col = diffuseColor.rgb * (1.0 + (g1 - 0.5) * 0.22 - streak + (g2 - 0.5) * 0.16 * fine + (blot - 0.5) * 0.10);
-          float lum = dot(col, vec3(0.299, 0.587, 0.114));
-          col = mix(col, vec3(lum) * vec3(1.04, 1.0, 0.88), top * 0.20);
+          float under = smoothstep(0.3, 0.9, -n.y);
+          // Body: rust-brown steel; mill scale survives in dark patches, more on the sheltered skirts.
+          float m1 = slpNoise(vec3(p.x * 11.0 + sd * 31.0, p.y * 11.0, p.z * 11.0));
+          float m2 = slpNoise(p * 46.0 + sd * 7.0);
+          float blot = m1 * 0.7 + m2 * 0.3;
+          vec3 col = mix(vec3(0.058, 0.034, 0.023), vec3(0.098, 0.047, 0.023), 0.45 + 0.6 * (m2 - 0.5));
+          float millScale = smoothstep(0.52, 0.70, blot) * (top * 0.6 + side + endF);
+          col = mix(col, vec3(0.040, 0.038, 0.039), millScale * 0.75);
+          col *= diffuseColor.rgb;
+          col *= 1.0 - under * 0.55;
 
-          // End grain drinks rain and shows its rings, centred on a heart below the tie; one split
-          // runs out from the heart on some ties.
-          vec2 heart = vec2(-0.045 - 0.03 * slpHash(vec3(sd * 3.7, 2.2, 8.8)), (slpHash(vec3(sd * 9.1, 6.6, 1.1)) - 0.5) * 0.08);
-          vec2 er = p.yz - heart;
-          float ring = fract(length(er) * 260.0 + slpNoise(vec3(er * 40.0, sd * 3.0)) * 1.5);
-          float rings = smoothstep(0.55, 0.85, ring) * fine;
-          float ang = atan(er.y, er.x);
-          float splitA = (slpHash(vec3(sd * 2.3, 7.7, 3.3)) - 0.5) * 1.2;
-          float split = (1.0 - smoothstep(0.0, 0.004 + fw * 12.0, abs(ang - splitA) * length(er))) * step(0.45, slpHash(vec3(sd * 4.1, 1.9, 6.2))) * fine;
-          col *= 1.0 - endF * (0.30 + 0.14 * rings + 0.40 * split);
-          // The overhang past the guard timber weathers greyer.
-          float over = smoothstep(uSlpRail.y + 0.02, uSlpRail.y + 0.04, ax) * (top + side);
-          col = mix(col, vec3(lum * 0.92), over * 0.18);
+          // Rain runs from the top edge down both skirts and the spades dry as orange bloom.
+          vec3 bloomCol = vec3(0.200, 0.080, 0.024) * (0.85 + 0.3 * m1);
+          // Runs hang straight down (along x on the skirts, z on the spades) in loose groups.
+          float rainGroup = smoothstep(0.50, 0.72, slpNoise(vec3(mix(p.x, p.z, endF) * 16.0, sd * 5.0, sign(p.z) + 2.0 * sign(p.x) * endF)));
+          float rain = (side + endF) * rainGroup * slpRuns(mix(p.x, p.z, endF), 0.0, 1.0, dTop, 0.050, sd + sign(p.z) * 2.0 + sign(p.x) * endF, fine);
+          col = mix(col, bloomCol, rain * 0.35);
 
-          // Damp foot on the sides, darkest where the tie sits on a girder.
+          // Damp foot on the skirts, darkest where the tie sits on a girder.
           float onGirder = 1.0 - smoothstep(0.02, 0.06, abs(ax - uSlpRail.x));
           float foot = side * smoothstep(0.020, 0.044, dTop);
           foot *= 0.55 + 0.9 * slpNoise(vec3(p.x * 22.0, sd * 9.0, n.z));
-          col *= 1.0 - clamp(foot * (0.16 + 0.16 * onGirder), 0.0, 0.4);
+          col *= 1.0 - clamp(foot * (0.18 + 0.18 * onGirder), 0.0, 0.45);
 
-          // Rust: plates weep onto the top along the grain and run down both sides.
+          // Water held under each tie plate eats the steel around it and runs down below it.
           float rustK = 0.35 + 0.65 * slpHash(vec3(sd * 7.0, 1.7, 2.3));
           float pdx = abs(ax - uSlpRail.x);
-          float halo = top * (1.0 - smoothstep(0.034, 0.034 + 0.028 * (0.5 + blot), pdx));
+          float halo = top * (1.0 - smoothstep(0.030, 0.030 + 0.026 * (0.5 + blot), pdx));
           halo *= 0.5 + 0.7 * slpNoise(vec3(p.x * 70.0, p.z * 70.0, sd * 11.0));
           float runs = side * slpRuns(ax, uSlpRail.x, 0.036, dTop, 0.040, sd + sign(p.z), fine);
           float boltRun = side * slpRuns(ax, uSlpRail.y, 0.010, dTop, 0.030, sd + sign(p.z) + 4.0, fine) * 0.7;
           float rust = clamp((halo + runs + boltRun) * rustK, 0.0, 1.0);
-          vec3 rustCol = vec3(0.20, 0.075, 0.022) * (0.8 + 0.4 * g1);
-          col = mix(col, rustCol, rust * 0.62);
+          col = mix(col, bloomCol * 1.15, rust * 0.6);
 
           // Iron dust from wheels and brakes settles near each rail.
-          col *= 1.0 - top * 0.10 * (1.0 - smoothstep(0.03, 0.08, pdx));
+          col *= 1.0 - top * 0.12 * (1.0 - smoothstep(0.03, 0.08, pdx));
 
           // Engines drip oil between the rails; some ties carry a lot, some none.
           float oilK = smoothstep(0.30, 0.85, slpHash(vec3(sd * 3.1, 5.5, 0.7)));
@@ -428,27 +421,14 @@ function ageSleeperMaterial(mat: THREE.MeshLambertMaterial, halfGauge: number, g
           // Soft-edged soak with a darker core where the drip landed.
           float oil = (1.0 - smoothstep(0.05, 0.13, ax)) * (smoothstep(0.40, 0.60, oilB) * 0.7 + smoothstep(0.58, 0.72, oilB) * 0.3);
           oil *= top + side * (1.0 - smoothstep(0.004, 0.016, dTop));
-          col = mix(col, col * vec3(0.30, 0.28, 0.26), clamp(oil * oilK, 0.0, 1.0) * 0.75);
+          col = mix(col, col * vec3(0.38, 0.36, 0.35), clamp(oil * oilK, 0.0, 1.0) * 0.75);
 
-          // Drying checks split in from each end along the grain (top and sides).
-          float chk = 0.0;
-          for (int k = 0; k < 2; k++) {
-            float hk = slpHash(vec3(sd * 13.0, float(k) * 7.1, 4.4));
-            float len = 0.05 + 0.16 * slpHash(vec3(sd * 5.0, float(k) * 3.3, 9.1));
-            float fromEnd = 0.32 - ax;
-            float lineT = (hk - 0.5) * 0.07 + (slpNoise(vec3(p.x * 9.0, float(k), sd)) - 0.5) * 0.008;
-            float d = abs(p.z - lineT);
-            float lineS = (fract(hk * 7.0) - 0.5) * 0.030 + (slpNoise(vec3(p.x * 9.0, float(k) + 3.0, sd)) - 0.5) * 0.006;
-            float ds = abs(p.y - lineS);
-            float w = 0.0009 * (1.0 - smoothstep(0.0, len, fromEnd) * 0.7);
-            float taper = 1.0 - smoothstep(len * 0.6, len, fromEnd);
-            chk = max(chk, top * (1.0 - smoothstep(w, w + fw, d)) * taper * step(0.25, hk));
-            chk = max(chk, side * (1.0 - smoothstep(w, w + fw, ds)) * taper * step(0.55, hk));
-          }
-          col *= 1.0 - chk * 0.55 * fine;
+          // Pitting on the top plate.
+          float pit = smoothstep(0.80, 0.92, slpNoise(p * 520.0 + sd * 3.0)) * top * fine;
+          col *= 1.0 - pit * 0.18;
 
-          // Worn arrises catch the light.
-          col *= 1.0 + chamf * 0.10 + top * 0.06 * fine * smoothstep(0.040, 0.0435, abs(p.z));
+          // The pressed top edge is rubbed bright by ballast and boots.
+          col *= 1.0 + top * 0.10 * fine * smoothstep(0.036, 0.0395, abs(p.z));
 
           diffuseColor.rgb = col;
         }`
@@ -617,9 +597,8 @@ export function buildTrainTrack(
     map: textures.woodColor,
   }));
 
-  // Matte weathered oak sleepers & timber trestles use MeshLambertMaterial (zero Cook-Torrance/IBL/3-tap bump overhead!)
-  // No wood map: the busy grain read as stripes. A plain body plus stains with a cause.
-  const sleeperMat = track(new THREE.MeshLambertMaterial({ color: 0x5f4c35 }));
+  // Matte pressed-steel sleepers; the shader paints the steel, the instance colour shades each tie.
+  const sleeperMat = track(new THREE.MeshLambertMaterial({ color: 0xffffff }));
   ageSleeperMaterial(sleeperMat, TRACK_GAUGE * 0.5, 0.268); // rails, guard-timber bolts
 
   const ironLatticeMat = track(new THREE.MeshLambertMaterial({
@@ -738,23 +717,41 @@ export function buildTrainTrack(
   group.add(masterRailsMesh, masterGirdersMesh);
 
   // =========================================================================
-  // 4. BEVELED OAK CROSSTIES + CAST-IRON TIE PLATES, HOOK CLAMPS & FLOOR DIAPHRAGMS
+  // 4. PRESSED-STEEL TROUGH SLEEPERS + IRON TIE PLATES, HOOK CLAMPS & FLOOR DIAPHRAGMS
   // =========================================================================
   const sleeperSpacing = 0.155;
   const totalTies = Math.round(trackLength / sleeperSpacing);
 
-  // Chamfered-top oak sleeper profile (36 tris/tie vs 108 tris RoundedBox -> -33.7k tris with crisp beveled top edges!)
-  const sleeperShape = new THREE.Shape();
-  const sHW = 0.32, sHH = 0.022, sC = 0.0055;
-  sleeperShape.moveTo(-sHW, -sHH);
-  sleeperShape.lineTo( sHW, -sHH);
-  sleeperShape.lineTo( sHW,  sHH - sC);
-  sleeperShape.lineTo( sHW - sC,  sHH);
-  sleeperShape.lineTo(-sHW + sC,  sHH);
-  sleeperShape.lineTo(-sHW,  sHH - sC);
-  sleeperShape.closePath();
-  const sleeperGeo = track(new THREE.ExtrudeGeometry(sleeperShape, { depth: 0.088, bevelEnabled: false }));
-  sleeperGeo.translate(0, 0, -0.044);
+  // Pressed-steel trough sleeper: a 5 mm top plate with sloped skirts, open underneath, closed by a
+  // spade at each end that bites down past the girders. The top stays at y 0.022, so the rails,
+  // plates and guard timbers keep their seats. Profile drawn in (z, y), extruded along the tie.
+  const trough = new THREE.Shape();
+  trough.moveTo(-0.046, -0.022);
+  trough.lineTo(-0.041, -0.022);
+  trough.lineTo(-0.0355, 0.017);
+  trough.lineTo(0.0355, 0.017);
+  trough.lineTo(0.041, -0.022);
+  trough.lineTo(0.046, -0.022);
+  trough.lineTo(0.040, 0.022);
+  trough.lineTo(-0.040, 0.022);
+  trough.closePath();
+  const spade = new THREE.Shape();
+  spade.moveTo(-0.047, -0.034);
+  spade.lineTo(0.047, -0.034);
+  spade.lineTo(0.040, 0.022);
+  spade.lineTo(-0.040, 0.022);
+  spade.closePath();
+  const sleeperBody = new THREE.ExtrudeGeometry(trough, { depth: 0.630, bevelEnabled: false });
+  const spadeA = new THREE.ExtrudeGeometry(spade, { depth: 0.005, bevelEnabled: false });
+  const spadeB = spadeA.clone();
+  // rotateY(+90 deg) turns the extrusion axis (z) into the tie axis (x).
+  sleeperBody.rotateY(Math.PI * 0.5).translate(-0.315, 0, 0);
+  spadeA.rotateY(Math.PI * 0.5).translate(0.315, 0, 0);
+  spadeB.rotateY(Math.PI * 0.5).translate(-0.320, 0, 0);
+  const sleeperGeo = track(mergeGeometries([sleeperBody, spadeA, spadeB], false)!);
+  sleeperBody.dispose();
+  spadeA.dispose();
+  spadeB.dispose();
   const sleeperInst = new THREE.InstancedMesh(sleeperGeo, sleeperMat, totalTies);
   sleeperInst.name = 'railwaySleepers';
   sleeperInst.castShadow = true;
@@ -989,6 +986,16 @@ export function buildTrainTrack(
     { pt: [-2.18, 2.93,  4.00] },                             // Left of stone pier tower (clears under-crossing!)
   ];
 
+  // Battered tower size at a track frame; the arch span reads it to spring from the tower face.
+  const latticeTowerShape = (f: ReturnType<typeof sampleTrackFrame>, wide: boolean) => {
+    const topY = f.pos.y - 0.174;
+    const h = topY - (getTerrainHeight(f.pos.x, f.pos.z) - 0.24);
+    const topHalfW = 0.24;
+    const topHalfD = wide ? 0.20 : 0.16;
+    const batter = Math.min(0.24, h * 0.065);
+    return { topY, h, topHalfW, topHalfD, botHalfW: topHalfW + batter, botHalfD: topHalfD + batter * 0.7 };
+  };
+
   const addLatticeTower = (
     curve: THREE.CatmullRomCurve3,
     u: number,
@@ -997,16 +1004,8 @@ export function buildTrainTrack(
   ) => {
     const f = sampleTrackFrame(curve, u);
     if (hasLowerTrackBeneath(f.pos.x, f.pos.z, f.pos.y, 0.85)) return;
-    const topY = f.pos.y - 0.174;
-    const gY = getTerrainHeight(f.pos.x, f.pos.z) - 0.24;
-    const h = topY - gY;
+    const { topY, h, topHalfW, topHalfD, botHalfW, botHalfD } = latticeTowerShape(f, !!opts.wide);
     if (h < 0.32) return;
-
-    const topHalfW = 0.24;
-    const topHalfD = opts.wide ? 0.20 : 0.16;
-    const batter = Math.min(0.24, h * 0.065);
-    const botHalfW = topHalfW + batter;
-    const botHalfD = topHalfD + batter * 0.7;
 
     const corners = [
       [-1, -1],
@@ -1077,7 +1076,7 @@ export function buildTrainTrack(
     // Small stone footing plinth seated into ground
     const footYaw = Math.atan2(f.tan.x, f.tan.z);
     const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), footYaw);
-    const footPos = new THREE.Vector3(f.pos.x, gY + 0.14, f.pos.z);
+    const footPos = new THREE.Vector3(f.pos.x, topY - h + 0.14, f.pos.z);
     footingMatrices.push(new THREE.Matrix4().compose(footPos, q, new THREE.Vector3(botHalfW * 2.3, 0.34, botHalfD * 2.3)));
   };
 
@@ -1091,8 +1090,22 @@ export function buildTrainTrack(
   // with deep structural arch ribs, exact overhead spandrel columns, haunch X-bracing & lateral wind ties!
   {
     const spanU = stonePierU >= rightPierU ? (stonePierU - rightPierU) : (1.0 - rightPierU + stonePierU);
-    // Inset slightly from pier centers so arch ends land directly on the river-facing pier faces / skewback shoes!
-    const uStart = (rightPierU + 0.30 / trackLength) % 1;
+    // The ribs spring from the right tower's river face. The tower is battered, so its face sits
+    // further out at the spring height than at the top; a fixed 0.30 inset left the ribs hanging
+    // short of it. A springer beam spans the face from leg to leg, and the ribs bear on it.
+    const springDrop = 0.94;
+    const rightFr = sampleTrackFrame(trackCurve, rightPierU);
+    const rt = latticeTowerShape(rightFr, true);
+    const springFrac = Math.min(1, (rightFr.pos.y - springDrop - rt.topY) / -rt.h);
+    const springHalfD = rt.topHalfD + (rt.botHalfD - rt.topHalfD) * springFrac;
+    const springHalfW = rt.topHalfW + (rt.botHalfW - rt.topHalfW) * springFrac;
+    const springY = rightFr.pos.y - springDrop;
+    const springerEnd = (sx: number) => rightFr.pos.clone()
+      .addScaledVector(rightFr.right, sx * springHalfW)
+      .addScaledVector(rightFr.tan, springHalfD)
+      .setY(springY);
+    pushStrutMatrix(ironStrutMatrices, springerEnd(-1), springerEnd(1), 0.064, 0.072);
+    const uStart = (rightPierU + springHalfD / trackLength) % 1;
     const uEnd = (stonePierU - 0.32 / trackLength + 1) % 1;
     const netSpanU = uEnd >= uStart ? (uEnd - uStart) : (1.0 - uStart + uEnd);
     const segs = 14;
@@ -1107,7 +1120,7 @@ export function buildTrainTrack(
       const fr = sampleTrackFrame(trackCurve, u);
       // Smooth parabolic arch profile: -0.94m at pier skewbacks -> -0.22m at midspan crown (just beneath girders!)
       const archRise = 4 * f * (1 - f);
-      const dropBelowTrack = 0.94 - archRise * 0.72;
+      const dropBelowTrack = springDrop - archRise * 0.72;
       const deckY = fr.pos.y - 0.172;
       const archY = fr.pos.y - dropBelowTrack;
 
