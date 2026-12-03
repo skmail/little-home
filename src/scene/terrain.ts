@@ -326,6 +326,118 @@ export function getTerrainHeight(x: number, z: number): number {
   return h;
 }
 
+export interface WaterSurfaceQuery {
+  inWater: boolean;
+  waterY: number;
+  flowX: number;
+  flowZ: number;
+  turbulence: number;
+}
+
+const WATER_FALL_RUN = 0.015;
+
+/**
+ * Exact unified water surface sampler across river, waterfalls, front rock eddy pool,
+ * modern/train garden brook, and classic mill pond/races. Writes into `out` (zero allocations!).
+ */
+export function getWaterSurfaceAt(
+  x: number,
+  z: number,
+  variant: SceneVariant,
+  out: WaterSurfaceQuery
+): WaterSurfaceQuery {
+  out.inWater = false;
+  out.waterY = -10;
+  out.flowX = 0;
+  out.flowZ = 0;
+  out.turbulence = 0;
+
+  // 1. Main river channel (matching river.ts sharp waterfall step surface!)
+  const riv = getRiverSample(x, z);
+  if (riv.dist < riv.halfWidth * 1.22) {
+    const jitter = (fbm2D(x * 1.9, z * 1.9, 2, 97) - 0.5) * 0.012;
+    let wy = riv.waterY;
+    for (const f of RIVER_FALLS) {
+      const lip = (f.t0 + f.t1) / 2 + jitter - WATER_FALL_RUN / 2;
+      const d = clamp((riv.t - lip) / WATER_FALL_RUN, 0, 1);
+      wy += f.drop * (smoothstep(f.t0, f.t1, riv.t) - d * d * (3 - 2 * d));
+    }
+    // Downstream tangent direction from RIVER_CENTERLINE
+    const segCount = RIVER_CENTERLINE.length - 1;
+    const idx = Math.min(segCount - 1, Math.max(0, Math.floor(riv.t * segCount)));
+    const fx = RIVER_CENTERLINE[idx + 1][0] - RIVER_CENTERLINE[idx][0];
+    const fz = RIVER_CENTERLINE[idx + 1][1] - RIVER_CENTERLINE[idx][1];
+    const fLen = Math.hypot(fx, fz) || 1;
+    out.inWater = true;
+    out.waterY = wy;
+    out.flowX = fx / fLen;
+    out.flowZ = fz / fLen;
+    out.turbulence = clamp(0.18 + riv.slope * 0.82, 0, 1);
+  }
+
+  // 2. Front-left sheltered rock eddy pool (y = 0.52)
+  if (riv.inEddy > 0.14) {
+    const eddyY = 0.52;
+    if (!out.inWater || eddyY > out.waterY) {
+      out.inWater = true;
+      out.waterY = eddyY;
+      out.flowX = 0;
+      out.flowZ = 0;
+      out.turbulence = 0.04;
+    }
+  }
+
+  // 3. Variant-specific brooks & mill races
+  if (variant === 'modern' || variant === 'train') {
+    const mb = distanceToPolyline(x, z, MODERN_BROOK);
+    if (mb.dist < MODERN_BROOK_HALF_WIDTH * 1.25) {
+      const wy = getModernBrookWaterY(mb.t);
+      if (!out.inWater || wy > out.waterY) {
+        const segs = MODERN_BROOK.length - 1;
+        const idx = Math.min(segs - 1, Math.max(0, Math.floor(mb.t * segs)));
+        const fx = MODERN_BROOK[idx + 1][0] - MODERN_BROOK[idx][0];
+        const fz = MODERN_BROOK[idx + 1][1] - MODERN_BROOK[idx][1];
+        const fLen = Math.hypot(fx, fz) || 1;
+        out.inWater = true;
+        out.waterY = wy;
+        out.flowX = fx / fLen;
+        out.flowZ = fz / fLen;
+        out.turbulence = 0.22;
+      }
+    }
+  } else {
+    const hr = distanceToPolyline(x, z, HEADRACE);
+    if (hr.dist < HEADRACE_HALF_WIDTH * 1.25) {
+      const wy = getHeadraceWaterY(hr.t);
+      if (!out.inWater || wy > out.waterY) {
+        out.inWater = true;
+        out.waterY = wy;
+        out.turbulence = 0.16;
+      }
+    }
+    const pondDist = Math.hypot(x - MILL_POND.x, z - MILL_POND.z);
+    if (pondDist < MILL_POND.r * 0.96) {
+      const wy = getTailraceWaterY(0.0);
+      if (!out.inWater || wy > out.waterY) {
+        out.inWater = true;
+        out.waterY = wy;
+        out.turbulence = 0.28;
+      }
+    }
+    const tr = distanceToPolyline(x, z, TAILRACE);
+    if (tr.dist < TAILRACE_HALF_WIDTH * 1.15) {
+      const wy = getTailraceWaterY(tr.t);
+      if (!out.inWater || wy > out.waterY) {
+        out.inWater = true;
+        out.waterY = wy;
+        out.turbulence = 0.22;
+      }
+    }
+  }
+
+  return out;
+}
+
 // The skirt noise is a function of the angle, so it does not repeat at 2*PI: the last column of the
 // wall did not meet the first one and the plate showed through the gap. This blends the last
 // WRAP_BLEND radians into the values of the first turn, so both columns get the same value.
