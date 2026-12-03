@@ -7,54 +7,8 @@ import { isInsideTrainMountain2D, isNearTrainTrack2D } from './trainTrack';
 import type { ProceduralTextureSet } from './textures';
 import type { SceneVariant } from './params';
 
-// One conifer tier: a drooping bough disc with radial UVs. Three rings give the boughs a real
-// profile (they fall away from the trunk, then the tips turn up), and the normals lean outward so the
-// light rig shades the lit and the far side of the tree differently.
-export const WHORL_PARAMS = {
-  segments: 18,
-  // [radius, height] from the trunk to the tip
-  profile: [[0.0, 0.26], [0.3, 0.06], [0.62, -0.16], [0.86, -0.22], [1.0, -0.15]] as Array<[number, number]>,
-  normalOut: 0.5,
-  tiersPerUnitHeight: 6.4,
-};
-
-function createPineWhorlGeo(): THREE.BufferGeometry {
-  const { segments: segs, profile, normalOut } = WHORL_PARAMS;
-  const positions: number[] = [0, profile[0][1], 0];
-  const normals: number[] = [0, 1, 0];
-  const uvs: number[] = [0.5, 0.5];
-  const indices: number[] = [];
-  const R = 0.72;
-
-  for (let ring = 1; ring < profile.length; ring++) {
-    const [pr, py] = profile[ring];
-    for (let i = 0; i <= segs; i++) {
-      const a = (i / segs) * Math.PI * 2;
-      const c = Math.cos(a), s = Math.sin(a);
-      positions.push(c * R * pr, py, s * R * pr);
-      const n = new THREE.Vector3(c * normalOut, 0.86, s * normalOut).normalize();
-      normals.push(n.x, n.y, n.z);
-      uvs.push(0.5 + c * 0.5 * pr, 0.5 + s * 0.5 * pr);
-    }
-  }
-  const ringStart = (ring: number) => 1 + (ring - 1) * (segs + 1);
-  for (let i = 0; i < segs; i++) {
-    indices.push(0, ringStart(1) + i + 1, ringStart(1) + i);
-  }
-  for (let ring = 1; ring < profile.length - 1; ring++) {
-    const r0 = ringStart(ring), r1 = ringStart(ring + 1);
-    for (let i = 0; i < segs; i++) {
-      indices.push(r0 + i, r0 + i + 1, r1 + i, r0 + i + 1, r1 + i + 1, r1 + i);
-    }
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geo.setIndex(indices);
-  return geo;
-}
+// Tiers per unit height of the removed classic pine; only its random-stream draw count still uses it.
+const OLD_CLASSIC_PINE_TIERS_PER_UNIT = 6.4;
 
 /**
  * Volumetric double-faced alpine spruce whorl for `?scene=modern`:
@@ -1983,7 +1937,6 @@ export function buildVegetation(
 ): void {
   const isModern = variant === 'modern';
   const isTrain = variant === 'train';
-  const useVolumetricTrees = isModern || isTrain;
   const rng = mulberry32(90210);
   const dummy = new THREE.Object3D();
 
@@ -2038,42 +1991,26 @@ export function buildVegetation(
       ]
     : rawConiferSpecs;
 
-  const pineGeo = track(useVolumetricTrees ? createModernPineWhorlGeo() : createPineWhorlGeo());
+  // Every variant grows the same volumetric spruce (classic had its own flat-card pine with a filler cone).
+  const pineGeo = track(createModernPineWhorlGeo());
   const pineMat = applyWindSway(
     track(new THREE.MeshLambertMaterial({
       color: 0xffffff,
       map: textures.spruceWhorl,
-      alphaTest: useVolumetricTrees ? 0.36 : 0.34,
+      alphaTest: 0.36,
       side: THREE.FrontSide,
     })),
-    { amplitude: 0.085, flutter: 0.9, canopyMode: true, translucency: useVolumetricTrees ? 0.28 : 0.14, pushScale: 0.85, crownPivot: 'ring' }
+    { amplitude: 0.085, flutter: 0.9, canopyMode: true, translucency: 0.28, pushScale: 0.85, crownPivot: 'ring' }
   );
 
-  // Inner plush evergreen core cone inside each spruce (classic diorama only; modern/train use real volumetric double-faced boughs!)
-  const coreGeo = !useVolumetricTrees ? track(new THREE.ConeGeometry(0.42, 0.86, 7)) : null;
-  if (coreGeo) coreGeo.translate(0, 0.50, 0);
-  const coreMat = !useVolumetricTrees
-    ? applyWindSway(
-        track(new THREE.MeshLambertMaterial({
-          color: 0x203014,
-        })),
-        { amplitude: 0.075, flutter: 0.65, anchorY: 0.0, heightSpan: 0.90, pushScale: 0.0 }
-      )
-    : null;
-  const coreList: Array<THREE.Matrix4> = [];
 
-  const trunkGeo = track(useVolumetricTrees ? createModernTrunkGeo() : new THREE.CylinderGeometry(0.05, 0.12, 1.0, 6));
-  if (!useVolumetricTrees) trunkGeo.translate(0, 0.5, 0);
+  const trunkGeo = track(createModernTrunkGeo());
   const trunkMat = applyWindSway(
     track(
-      useVolumetricTrees
-        ? new THREE.MeshLambertMaterial({
-            color: 0x6f553f,
-            map: textures.woodColor,
-          })
-        : new THREE.MeshLambertMaterial({
-            color: 0x423121,
-          })
+      new THREE.MeshLambertMaterial({
+        color: 0x6f553f,
+        map: textures.woodColor,
+      })
     ),
     { amplitude: 0.048, flutter: 0.55, anchorY: 0.0, heightSpan: 1.0, pushScale: 0.0 }
   );
@@ -2081,7 +2018,7 @@ export function buildVegetation(
   const pineList: Array<{ mat: THREE.Matrix4; col: THREE.Color }> = [];
   const trunkList: Array<THREE.Matrix4> = [];
 
-  if (useVolumetricTrees) {
+  {
     const mRng = mulberry32(48271);
     for (const [tx, tz, h, r, hueShift, light] of coniferSpecs) {
       const ty = getTerrainHeight(tx, tz) - 0.08;
@@ -2154,44 +2091,13 @@ export function buildVegetation(
         pineList.push({ mat: dummy.matrix.clone(), col });
       }
     }
-  } else {
-    for (const [tx, tz, h, r, hueShift, light] of coniferSpecs) {
-      const ty = getTerrainHeight(tx, tz) - 0.08;
-      dummy.position.set(tx, ty, tz);
-      dummy.rotation.set((rng() - 0.5) * 0.05, rng() * Math.PI * 2, (rng() - 0.5) * 0.05);
-      dummy.scale.set(r * 0.72, h * 0.78, r * 0.72);
-      dummy.updateMatrix();
-      trunkList.push(dummy.matrix.clone());
-
-      dummy.scale.set(r * 1.15, h * 0.96, r * 1.15);
-      dummy.updateMatrix();
-      coreList.push(dummy.matrix.clone());
-
-      // Dense feathered needle whorls (12-18 overlapping layers per tree!)
-      const tiers = Math.max(14, Math.round(h * WHORL_PARAMS.tiersPerUnitHeight));
-      for (let t = 0; t < tiers; t++) {
-        const f = t / (tiers - 1);
-        const tierY = ty + h * (0.14 + f * 0.84);
-        // Uneven tier width and a random lean break the regular stacked look.
-        const tierR = r * (1.0 - f * 0.85) * (0.8 + rng() * 0.4);
-        const tierH = (h / tiers) * 3.0 * (0.85 + rng() * 0.3);
-
-        dummy.position.set(tx + (rng() - 0.5) * 0.05, tierY, tz + (rng() - 0.5) * 0.05);
-        dummy.rotation.set((rng() - 0.5) * 0.3, t * 1.4 + rng() * 0.7, (rng() - 0.5) * 0.3);
-        dummy.scale.set(tierR * 1.65, tierH, tierR * 1.65);
-        dummy.updateMatrix();
-
-        // Distinct species palette: cool blue-spruce vs deep dark pine with strong shadow depth (P10 ~ 20!)
-        const isBlueSpruce = hueShift >= 0.045;
-        const baseHue = isBlueSpruce ? 0.34 : 0.25 + hueShift * 0.5;
-        const baseSat = isBlueSpruce ? 0.26 : 0.32;
-        const col = new THREE.Color().setHSL(
-          baseHue - f * 0.025 + (rng() - 0.5) * 0.02,
-          baseSat + rng() * 0.10,
-          light * (0.28 + f * f * 0.68) + (rng() - 0.5) * 0.03
-        );
-        pineList.push({ mat: dummy.matrix.clone(), col });
-      }
+  }
+  // The old classic pine drew 3 + 10 per tier values from the shared stream. Draw the same count so
+  // every tree, shrub, fern and flower placed after the conifers keeps its place in classic.
+  if (!isModern && !isTrain) {
+    for (const [, , h] of coniferSpecs) {
+      const draws = 3 + Math.max(14, Math.round(h * OLD_CLASSIC_PINE_TIERS_PER_UNIT)) * 10;
+      for (let k = 0; k < draws; k++) rng();
     }
   }
 
@@ -2610,14 +2516,6 @@ export function buildVegetation(
     treeCanopyInst.instanceMatrix.needsUpdate = true;
     if (treeCanopyInst.instanceColor) treeCanopyInst.instanceColor.needsUpdate = true;
     scene.add(treeCanopyInst);
-  }
-
-  if (coreGeo && coreMat && coreList.length > 0) {
-    const coreInst = new THREE.InstancedMesh(coreGeo, coreMat, coreList.length);
-    coreInst.castShadow = true;
-    coreList.forEach((m, i) => coreInst.setMatrixAt(i, m));
-    coreInst.instanceMatrix.needsUpdate = true;
-    scene.add(coreInst);
   }
 
   const pineInst = new THREE.InstancedMesh(pineGeo, pineMat, pineList.length);
