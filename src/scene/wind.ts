@@ -165,8 +165,21 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
 
             float amt = wReach * wLevel * flex;
             if (amt > 0.0005) {
-              // d/(r+eps) is continuous through r = 0, so the direction never flips under the body.
-              vec2 pushDir = dBody / (rBody + 0.03);
+              // While moving, push only sideways off the path. A forward part pushes a plant ahead
+              // away, then snaps it back toward the walker as the walker overtakes it. Standing
+              // still, the push stays radial. d/(r+eps) is continuous through r = 0: no flips.
+              vec2 dSide = dBody - heading * (dot(dBody, heading) * moving);
+              vec2 dirVert = dSide / (length(dSide) + 0.03);
+              // A per-vertex direction splits a plant that straddles the path (left half left,
+              // right half right), so it stretches wide like a scale-up. Plants lean as one piece,
+              // away from where their root sits. Only the outer boughs of a wide crown (a spruce
+              // tier is a ring round the trunk) take their own direction, so the ring never slides.
+              float alongR = clamp(dot(instOrigin.xz - bodyA, bodyAB) / max(dot(bodyAB, bodyAB), 1e-5), 0.0, 1.0);
+              vec2 dRoot = instOrigin.xz - (bodyA + bodyAB * alongR);
+              dRoot -= heading * (dot(dRoot, heading) * moving);
+              vec2 dirRoot = dRoot / (length(dRoot) + 0.02);
+              float ownDir = uWindCanopy > 0.5 ? smoothstep(0.30, 0.70, length(relP.xz)) : 0.0;
+              vec2 pushDir = mix(dirRoot, dirVert, ownDir);
               // Peak below 0.67 x reach keeps r -> r + disp(r) monotonic: foliage never folds through itself.
               float speedNorm = clamp(uPlayerVel.y / 1.6, 0.0, 1.0);
               float rustle = 1.0 + 0.12 * speedNorm * sin(uWindTime * 5.5 + instOrigin.x * 3.7 + instOrigin.z * 3.1);
