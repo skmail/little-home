@@ -382,14 +382,14 @@ function ageSleeperMaterial(mat: THREE.MeshLambertMaterial, halfGauge: number, g
           float m1 = slpNoise(vec3(p.x * 11.0 + sd * 31.0, p.y * 11.0, p.z * 11.0));
           float m2 = slpNoise(p * 46.0 + sd * 7.0);
           float blot = m1 * 0.7 + m2 * 0.3;
-          vec3 col = mix(vec3(0.058, 0.034, 0.023), vec3(0.098, 0.047, 0.023), 0.45 + 0.6 * (m2 - 0.5));
+          vec3 col = mix(vec3(0.034, 0.033, 0.032), vec3(0.056, 0.050, 0.045), 0.45 + 0.6 * (m2 - 0.5));
           float millScale = smoothstep(0.52, 0.70, blot) * (top * 0.6 + side + endF);
           col = mix(col, vec3(0.040, 0.038, 0.039), millScale * 0.75);
           col *= diffuseColor.rgb;
           col *= 1.0 - under * 0.55;
 
           // Rain runs from the top edge down both skirts and the spades dry as orange bloom.
-          vec3 bloomCol = vec3(0.200, 0.080, 0.024) * (0.85 + 0.3 * m1);
+          vec3 bloomCol = vec3(0.150, 0.062, 0.022) * (0.85 + 0.3 * m1);
           // Runs hang straight down (along x on the skirts, z on the spades) in loose groups.
           float rainGroup = smoothstep(0.50, 0.72, slpNoise(vec3(mix(p.x, p.z, endF) * 16.0, sd * 5.0, sign(p.z) + 2.0 * sign(p.x) * endF)));
           float rain = (side + endF) * rainGroup * slpRuns(mix(p.x, p.z, endF), 0.0, 1.0, dTop, 0.050, sd + sign(p.z) * 2.0 + sign(p.x) * endF, fine);
@@ -462,9 +462,65 @@ function ageRailMaterial(mat: THREE.MeshLambertMaterial): void {
           float run = smoothstep(0.985, 0.997, normalize(vRailN).y);
           vec3 p = vRailP;
           float m = slpNoise(p * 9.0) * 0.6 + slpNoise(p * 31.0) * 0.4;
-          vec3 rust = vec3(0.085, 0.050, 0.033) * (0.8 + 0.45 * m);
-          vec3 steel = vec3(0.046, 0.046, 0.048) * (0.92 + 0.16 * slpNoise(p * 60.0));
+          // Dark iron sides with only a hint of rust; the worn head is the brightest line on the track.
+          vec3 rust = vec3(0.034, 0.029, 0.026) * (0.8 + 0.45 * m);
+          vec3 steel = vec3(0.150, 0.152, 0.158) * (0.92 + 0.16 * slpNoise(p * 60.0));
           diffuseColor.rgb = mix(rust, steel, run);
+        }`);
+  };
+}
+
+/**
+ * Silvered timber: the shared wood map is warm brown, and a tint can only darken that brown. This
+ * pulls the map sample toward its own grey and scales it back up, so the material colour sets the
+ * hue while the grain, seams and stains stay. `sat` keeps that much of the map's own colour.
+ */
+function silverTimber(mat: THREE.MeshLambertMaterial, sat: number, gain: number): void {
+  mat.customProgramCacheKey = () => `silverTimber${sat}_${gain}`;
+  mat.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', `
+      #ifdef USE_MAP
+        vec4 sampledDiffuseColor = texture2D(map, vMapUv);
+        float timberLum = dot(sampledDiffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722));
+        diffuseColor.rgb *= mix(vec3(timberLum), sampledDiffuseColor.rgb, ${sat.toFixed(3)}) * ${gain.toFixed(3)};
+      #endif`);
+  };
+}
+
+const GIRDER_UV_SCALE = 0.35;
+
+/**
+ * Flat, brushed finish for the swept girders and guard timbers. Their UV runs 0..1 across a face
+ * only a few cm wide but one unit per ~3 m along the track, so any texture map smears into long
+ * streaks. This paints a flat tone with short brush strokes sized in metres instead.
+ */
+function brushedFlat(mat: THREE.MeshLambertMaterial, uvScale: number): void {
+  mat.customProgramCacheKey = () => 'brushedFlat';
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>
+        varying vec2 vBrushUv;`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+        vBrushUv = uv;`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>
+        varying vec2 vBrushUv;
+        ${SLP_NOISE_GLSL}`)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        {
+          // Metres along the track, and about 5 cm across a face.
+          float along = vBrushUv.y / ${uvScale.toFixed(3)};
+          float across = vBrushUv.x * 0.05;
+          vec2 q = vec2(along, across);
+          float fw = length(fwidth(q));
+          float fine = 1.0 - smoothstep(0.0015, 0.006, fw);
+          // Strokes 2-4 cm long and a few mm wide, in loose overlapping passes.
+          float stroke = slpNoise(vec3(along * 38.0, across * 260.0, 0.0)) * 0.6
+                       + slpNoise(vec3(along * 90.0, across * 520.0, 3.7)) * 0.4;
+          // Broad, soft patches where one pass was laid heavier than the next.
+          float pass = slpNoise(vec3(along * 3.0, across * 20.0, 9.1));
+          float k = mix(0.5, stroke, fine);
+          diffuseColor.rgb *= 0.84 + 0.28 * k + 0.14 * (pass - 0.5);
         }`);
   };
 }
@@ -592,10 +648,9 @@ export function buildTrainTrack(
     color: 0x3b3835,
   }));
 
-  const girderMat = track(new THREE.MeshLambertMaterial({
-    color: 0xa68664,
-    map: textures.woodColor,
-  }));
+  // A mid weathered tone between the dark steel and the pale stone, so each part of the track reads.
+  const girderMat = track(new THREE.MeshLambertMaterial({ color: 0x6a655c }));
+  brushedFlat(girderMat, GIRDER_UV_SCALE);
 
   // Matte pressed-steel sleepers; the shader paints the steel, the instance colour shades each tie.
   const sleeperMat = track(new THREE.MeshLambertMaterial({ color: 0xffffff }));
@@ -606,9 +661,10 @@ export function buildTrainTrack(
   }));
 
   const timberTrestleMat = track(new THREE.MeshLambertMaterial({
-    color: 0x8e6b4c,
+    color: 0x7f7d76,
     map: textures.woodColor,
   }));
+  silverTimber(timberTrestleMat, 0.25, 2.4);
 
   const pierStoneMat = applyTriplanarPBR(
     track(new THREE.MeshStandardMaterial({
@@ -707,7 +763,7 @@ export function buildTrainTrack(
   masterRailsMesh.receiveShadow = true;
 
   const masterGirdersMesh = new THREE.Mesh(
-    track(buildSweptRailGeo(trackCurve, 300, masterGirderProfiles, 0.35)),
+    track(buildSweptRailGeo(trackCurve, 300, masterGirderProfiles, GIRDER_UV_SCALE)),
     girderMat
   );
   masterGirdersMesh.name = 'unifiedTrackGirders';
@@ -1337,19 +1393,23 @@ export function buildTrainTrack(
     bumpScale: 0.032,
   }));
 
+  // Painted cabin boards: only a key; the prop batcher paints them through the wood map.
+  const towerPaintMat = track(new THREE.MeshLambertMaterial());
+
   const towerTrimMat = track(new THREE.MeshLambertMaterial({
-    color: 0x5c3e27,
+    color: 0x3a5444,
     map: textures.beamWoodColor,
     bumpMap: textures.beamWoodBump,
     bumpScale: 0.028,
   }));
 
   const towerShingleMat = track(new THREE.MeshLambertMaterial({
-    color: 0x6f5742,
+    color: 0x5f646b,
     map: textures.roofColor,
     bumpMap: textures.roofBump,
     bumpScale: 0.042,
   }));
+  silverTimber(towerShingleMat, 0.35, 2.0);
 
   const towerIronMat = track(new THREE.MeshStandardMaterial({
     color: 0x33302d,
@@ -1377,6 +1437,7 @@ export function buildTrainTrack(
     vertexColors: true,
     map: textures.woodColor,
   }));
+  silverTimber(propWoodUnifiedMat, 0.2, 2.4);
   const propMetalUnifiedMat = track(new THREE.MeshStandardMaterial({
     color: 0xffffff,
     vertexColors: true,
@@ -1389,8 +1450,10 @@ export function buildTrainTrack(
     vertexColors: true,
   }));
   const propMatRedirects = new Map<THREE.Material, { target: THREE.Material; color: THREE.Color }>([
-    [towerTimberMat,   { target: propWoodUnifiedMat,  color: new THREE.Color(0x9a7552) }],
-    [towerTrimMat,     { target: propWoodUnifiedMat,  color: new THREE.Color(0x5c422c) }],
+    // Weathered frame, cream cabin, railway-green trim: three tones that separate from the brown train.
+    [towerTimberMat,   { target: propWoodUnifiedMat,  color: new THREE.Color(0x9a9890) }],
+    [towerPaintMat,    { target: propWoodUnifiedMat,  color: new THREE.Color(0xe6e3da) }],
+    [towerTrimMat,     { target: propWoodUnifiedMat,  color: new THREE.Color(0x3a5444) }],
     [towerIronMat,     { target: propMetalUnifiedMat, color: new THREE.Color(0x33302d) }],
     [towerBrassMat,    { target: propMetalUnifiedMat, color: new THREE.Color(0xd4a652) }],
     [towerLeverRedMat, { target: propPlainMatteMat,   color: new THREE.Color(0x9b2c20) }],
@@ -1732,7 +1795,7 @@ export function buildTrainTrack(
       const nx = Math.sin(ang);
       const nz = Math.cos(ang);
       const dist = cabHW - wallT * 0.5;
-      tb.add(cabWallGeo, towerTimberMat, [nx * dist, cabY0, nz * dist], [0, ang, 0]);
+      tb.add(cabWallGeo, towerPaintMat, [nx * dist, cabY0, nz * dist], [0, ang, 0]);
 
       // Beveled exterior window sill + top lintel + vertical & horizontal window muntin crossbars!
       const sDist = cabHW + 0.006;

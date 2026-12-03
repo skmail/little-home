@@ -79,6 +79,10 @@ const ISLAND_WALK_RADIUS = SCENE_PARAMS.island.radius - 0.26;
 const SKIP_SUBTREE_RE =
   /ivy|foliage|grass|flower|fern|shrub|bush|pine|spire|cloud|bird|butterfly|firefly|smoke|mist|water|foam|backdrop|sky|table|plate|shadow|cattail|reed|lily|mushroom|sheep|sunbeam|particle|spray|eddy|brook|stream|pour|moss|skirt|lip|root|clod|hen_|rabbit/i;
 
+// Instanced decks walked on their tops: each instance adds its bounding-box top as floor. The rail ties
+// are instanced, so without this the only floor on a bridge was the two girders and you fell between.
+const INSTANCED_FLOOR_RE = /railwaySleepers/;
+
 const INSTANCED_CYL_RE =
   /treeTrunks|waterfallWetBoulders|riverbankStones|millTailraceRocks|cooperedBarrels|firewoodStack|castleRubble/i;
 
@@ -200,6 +204,28 @@ class ColliderWorld {
 
       // 1) Instanced obstacle colliders (tree trunks, boulders, barrels, rubble)
       if (obj instanceof THREE.InstancedMesh) {
+        if (obj.name && INSTANCED_FLOOR_RE.test(obj.name)) {
+          if (!obj.geometry.boundingBox) obj.geometry.computeBoundingBox();
+          const bb = obj.geometry.boundingBox;
+          if (!bb) return;
+          const y = bb.max.y;
+          const corners = [
+            new THREE.Vector3(bb.min.x, y, bb.min.z),
+            new THREE.Vector3(bb.max.x, y, bb.min.z),
+            new THREE.Vector3(bb.max.x, y, bb.max.z),
+            new THREE.Vector3(bb.min.x, y, bb.max.z),
+          ];
+          const w = corners.map(() => new THREE.Vector3());
+          for (let i = 0; i < obj.count; i++) {
+            obj.getMatrixAt(i, tmpM);
+            tmpM.premultiply(obj.matrixWorld);
+            for (let k = 0; k < 4; k++) w[k].copy(corners[k]).applyMatrix4(tmpM);
+            // Wound so the normal faces up (y-up instance frames keep the box top on top).
+            this.addTri(w[0].x, w[0].y, w[0].z, w[2].x, w[2].y, w[2].z, w[1].x, w[1].y, w[1].z);
+            this.addTri(w[0].x, w[0].y, w[0].z, w[3].x, w[3].y, w[3].z, w[2].x, w[2].y, w[2].z);
+          }
+          return;
+        }
         if (!obj.name || !INSTANCED_CYL_RE.test(obj.name)) return;
         if (!obj.geometry.boundingBox) obj.geometry.computeBoundingBox();
         const bb = obj.geometry.boundingBox;
@@ -262,37 +288,44 @@ class ColliderWorld {
         const [ax, ay, az] = tx(pos.getX(i0), pos.getY(i0), pos.getZ(i0));
         const [bx, by, bz] = tx(pos.getX(i1), pos.getY(i1), pos.getZ(i1));
         const [cx, cy, cz] = tx(pos.getX(i2), pos.getY(i2), pos.getZ(i2));
-
-        const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
-        const e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
-        let nx = e1y * e2z - e1z * e2y;
-        let ny = e1z * e2x - e1x * e2z;
-        let nz = e1x * e2y - e1y * e2x;
-        const len = Math.hypot(nx, ny, nz);
-        if (len < 1e-6) continue;
-        nx /= len;
-        ny /= len;
-        nz /= len;
-
-        const minX = Math.min(ax, bx, cx);
-        const maxX = Math.max(ax, bx, cx);
-        const minY = Math.min(ay, by, cy);
-        const maxY = Math.max(ay, by, cy);
-        const minZ = Math.min(az, bz, cz);
-        const maxZ = Math.max(az, bz, cz);
-
-        // Skip geometry completely outside the walkable diorama radius
-        if (maxX < -9.2 || minX > 9.2 || maxZ < -9.2 || minZ > 9.2 || maxY < -0.5) continue;
-
-        const tIdx = this.tris.length;
-        this.tris.push({
-          ax, ay, az, bx, by, bz, cx, cy, cz,
-          nx, ny, nz,
-          minX, maxX, minY, maxY, minZ, maxZ,
-        });
-        this.insertTri(tIdx, minX, maxX, minZ, maxZ);
+        this.addTri(ax, ay, az, bx, by, bz, cx, cy, cz);
       }
     });
+  }
+
+  private addTri(
+    ax: number, ay: number, az: number,
+    bx: number, by: number, bz: number,
+    cx: number, cy: number, cz: number
+  ): void {
+    const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+    const e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
+    let nx = e1y * e2z - e1z * e2y;
+    let ny = e1z * e2x - e1x * e2z;
+    let nz = e1x * e2y - e1y * e2x;
+    const len = Math.hypot(nx, ny, nz);
+    if (len < 1e-6) return;
+    nx /= len;
+    ny /= len;
+    nz /= len;
+
+    const minX = Math.min(ax, bx, cx);
+    const maxX = Math.max(ax, bx, cx);
+    const minY = Math.min(ay, by, cy);
+    const maxY = Math.max(ay, by, cy);
+    const minZ = Math.min(az, bz, cz);
+    const maxZ = Math.max(az, bz, cz);
+
+    // Skip geometry completely outside the walkable diorama radius
+    if (maxX < -9.2 || minX > 9.2 || maxZ < -9.2 || minZ > 9.2 || maxY < -0.5) return;
+
+    const tIdx = this.tris.length;
+    this.tris.push({
+      ax, ay, az, bx, by, bz, cx, cy, cz,
+      nx, ny, nz,
+      minX, maxX, minY, maxY, minZ, maxZ,
+    });
+    this.insertTri(tIdx, minX, maxX, minZ, maxZ);
   }
 
   get triangleCount(): number {
