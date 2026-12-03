@@ -43,18 +43,23 @@ function appendBotanicalIvyLeaf(
   right.normalize();
   const up = new THREE.Vector3().crossVectors(right, fwd).normalize();
 
-  // 7 vertices forming a smooth, organic, cupped 3-lobed Hedera helix leaf silhouette (6 crisp tris/leaf)
+  // 12 vertices forming a genuine 5-lobed cordate English Ivy (Hedera helix) leaf silhouette (10 cupped tris/leaf)
   // [vAlong (0..1), uAcross (-1..+1), hCupArch, uvU, uvV, shade]
   const pts: Array<[number, number, number, number, number, number]> = [
-    [0.02,  0.00,  0.00,                      0.00, 0.02, 0.52], // 0: base petiole notch
-    [0.44,  0.00,  arch * 0.14 - cup * 0.34,  0.00, 0.44, 0.95], // 1: central midrib spine
-    [1.00,  0.00, -arch * 0.66,               0.00, 1.00, 0.90], // 2: tapered apex tip
-    // Left curved margin (lateral lobe + upper shoulder)
-    [0.28, -0.56,  arch * 0.16 + cup * 0.50, -1.00, 0.30, 0.82], // 3: left lateral lobe
-    [0.62, -0.34, -arch * 0.12 + cup * 0.30, -0.66, 0.64, 0.88], // 4: left upper shoulder
-    // Right curved margin (mirror)
-    [0.28,  0.56,  arch * 0.16 + cup * 0.50,  1.00, 0.30, 0.82], // 5: right lateral lobe
-    [0.62,  0.34, -arch * 0.12 + cup * 0.30,  0.66, 0.64, 0.88], // 6: right upper shoulder
+    [0.06,  0.00,  0.00,                      0.00, 0.06, 0.50], // 0: cordate petiole notch
+    [0.44,  0.00,  arch * 0.14 - cup * 0.36,  0.00, 0.44, 0.96], // 1: central midrib hub
+    [0.74,  0.00, -arch * 0.22 - cup * 0.18,  0.00, 0.74, 0.94], // 2: upper midrib spine
+    [1.00,  0.00, -arch * 0.68,               0.00, 1.00, 0.88], // 3: pointed central apex lobe
+    // Left 5-lobed margin: cordate basal ear -> basal sinus -> pointed lateral lobe -> upper sinus -> apical shoulder
+    [-0.04, -0.34,  arch * 0.08 + cup * 0.28, -0.62, 0.02, 0.66], // 4: left basal ear lobe
+    [ 0.26, -0.62,  arch * 0.18 + cup * 0.54, -1.00, 0.28, 0.82], // 5: left main lateral lobe tip
+    [ 0.48, -0.32,  arch * 0.04 + cup * 0.22, -0.56, 0.48, 0.78], // 6: left indented sinus notch!
+    [ 0.68, -0.38, -arch * 0.16 + cup * 0.34, -0.68, 0.68, 0.88], // 7: left upper shoulder lobe
+    // Right 5-lobed margin (mirror)
+    [-0.04,  0.34,  arch * 0.08 + cup * 0.28,  0.62, 0.02, 0.66], // 8: right basal ear lobe
+    [ 0.26,  0.62,  arch * 0.18 + cup * 0.54,  1.00, 0.28, 0.82], // 9: right main lateral lobe tip
+    [ 0.48,  0.32,  arch * 0.04 + cup * 0.22,  0.56, 0.48, 0.78], // 10: right indented sinus notch!
+    [ 0.68,  0.38, -arch * 0.16 + cup * 0.34,  0.68, 0.68, 0.88], // 11: right upper shoulder lobe
   ];
 
   const baseIdx = pos.length / 3;
@@ -70,10 +75,10 @@ function appendBotanicalIvyLeaf(
     col.push(s, s, s);
   }
 
-  // 6 smooth cupped triangles forming the 3-lobed leaf blade (50% fewer tris, identical vein UVs & silhouette)
+  // 10 crisp cupped triangles forming the unmistakable 5-lobed Hedera helix silhouette
   const tris = [
-    0, 3, 1,   1, 3, 4,   1, 4, 2,
-    0, 1, 5,   1, 6, 5,   1, 2, 6,
+    0, 4, 1,   1, 4, 5,   1, 5, 6,   1, 6, 2,   2, 6, 7,   2, 7, 3,
+    0, 1, 8,   1, 9, 8,   1, 10, 9,  1, 2, 10,  2, 11, 10, 2, 3, 11,
   ];
   for (let i = 0; i < tris.length; i++) {
     idx.push(baseIdx + tris[i]);
