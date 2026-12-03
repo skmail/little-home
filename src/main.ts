@@ -9,6 +9,7 @@ import { createCozyMusic, type CozyMusicSystem } from './scene/music';
 import { prewarmAudioBuffersAsync } from './scene/audioPrebake';
 import { LENS_COC_GLSL, LENS_VERT, LensBlurPass } from './lens';
 import { UnrealDepthLightingPass } from './unrealDepthLight';
+import { VolumetricAndLocalExposurePass } from './volumetricPass';
 import { WaterBackdropRenderPass } from './waterPass';
 import { HybridShadowSystem, installHybridPCSSShadowChunk } from './scene/hybridShadows';
 import { getControlMode, getSceneVariant, SCENE_PARAMS } from './scene/params';
@@ -104,9 +105,9 @@ renderer.outputColorSpace = THREE.SRGBColorSpace;
 // (eliminates Three.js's separate full-res OutputPass draw call & texture copy every frame!)
 renderer.toneMapping = THREE.NoToneMapping;
 renderer.shadowMap.enabled = true;
-// Custom Hybrid Static+Dynamic Contact-Hardening PCSS Shadow Engine uses BasicShadowMap's sampler2D slot
-// with our globally patched ShaderChunk.shadowmap_pars_fragment (autoUpdate stays false; HybridShadowSystem drives updates!)
-renderer.shadowMap.type = THREE.BasicShadowMap;
+// Custom Hybrid Static+Dynamic Hardware-Bilinear Tent PCF Shadow Engine uses PCFShadowMap's
+// hardware sampler2DShadow slot with our patched ShaderChunk.shadowmap_pars_fragment (autoUpdate stays false).
+renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.shadowMap.autoUpdate = false;
 renderer.shadowMap.needsUpdate = false;
 // Count draw calls over the whole composer chain, not only its last full-screen pass.
@@ -163,17 +164,35 @@ const initSunPos: [number, number, number] = [
 const unrealDepthPass = new UnrealDepthLightingPass(built.camera, initSunPos);
 composer.addPass(unrealDepthPass);
 
+// Custom 3D Shadow-Map Volumetric God Rays + UE5 Multi-Scale Local Exposure Pass (quarter-res ~0.30 ms)
+const volumetricPass = new VolumetricAndLocalExposurePass(built.camera, built.keyLight);
+composer.addPass(volumetricPass);
+
 // Depth-of-field lens (see lens.ts): three half-res passes make the bokeh blur; the grade pass
 // below composites it over the sharp image and adds the vignette.
 const HERO_FOCUS_DIST = new THREE.Vector3(...SCENE_PARAMS.camera.position).distanceTo(
   new THREE.Vector3(...SCENE_PARAMS.camera.target)
 );
+const sharedNightUniform = { value: 0.0 };
+const sharedModernLookUniform = { value: sceneVariant === 'modern' || sceneVariant === 'train' ? 1.0 : 0.0 };
+
 const lensPass = new LensBlurPass(
   built.camera,
   HERO_FOCUS_DIST,
   isFirstPerson ? 0.0 : isCapture ? 0.45 : 1.0,
   isCapture,
-  unrealDepthPass.uniforms.tUnrealAO.value
+  unrealDepthPass.uniforms.tUnrealAO.value,
+  {
+    uCamRight: unrealDepthPass.uniforms.uCamRight,
+    uCamUp: unrealDepthPass.uniforms.uCamUp,
+    uTanHalfFov: unrealDepthPass.uniforms.uTanHalfFov,
+    uAspect: unrealDepthPass.uniforms.uAspect,
+    uSunDir: unrealDepthPass.uniforms.uSunDir,
+    uNight: sharedNightUniform,
+    uModernLook: sharedModernLookUniform,
+    tVolumetric: volumetricPass.uniforms.tVolumetric,
+    uVolTexel: volumetricPass.uniforms.uVolTexel,
+  }
 );
 composer.addPass(lensPass);
 
@@ -181,15 +200,18 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
   uniforms: {
     ...lensPass.uniforms,
     ...unrealDepthPass.uniforms,
+    ...volumetricPass.uniforms,
     tDiffuse: { value: null },
     tDof: { value: lensPass.texture },
     uExposure: { value: SCENE_PARAMS.tone.exposure },
     uVignette: { value: isCapture ? 0.0 : isFirstPerson ? 0.08 : 0.14 },
     uLiveOptics: { value: isCapture ? 0.0 : 1.0 },
-    uModernLook: { value: sceneVariant === 'modern' || sceneVariant === 'train' ? 1.0 : 0.0 },
+    uModernLook: sharedModernLookUniform,
     uDofScale: { value: isFirstPerson ? 0.0 : 1.0 },
     uTime: { value: 0.0 },
-    uNight: { value: 0.0 },
+    uNight: sharedNightUniform,
+    // First-person water optics: x = waterY, y = eyeSubmerge (>0 underwater), z = wetLens (0..1), w = inWater (0/1)
+    uWaterOptics: { value: new THREE.Vector4(-10, -10, 0, 0) },
     // Size of one render-target pixel in uv.
     uTexelSize: { value: new THREE.Vector2(1 / rtW, 1 / rtH) },
   },
@@ -199,6 +221,8 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
     uniform sampler2D tDof;
     uniform sampler2D tUnrealAO;
     uniform sampler2D tUnrealGI;
+    uniform sampler2D tVolumetric;
+    uniform vec2 uVolTexel;
     uniform vec3 uCamPos;
     uniform vec3 uCamFwd;
     uniform vec3 uCamRight;
@@ -213,6 +237,7 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
     uniform float uDofScale;
     uniform float uTime;
     uniform float uNight;
+    uniform vec4 uWaterOptics;
     uniform vec2 uTexelSize;
     varying vec2 vUv;
     ${LENS_COC_GLSL}
@@ -231,11 +256,75 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
       return fract((p3.x + p3.y) * p3.z);
     }
 
+    // Depth-aware 4-tap bilateral upsample of quarter-res volumetric pass -> razor-clean foreground silhouettes!
+    vec4 sampleVolBilateral(vec2 uv, float normZ) {
+      vec2 h = uVolTexel * 0.5;
+      vec4 s0 = texture2D(tVolumetric, clamp(uv + vec2(-h.x, -h.y), vec2(0.001), vec2(0.999)));
+      vec4 s1 = texture2D(tVolumetric, clamp(uv + vec2( h.x, -h.y), vec2(0.001), vec2(0.999)));
+      vec4 s2 = texture2D(tVolumetric, clamp(uv + vec2(-h.x,  h.y), vec2(0.001), vec2(0.999)));
+      vec4 s3 = texture2D(tVolumetric, clamp(uv + vec2( h.x,  h.y), vec2(0.001), vec2(0.999)));
+      float w0 = exp(-abs(s0.g - normZ) * 320.0) + 1e-4;
+      float w1 = exp(-abs(s1.g - normZ) * 320.0) + 1e-4;
+      float w2 = exp(-abs(s2.g - normZ) * 320.0) + 1e-4;
+      float w3 = exp(-abs(s3.g - normZ) * 320.0) + 1e-4;
+      return (s0 * w0 + s1 * w1 + s2 * w2 + s3 * w3) / (w0 + w1 + w2 + w3);
+    }
+
+    // Procedural sliding clear water droplet beads on the camera lens (sparse, edge-biased, never clutters center!)
+    vec3 wetLensDroplets(vec2 uv, float aspect, float t, float wetAmt) {
+      vec2 accOff = vec2(0.0);
+      float accSpec = 0.0;
+      float edgeBias = smoothstep(0.12, 0.56, length(uv - 0.5)) * 0.78 + 0.22;
+      for (int layer = 0; layer < 2; layer++) {
+        float fl = float(layer);
+        vec2 scale = (layer == 0) ? vec2(5.4 * aspect, 3.2) : vec2(9.2 * aspect, 5.4);
+        vec2 gv = uv * scale;
+        float colId = floor(gv.x);
+        float hCol = filmGrainHash(vec2(colId + fl * 37.1, 13.7 + fl * 19.3));
+        // Slow organic gravity slide down the lens glass
+        float slide = t * (0.09 + 0.12 * hCol) + hCol * 17.0;
+        gv.y += slide;
+        vec2 cellId = floor(gv);
+        vec2 cellUv = fract(gv) - 0.5;
+        float h = filmGrainHash(cellId + vec2(fl * 71.3, 19.1));
+        float h2 = filmGrainHash(cellId * 1.37 + vec2(5.9, fl * 41.7));
+        // Sparse organic beads (~24% occupancy, denser toward lens edges)
+        float present = smoothstep(0.72 - wetAmt * 0.16 * edgeBias, 0.88, h);
+        if (present > 0.01) {
+          vec2 center = vec2((h2 - 0.5) * 0.46, (fract(h * 11.3) - 0.5) * 0.40);
+          vec2 delta = (cellUv - center) * vec2(1.0, 1.32); // gentle teardrop stretch
+          float r = length(delta);
+          float rad = (0.09 + 0.11 * fract(h2 * 7.3)) * (0.65 + 0.35 * wetAmt);
+          float bead = smoothstep(rad, rad * 0.28, r) * present * edgeBias;
+          if (bead > 0.005) {
+            // Spherical lens refraction toward droplet center + subtle glossy catchlight
+            accOff -= delta * bead * (layer == 0 ? 0.026 : 0.015);
+            float rim = smoothstep(rad * 0.96, rad * 0.58, r) * smoothstep(rad * 0.22, rad * 0.68, r);
+            float glint = exp(-dot(delta - vec2(-rad * 0.26, rad * 0.28), delta - vec2(-rad * 0.26, rad * 0.28)) / max(rad * rad * 0.16, 1e-4));
+            accSpec = max(accSpec, (rim * 0.22 + glint * 0.62) * bead);
+          }
+        }
+      }
+      return vec3(accOff * wetAmt, accSpec * wetAmt);
+    }
+
     // =========================================================================
-    // CUSTOM DUAL-STOCK CINEMA TONEMAPPER (Zero OutputPass, Low Register Footprint -> Locked 60 FPS!)
-    //   - Day  (uNight = 0): Deep-Toe Filmic Cinema (velvety dark shadows, emerald foliage, crisp porcelain!)
-    //   - Night(uNight = 1): Vision3 500T Night Curve (silky midnight shadows + creamy unclipped fireflies & hearth!)
+    // CUSTOM AGX-SPECTRAL + KODAK 2383 DUAL-STOCK CINEMA TONEMAPPER (Zero OutputPass -> Locked 60 FPS!)
+    //   - AgX Spectral Inset/Outset: rotates bright primaries along real photochemical film dye paths
+    //     (warm lanterns/brass -> creamy apricot-ivory instead of neon yellow; foliage -> lush sunlit olive-gold!)
+    //   - Human Rod-Vision Purkinje Shift at Night: dim moonlit shadows drift naturally toward cool silver-blue
+    //     while warm tungsten cab windows & signal lanterns pop with intimate contrast!
     // =========================================================================
+    const mat3 AGX_INSET = mat3(
+      vec3(0.842479, 0.078434, 0.079224),
+      vec3(0.042328, 0.878469, 0.079166),
+      vec3(0.042376, 0.078434, 0.879143)
+    );
+    const mat3 AGX_OUTSET = mat3(
+      vec3( 1.196879, -0.098021, -0.099029),
+      vec3(-0.052897,  1.151903, -0.098961),
+      vec3(-0.052972, -0.098043,  1.151074)
+    );
     const mat3 CINEMA_IN = mat3(
       vec3(0.59719, 0.07600, 0.02840),
       vec3(0.35458, 0.90834, 0.13383),
@@ -251,18 +340,32 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
       float expScale = mix(1.0, 1.08, nightAmt);
       vec3 c = max(linearCol, vec3(0.0)) * (uExposure * expScale / 0.6);
 
-      // Highlight-only creamy desaturation (kicks in gently >1.45 in Day, >0.85 at Night so fireflies & hearth glow like AgX!)
+      // Mesopic Purkinje Rod-Vision Shift (strictly in dim night shadows -> luminous silver-blue moonlight vs warm tungsten!)
+      if (nightAmt > 0.02 && dioramaMask > 0.01) {
+        float nLum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+        // Protect warm glowing lanterns/cab windows (high R/B ratio & brighter luminance) from Purkinje cooling
+        float warmEmit = smoothstep(0.18, 0.55, c.r - c.b * 0.85) * smoothstep(0.12, 0.45, nLum);
+        float rodMask = (1.0 - smoothstep(0.03, 0.36, nLum)) * (1.0 - warmEmit) * nightAmt * dioramaMask;
+        float rodLum = dot(c, vec3(0.08, 0.54, 0.38)); // human scotopic rod sensitivity peaks in blue-green!
+        vec3 purkinjeCol = mix(c, vec3(rodLum) * vec3(0.76, 0.92, 1.22), 0.44);
+        c = mix(c, purkinjeCol, rodMask);
+      }
+
+      // Spectral AgX Inset blend (stronger in highlights -> creamy photochemical dye rolloff without hue skew!)
       float peak = max(c.r, max(c.g, c.b));
-      float hiStart = mix(1.45, 0.82, nightAmt);
-      float hiDesat = smoothstep(hiStart, hiStart + 3.4, peak) * mix(0.22, 0.42, nightAmt);
-      float hiLuma = dot(c, vec3(0.2126, 0.7152, 0.0722));
-      c = mix(c, vec3(hiLuma), hiDesat);
+      float insetMix = mix(0.32, 0.72, smoothstep(0.45, 2.2, peak)) * dioramaMask;
+      vec3 cInset = AGX_INSET * c;
+      c = mix(c, cInset, insetMix);
 
       // Deep-toe cinema RRT+ODT S-curve (velvety dark shadows in Day, slightly lifted midnight latitude at Night!)
       c = CINEMA_IN * c;
       vec3 a = c * (c + 0.0245786) - 0.000090537;
       vec3 b = c * (0.983729 * c + 0.4329510) + 0.238081;
       vec3 lin = clamp(CINEMA_OUT * (a / b), 0.0, 1.0);
+
+      // Partial AgX Outset restores jewel midtone chroma while keeping highlights silky pastel-cream!
+      float outsetMix = insetMix * (1.0 - smoothstep(0.55, 0.98, max(lin.r, max(lin.g, lin.b))) * 0.65);
+      lin = clamp(mix(lin, AGX_OUTSET * lin, outsetMix * 0.82), 0.0, 1.0);
 
       // Subtle Vision3 500T shadow/midtone latitude lift ONLY at Night (keeps Day 100% rich deep-toe!)
       if (nightAmt > 0.01) {
@@ -364,7 +467,14 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
         float csStrength = mix(0.62, 0.74, uModernLook) * contactMask * (1.0 - uNight * 0.25) * twilightFade;
         float contactShad = mix(1.0, rawCS, csStrength);
         vec3 contactTint = mix(mix(vec3(0.84, 0.91, 1.07), vec3(0.78, 0.88, 1.09), uModernLook), vec3(1.0), contactShad);
-        col *= mbAO * cavityTint * contactShad * contactTint;
+
+        // Jimenez Cavity Specular Occlusion + Chromatic Crevice Richness (kills CG ambient plastic sheen in tight crevices!)
+        float cavityDepth = clamp((1.0 - ao) * 0.75 + (1.0 - contactShad) * 0.45, 0.0, 1.0) * dioramaMask;
+        float specOcc = clamp(pow(0.55 + ao * 0.55, 1.8) - 0.08 + ao * 0.15, 0.42, 1.0);
+        col *= mbAO * cavityTint * contactShad * contactTint * mix(1.0, specOcc, cavityDepth * 0.52);
+        // Multi-bounce porous material chroma enrichment inside deep crevices (velvet moss, cedar timber, weathered stone)
+        float cavLum = dot(col, lumaW);
+        col = mix(vec3(cavLum), col, 1.0 + cavityDepth * 0.16 * (1.0 - uNight * 0.65));
 
         // 2. Shadow-Safe 1-Bounce SSGI Color Bleed
         if (dioramaMask > 0.001 || uNight > 0.01) {
@@ -375,27 +485,48 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
         }
       }
 
-      // 3. Depth-Layered ExponentialHeightFog & Directional Sun In-Scattering (skipped on ~45% studio backdrop/plate!)
-      float depthSpan = 0.0;
-      float heightFog = 0.0;
-      float sunSide = 0.0;
-      float sunAlign = 0.0;
-      vec3 fogCol = vec3(0.0);
-      float fogAmt = 0.0;
-      if (dioramaMask > 0.001 || (uModernLook > 0.5 && contactMask > 0.001)) {
+      // 3. Lightweight Atmospheric Depth Cue (matches LensBlurPass.prefilter identically — zero flat white washout!)
+      if (dioramaMask > 0.001) {
         float depthNear = max(vFocusBand.z - 6.8, 1.0);
-        depthSpan = smoothstep(depthNear, depthNear + 18.5, viewZ);
-        heightFog = exp(-max(worldPos.y - 0.35, 0.0) * 0.50);
-        sunSide = smoothstep(-5.5, 6.5, worldPos.x * 0.55 - worldPos.z * 0.85);
-        sunAlign = pow(max(dot(viewRay, uSunDir), 0.0), 3.2);
-        vec3 shadowMistCol = mix(vec3(0.18, 0.27, 0.38), vec3(0.05, 0.09, 0.19), uNight);
-        vec3 sunlitMistCol = mix(vec3(0.92, 0.72, 0.46), vec3(0.13, 0.21, 0.38), uNight);
-        fogCol = mix(shadowMistCol, sunlitMistCol, clamp(sunSide * 0.65 + sunAlign * 0.55, 0.0, 1.0));
-        fogAmt = depthSpan * (0.032 + 0.072 * heightFog) * dioramaMask;
-        if (uModernLook < 0.5) {
-          col = mix(col, fogCol, fogAmt);
-          col += vec3(0.92, 0.62, 0.30) * sunAlign * depthSpan * heightFog * 0.052 * (1.0 - uNight * 0.85) * dioramaMask;
+        float depthSpan = smoothstep(depthNear, depthNear + 18.5, viewZ);
+        float heightFog = exp(-max(worldPos.y - 0.35, 0.0) * 0.65);
+        float sunSide = smoothstep(-5.5, 6.5, worldPos.x * 0.55 - worldPos.z * 0.85);
+        float sunAlign = pow(max(dot(viewRay, uSunDir), 0.0), 3.2);
+        vec3 shadowMistCol = mix(vec3(0.14, 0.21, 0.30), vec3(0.04, 0.08, 0.17), uNight);
+        vec3 sunlitMistCol = mix(vec3(0.50, 0.41, 0.30), vec3(0.10, 0.18, 0.34), uNight);
+        vec3 fogCol = mix(shadowMistCol, sunlitMistCol, clamp(sunSide * 0.60 + sunAlign * 0.50, 0.0, 1.0));
+        float fogAmt = depthSpan * (0.014 + 0.024 * heightFog) * dioramaMask;
+
+        col = mix(col, fogCol, fogAmt);
+        col += vec3(0.68, 0.46, 0.22) * sunAlign * depthSpan * heightFog * 0.022 * (1.0 - uNight * 0.85) * dioramaMask;
+
+        if (uModernLook > 0.5) {
+          float farDepth = smoothstep(vFocusBand.z + 1.2, vFocusBand.z + 15.0, viewZ);
+          float aerialAmt = clamp(farDepth * 0.048, 0.0, 0.055) * dioramaMask;
+          vec3 aerialCol = mix(
+            mix(vec3(0.24, 0.30, 0.37), vec3(0.44, 0.40, 0.35), clamp(sunSide * 0.50 + sunAlign * 0.45, 0.0, 1.0)),
+            vec3(0.05, 0.09, 0.18),
+            uNight
+          );
+          col = mix(col, aerialCol, aerialAmt * mix(1.0, 0.65, uNight));
         }
+      }
+
+      // 3b. True 3D Heterogeneous Multi-Density Volumetric Fog (applied BEFORE DoF, matching LensBlurPass.prefilter!)
+      //     Depth-aware bilateral upsample + deep atmospheric linear HDR mist palette + DoF blur separation!
+      vec4 volSample = (dioramaMask > 0.001)
+        ? sampleVolBilateral(vUv, viewZ / uCamFar)
+        : texture2D(tVolumetric, vUv);
+      if (dioramaMask > 0.001 && volSample.a > 0.002) {
+        float sunF = pow(max(dot(viewRay, uSunDir), 0.0), 2.8);
+        float litRatio = clamp(volSample.r / max(volSample.a * 1.15 + 0.08, 0.08), 0.0, 1.0);
+        vec3 coolFog = mix(vec3(0.15, 0.23, 0.33), vec3(0.035, 0.070, 0.155), uNight);
+        vec3 warmFog = mix(vec3(0.50, 0.44, 0.35), vec3(0.105, 0.195, 0.365), uNight);
+        vec3 hFogCol = mix(coolFog, warmFog, clamp(litRatio * 0.68 + sunF * 0.42, 0.0, 1.0));
+        float fogDofGuard = 1.0 - smoothstep(0.005, 0.026, max(0.0, pixelCoc)) * 0.65 * uDofScale;
+        float fpFogBoost = mix(1.10, 1.0, uDofScale);
+        float fogAlpha = clamp(volSample.a * mix(0.84, 0.72, uNight) * fogDofGuard * fpFogBoost * dioramaMask, 0.0, 0.48);
+        col = mix(col, hFogCol, fogAlpha);
       }
 
       // 4. Silky Cinema Hexagonal DoF Composite + CoC-Coupled Radial Lateral Chromatic Aberration (outer bokeh only!)
@@ -414,33 +545,8 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
       // dofC.a = how much the blurred foreground covers this pixel
       float dofMix = clamp(farMix + dofC.a - farMix * dofC.a, 0.0, 1.0) * uDofScale;
       col = mix(col, dofRgb, dofMix);
-
-      // 4a. Modern 360° Camera-Relative Aerial Perspective & River-Valley Mist (APPLIED AFTER DoF!)
-      if (uModernLook > 0.5 && contactMask > 0.001) {
-        float nearClear = 1.0 - dofC.a * uDofScale;
-        col = mix(col, fogCol, fogAmt * nearClear);
-        col += vec3(0.92, 0.62, 0.30) * sunAlign * depthSpan * heightFog * 0.045 * (1.0 - uNight * 0.85) * dioramaMask * nearClear;
-
-        float farDepth = smoothstep(vFocusBand.z + 0.5, vFocusBand.z + 13.5, viewZ);
-        float aerialAmt = clamp(farDepth * 0.20, 0.0, 0.22) * dioramaMask * nearClear;
-        vec3 aerialCol = mix(
-          mix(vec3(0.48, 0.59, 0.74), vec3(0.86, 0.75, 0.60), clamp(sunSide * 0.50 + sunAlign * 0.45, 0.0, 1.0)),
-          vec3(0.06, 0.10, 0.20),
-          uNight
-        );
-        col = mix(col, aerialCol, aerialAmt * mix(1.0, 0.65, uNight));
-
-        float valleyMask = exp(-max(worldPos.y - 0.15, 0.0) * 1.05) * smoothstep(vFocusBand.z - 2.5, vFocusBand.z + 10.5, viewZ);
-        float riverZone = exp(-pow((worldPos.x - 1.4) * 0.28, 2.0)) * dioramaMask;
-        vec3 valleyMistCol = mix(
-          mix(vec3(0.58, 0.70, 0.80), vec3(1.02, 0.82, 0.56), clamp(sunSide * 0.68 + sunAlign * 0.40, 0.0, 1.0)),
-          vec3(0.08, 0.14, 0.26),
-          uNight
-        );
-        float valleyAmt = valleyMask * (0.040 + 0.070 * riverZone) * nearClear;
-        col = mix(col, valleyMistCol, valleyAmt);
-        col += vec3(1.0, 0.72, 0.38) * valleyMask * (0.032 + 0.052 * riverZone) * (0.35 + 0.65 * sunSide) * (1.0 - uNight * 0.90) * nearClear;
-      }
+      // Soften post-DoF grade weight gently on heavily far-blurred silhouettes so zero tonal step appears against sky!
+      float gradeMask = dioramaMask * (1.0 - farMix * 0.48 * uDofScale);
 
       // 4b & 5. Physical Optical Bloom, Halation, Split-Tone, Local Clarity & Kodak 2383 Grade (strictly gated to diorama pixels!)
       if (dioramaMask > 0.001) {
@@ -449,10 +555,10 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
             texture2D(tDof, clamp(vUv + vec2(uTexelSize.x * 5.5, uTexelSize.y * 3.5), vec2(0.001), vec2(0.999))).rgb +
             texture2D(tDof, clamp(vUv - vec2(uTexelSize.x * 5.5, uTexelSize.y * 3.5), vec2(0.001), vec2(0.999))).rgb
           );
-          vec3 tightHi = max(dofC.rgb - vec3(mix(0.86, 0.52, uNight)), vec3(0.0));
-          vec3 wideHi  = max(dofWide  - vec3(mix(0.82, 0.48, uNight)), vec3(0.0));
-          vec3 giHi    = max(gi       - vec3(mix(0.75, 0.40, uNight)), vec3(0.0));
-          vec3 veil = (tightHi * 0.11 + wideHi * 0.09 + giHi * 0.08) * mix(1.0, 1.45, uNight);
+          vec3 tightHi = max(dofC.rgb - vec3(mix(0.92, 0.52, uNight)), vec3(0.0));
+          vec3 wideHi  = max(dofWide  - vec3(mix(0.88, 0.48, uNight)), vec3(0.0));
+          vec3 giHi    = max(gi       - vec3(mix(0.82, 0.40, uNight)), vec3(0.0));
+          vec3 veil = (tightHi * 0.065 + wideHi * 0.055 + giHi * 0.045) * mix(1.0, 1.45, uNight);
           float hiPeak = max(wideHi.r, max(wideHi.g, wideHi.b));
           vec3 halation = vec3(1.0, 0.44, 0.15) * (hiPeak * 0.065) * mix(1.0, 1.35, uNight);
           col += (veil + halation) * dioramaMask;
@@ -474,14 +580,161 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
           float localAvgLum = max(dot(gi, lumaW), 0.02);
           float microRel = clamp((lum - localAvgLum) / (localAvgLum + 0.16), -0.35, 0.35);
           graded *= 1.0 + microRel * 0.11 * (1.0 - dofMix * 0.75);
-          float greenDom = clamp((graded.g - max(graded.r, graded.b)) * 2.2, 0.0, 1.0);
-          graded *= mix(vec3(1.0), vec3(0.955, 1.005, 1.045), greenDom * 0.32);
+
+          // Custom 6-Vector Botanical & Material Print Grade (DaVinci Color Slice style — kills uniform CG RGB hues!):
+          //   1. Chlorophyll Split: shaded foliage -> deep alpine pine-emerald; sunlit leaf tips -> warm living leaf-gold!
+          float greenDom = clamp((graded.g - max(graded.r, graded.b)) * 2.4, 0.0, 1.0);
+          float leafSun = smoothstep(0.08, 0.42, lum);
+          vec3 folGrade = mix(vec3(0.91, 1.01, 1.07), vec3(1.07, 1.02, 0.89), leafSun);
+          graded *= mix(vec3(1.0), folGrade, greenDom * 0.42);
+
+          //   2. Warm Cedar Timber / Terracotta / Sunlit Stone enrichment (protects cool alpine water & sky!)
+          float warmDom = clamp((graded.r - graded.b) * 1.9, 0.0, 1.0) * (1.0 - greenDom * 0.75);
+          graded *= mix(vec3(1.0), vec3(1.045, 1.005, 0.945), warmDom * 0.34);
+
+          //   3. Jewel Plitvice Water / Sky Cyan purity preservation
+          float cyanDom = clamp((min(graded.g, graded.b) - graded.r) * 2.2, 0.0, 1.0);
+          graded *= mix(vec3(1.0), vec3(0.93, 1.03, 1.06), cyanDom * 0.30);
+
+          //   4. Intelligent Film Vibrance (gently lifts pale desaturated midtones while taming neon oversaturation!)
+          float gLum = dot(graded, lumaW);
+          float cMax = max(graded.r, max(graded.g, graded.b));
+          float cMin = min(graded.r, min(graded.g, graded.b));
+          float sat = (cMax - cMin) / max(cMax, 1e-4);
+          float vibBoost = (1.0 - smoothstep(0.18, 0.78, sat)) * smoothstep(0.03, 0.22, gLum) * 0.16;
+          graded = mix(vec3(gLum), graded, 1.0 + vibBoost);
         }
 
-        col = mix(col, graded, dioramaMask * (1.0 - uNight * 0.85));
+        col = mix(col, graded, gradeMask * (1.0 - uNight * 0.85));
       }
 
-      // 6. Optical Vignette in linear space (subtle natural 35mm cinema lens falloff on modern even in captures!)
+      // 5b. Custom UE5 Multi-Scale Local Exposure + First-Person Eye Adaptation + 3D Shadow-Map Volumetric Light Shafts!
+      {
+        vec3 volTex = volSample.rgb;
+
+        // A) Zero-Pass Center-Weighted First-Person Eye Adaptation (Virtual Iris in Tunnels & Deep Pine Canopy!)
+        //    Samples 5 L1-cached points of the already-blurred quarter-res log-luminance map (0 extra passes!).
+        if (uDofScale < 0.5 && dioramaMask > 0.001) {
+          float avgLog = (
+            texture2D(tVolumetric, vec2(0.50, 0.50)).b * 0.32 +
+            texture2D(tVolumetric, vec2(0.34, 0.40)).b * 0.17 +
+            texture2D(tVolumetric, vec2(0.66, 0.40)).b * 0.17 +
+            texture2D(tVolumetric, vec2(0.36, 0.62)).b * 0.17 +
+            texture2D(tVolumetric, vec2(0.64, 0.62)).b * 0.17
+          );
+          float targetLog = mix(-1.40, -2.65, uNight);
+          float irisEv = clamp((targetLog - avgLog) * 0.24, -0.14, 0.34);
+          col *= mix(1.0, exp2(irisEv), dioramaMask);
+        }
+
+        // B) UE5 Local Exposure (Durand-Dorsey bilateral log-luminance base compression):
+        //    Recovers deep pine/tunnel shadow detail AND sunlit brass/foam highlight richness while preserving 100% local micro-contrast!
+        if (gradeMask > 0.001) {
+          float logBase = volTex.b;
+          float logPivot = mix(-1.45, -2.55, uNight);
+          float baseScale = logBase < logPivot ? 0.78 : 0.86;
+          float targetBase = logPivot + (logBase - logPivot) * baseScale;
+          float localGain = clamp(exp2((targetBase - logBase) * mix(0.64, 0.50, uNight)), 0.82, 1.28);
+          col *= mix(1.0, localGain, gradeMask);
+        }
+
+        // B) True 3D Shadow-Map Volumetric God Rays (Henyey-Greenstein scattering occluded by trees, trestles & moving train!)
+        float shaftScatter = volTex.r;
+        if (shaftScatter > 0.002) {
+          float cosSun = dot(viewRay, uSunDir);
+          // Dual-lobe Henyey-Greenstein: distinct forward golden crepuscular shafts + gentle valley air scatter
+          float g1 = 0.72;
+          float hgFwd = (1.0 - g1 * g1) / pow(max(1.0 + g1 * g1 - 2.0 * g1 * cosSun, 0.06), 1.5) * 0.22;
+          float g2 = 0.14;
+          float hgSoft = (1.0 - g2 * g2) / pow(max(1.0 + g2 * g2 - 2.0 * g2 * cosSun, 0.25), 1.5) * 0.22;
+          float phase = mix(hgSoft * 0.72, hgFwd * 0.85 + hgSoft * 0.38, smoothstep(-0.20, 0.94, cosSun));
+          float twilightVol = smoothstep(0.03, 0.16, abs(uNight - 0.5));
+          vec3 shaftCol = mix(vec3(0.96, 0.74, 0.38), vec3(0.22, 0.42, 0.78), uNight);
+          // Dramatic crepuscular shafts inside first-person valley; tasteful cinematic depth in wide orbit diorama!
+          float fpBoost = mix(1.42, 1.0, uDofScale);
+          float shaftAmt = shaftScatter * phase * mix(0.24, 0.15, uNight) * fpBoost * twilightVol * (1.0 - farMix * 0.55 * uDofScale);
+          col += shaftCol * shaftAmt;
+        }
+      }
+
+      // 6. First-Person Underwater Optics, Curved Surface Meniscus & Wet-Lens Droplets (0 cost when dry!)
+      bool waterFxActive = (uWaterOptics.w > 0.5 && uWaterOptics.y > -0.08) || (uWaterOptics.z > 0.005);
+      if (waterFxActive) {
+        float underMask = 0.0;
+        float meniscusBand = 0.0;
+        if (uWaterOptics.w > 0.5 && uWaterOptics.y > -0.08) {
+          float cosRay = max(dot(viewRay, uCamFwd), 1e-4);
+          // Exact world Y where this pixel's ray crosses the near lens plane (full screen height ~0.048m at near=0.04)
+          float nearRayY = uCamPos.y + viewRay.y * (uCamNear / cosRay);
+          float surfWave = sin(vUv.x * 10.5 + uTime * 2.6) * 0.0011 + cos(vUv.x * 21.0 - uTime * 3.4) * 0.00045;
+          float subPx = (uWaterOptics.x + surfWave) - nearRayY;
+          underMask = smoothstep(-0.0012, 0.0016, subPx);
+          meniscusBand = exp(-pow(subPx / 0.0011, 2.0)) * smoothstep(-0.055, -0.004, uWaterOptics.y);
+        }
+
+        // A) Submerged underwater refraction, spectral Beer-Lambert turquoise depth fog & dancing caustics
+        if (underMask > 0.002) {
+          vec2 underWave = vec2(
+            sin(vUv.y * 19.0 + uTime * 2.4 + vUv.x * 5.0),
+            cos(vUv.x * 16.0 - uTime * 2.0 + vUv.y * 4.0)
+          ) * 0.0028 * underMask;
+          vec2 uUv = clamp(vUv + underWave, vec2(0.002), vec2(0.998));
+          vec3 refrCol = texture2D(tDiffuse, uUv).rgb;
+          // Subtle chromatic dispersion across the liquid wave offset
+          refrCol.r = texture2D(tDiffuse, clamp(uUv + underWave * 0.45, vec2(0.002), vec2(0.998))).r;
+          refrCol.b = texture2D(tDiffuse, clamp(uUv - underWave * 0.45, vec2(0.002), vec2(0.998))).b;
+          // Blend refracted color smoothly with already-graded lighting
+          vec3 baseU = mix(col, refrCol * 0.96, 0.55);
+
+          // Spectral Beer-Lambert water absorption (reds vanish fast -> luminous alpine aquamarine-teal!)
+          float uDepth = clamp(viewZ, 0.04, 10.0);
+          vec3 waterAbsorb = exp(-uDepth * vec3(1.22, 0.44, 0.28));
+          vec3 deepTurq = mix(vec3(0.035, 0.28, 0.32), vec3(0.008, 0.044, 0.092), uNight);
+          float uFog = 1.0 - exp(-uDepth * 0.62);
+          vec3 uCol = mix(baseU * mix(vec3(1.0), waterAbsorb, 0.72), deepTurq, uFog * 0.82);
+
+          // Organic cellular sunlight caustic web dancing across submerged stones & riverbanks (daytime)
+          if (uNight < 0.88 && viewZ < 6.5) {
+            vec2 cp = worldPos.xz * 4.4;
+            vec2 q1 = vec2(cp.x * 0.82 + cp.y * 0.57, -cp.x * 0.57 + cp.y * 0.82);
+            vec2 q2 = vec2(cp.x * 0.38 - cp.y * 0.92,  cp.x * 0.92 + cp.y * 0.38);
+            float w1 = 1.0 - abs(sin(q1.x + uTime * 1.45 + 0.7 * cos(q1.y * 1.15 - uTime * 1.1)));
+            float w2 = 1.0 - abs(sin(q2.x * 1.35 - uTime * 1.25 + 0.7 * sin(q2.y * 1.2 + uTime * 1.35)));
+            float caust = pow(clamp(w1 * w2, 0.0, 1.0), 2.4);
+            float caustFade = exp(-uDepth * 0.65) * (1.0 - smoothstep(0.18, 0.75, viewRay.y)) * (1.0 - uNight);
+            uCol += vec3(0.15, 0.36, 0.34) * caust * caustFade * 0.56;
+          }
+
+          // Subtle luminous sunlit surface scatter when gazing upward from below
+          float upGlow = pow(max(viewRay.y, 0.0), 1.8) * (1.0 - uNight * 0.85);
+          uCol += vec3(0.08, 0.26, 0.28) * upGlow * (0.28 + 0.35 * uFog);
+
+          // Gentle underwater edge optical vignette
+          float uVig = clamp(1.0 - dot(d, d) * 0.42, 0.72, 1.0);
+          col = mix(col, uCol * uVig, underMask);
+        }
+
+        // B) Delicate glistening surface-tension meniscus ribbon right where the camera crosses waterY!
+        if (meniscusBand > 0.005) {
+          vec3 menCol = mix(vec3(0.42, 0.84, 0.86), vec3(0.10, 0.22, 0.36), uNight);
+          col = mix(col, menCol, meniscusBand * 0.34);
+        }
+
+        // C) Emerging / splashing clear water droplets sliding slowly down the camera lens (air side only!)
+        float lensWet = uWaterOptics.z * (1.0 - underMask * 0.92);
+        if (lensWet > 0.01) {
+          vec3 drops = wetLensDroplets(vUv, uAspect, uTime, lensWet);
+          if (length(drops.xy) > 1e-4 || drops.z > 0.005) {
+            vec3 dropRefr = texture2D(tDiffuse, clamp(vUv + drops.xy, vec2(0.002), vec2(0.998))).rgb;
+            float dropBlend = clamp(length(drops.xy) * 45.0, 0.0, 0.85);
+            col = mix(col, dropRefr * 1.04, dropBlend);
+            vec3 specTint = mix(vec3(0.85, 0.96, 1.0), vec3(0.24, 0.36, 0.52), uNight);
+            col += specTint * drops.z * 0.38;
+          }
+        }
+      }
+
+      // 7. Optical Vignette in linear space (subtle natural 35mm cinema lens falloff on modern even in captures!)
       float vigStrength = max(uVignette, uModernLook * 0.11);
       col *= clamp(1.0 - dot(d, d) * vigStrength * 2.2, 0.76, 1.0);
 
@@ -1004,10 +1257,18 @@ function frame(now: number) {
 
   built.update(now * 0.001, dt);
   unrealDepthPass.setSunDirection(built.getKeyLightDir(liveSunDir));
+  volumetricPass.setTime(now * 0.001);
   gradePass.uniforms.uTime.value = now * 0.001;
 
   if (firstPerson && !isCapture) {
     firstPerson.update(dt);
+    const ws = firstPerson.getWaterState();
+    gradePass.uniforms.uWaterOptics.value.set(
+      ws.waterY,
+      ws.eyeSubmerge,
+      ws.wetLens,
+      ws.inWater ? 1.0 : 0.0
+    );
   } else if (controls) {
     if (flyT < 1.0) {
       flyT = Math.min(1.0, flyT + dt / flyDuration);
@@ -1035,6 +1296,7 @@ function frame(now: number) {
     spatialAudio.update(built.camera, now * 0.001, dt, built.getNightBlend());
     if (firstPerson && !isCapture) {
       spatialAudio.updateFoliageBrush(now * 0.001);
+      spatialAudio.updateWaterWading(firstPerson.getWaterState(), now * 0.001, dt);
     }
   }
   if (cozyMusic) {

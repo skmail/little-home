@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { LAYOUT } from './layout';
 import type { ControlMode, SceneVariant } from './params';
 import { WIND_UNIFORMS } from './wind';
+import type { FirstPersonWaterState } from '../firstPerson';
 import { FOLIAGE_SWINGS, clearSwingSum, emptyFamilySwings, type FamilySwings, type FoliageSwingSum } from '../foliageSprings';
 import { FOLIAGE_FAMILIES, FOLIAGE_VARIANTS, renderFoliageEvent, type FoliageFamily, type FoliagePhase } from './foliageFoley';
 import {
@@ -62,6 +63,8 @@ export interface SpatialAudioSystem {
   update: (camera: THREE.Camera, time: number, dt: number, nightBlend: number) => void;
   /** First-person walker: plays each plant's own swing (FOLIAGE_SWINGS), panned to the plant. */
   updateFoliageBrush: (time: number) => void;
+  /** First-person wading splashes & underwater acoustic low-pass muffling. */
+  updateWaterWading: (water: FirstPersonWaterState, time: number, dt: number) => void;
   dispose: () => void;
 }
 
@@ -223,6 +226,7 @@ export function createSpatialAudio(
     FamilySwings
   >;
   let rustleVoices = 0;
+  let panSideToggle = 1;
 
   // Steam train: one source rides the chimney (chuffs), clacks get a short-lived panner at the joint.
   let trainBus: GainNode | null = null;
@@ -721,6 +725,9 @@ export function createSpatialAudio(
   }
 
   let buffers: AcousticBuffers | null = null;
+  let underwaterLP: BiquadFilterNode | null = null;
+  let wadeStepDist = 0;
+  let nextWadeSplash = 0;
   let graphBuilt = false;
   let startPromise: Promise<void> | null = null;
 
@@ -756,8 +763,14 @@ export function createSpatialAudio(
     wetBus.connect(reverb);
     reverb.connect(masterGain);
 
+    underwaterLP = audioCtx.createBiquadFilter();
+    underwaterLP.type = 'lowpass';
+    underwaterLP.frequency.value = 18000;
+    underwaterLP.Q.value = 0.72;
+
     masterGain.connect(fadeGain);
-    fadeGain.connect(airTamer);
+    fadeGain.connect(underwaterLP);
+    underwaterLP.connect(airTamer);
     airTamer.connect(limiter);
     limiter.connect(audioCtx.destination);
 
@@ -1742,6 +1755,89 @@ export function createSpatialAudio(
     }
   }
 
+  /** Synthesizes a tactile wading slosh + Minnaert water-droplet splash when stepping/landing in water. */
+  function triggerWadeSplash(strength: number, isHeavyEntry: boolean): void {
+    if (!ctx || !foliageBus || !buffers) return;
+    const t0 = ctx.currentTime;
+    panSideToggle = -panSideToggle;
+    const pan = ctx.createStereoPanner();
+    pan.pan.value = isHeavyEntry ? 0 : panSideToggle * (0.14 + nextRand() * 0.20);
+    pan.connect(foliageBus);
+
+    // 1. Filtered liquid slosh burst from existing prebaked cascade buffer
+    const src = ctx.createBufferSource();
+    src.buffer = buffers.waterCascadeA;
+    src.playbackRate.value = (isHeavyEntry ? 0.84 : 1.05) + nextRand() * 0.26;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(isHeavyEntry ? 520 : 880, t0);
+    bp.frequency.exponentialRampToValueAtTime(isHeavyEntry ? 260 : 420, t0 + (isHeavyEntry ? 0.34 : 0.20));
+    bp.Q.value = 1.1;
+
+    const g = ctx.createGain();
+    const dur = isHeavyEntry ? 0.38 : 0.22;
+    const peak = Math.min(0.45, (isHeavyEntry ? 0.32 : 0.17) * strength);
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.linearRampToValueAtTime(peak, t0 + 0.022);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(pan);
+    src.start(t0, nextRand() * Math.max(0.1, buffers.waterCascadeA.duration - 0.5), dur + 0.04);
+
+    // 2. Crisp rising Minnaert water-droplet plops
+    const dropCount = isHeavyEntry ? 4 : 2;
+    for (let i = 0; i < dropCount; i++) {
+      const dtOff = 0.025 + i * (0.042 + nextRand() * 0.035);
+      const f0 = 540 + nextRand() * 680;
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(f0, t0 + dtOff);
+      osc.frequency.exponentialRampToValueAtTime(f0 * (1.55 + nextRand() * 0.35), t0 + dtOff + 0.055);
+      const dg = ctx.createGain();
+      dg.gain.setValueAtTime(0.0001, t0 + dtOff);
+      dg.gain.linearRampToValueAtTime(0.038 * strength, t0 + dtOff + 0.008);
+      dg.gain.exponentialRampToValueAtTime(0.0001, t0 + dtOff + 0.068);
+      osc.connect(dg);
+      dg.connect(pan);
+      osc.start(t0 + dtOff);
+      osc.stop(t0 + dtOff + 0.08);
+    }
+  }
+
+  function updateWaterWading(water: FirstPersonWaterState, time: number, dt: number): void {
+    if (!started || !ctx || ctx.state !== 'running' || muted) return;
+    const now = ctx.currentTime;
+    // Smoothly muffle all world audio into deep aquatic warmth when eyes go underwater!
+    if (underwaterLP) {
+      const subT = Math.max(0, Math.min(1, (water.eyeSubmerge + 0.015) / 0.065));
+      const cutoff = 18000 * Math.pow(420 / 18000, subT);
+      underwaterLP.frequency.setTargetAtTime(cutoff, now, 0.06);
+    }
+    if (!water.inWater) {
+      wadeStepDist = 0;
+      return;
+    }
+    if (water.splashImpulse > 0.18) {
+      triggerWadeSplash(water.splashImpulse, true);
+      nextWadeSplash = time + 0.24;
+      wadeStepDist = 0;
+      return;
+    }
+    const safeDt = Math.min(0.05, Math.max(0, dt));
+    if (water.speed > 0.18) {
+      wadeStepDist += water.speed * safeDt;
+      if (wadeStepDist >= 0.42 && time >= nextWadeSplash) {
+        wadeStepDist = 0;
+        nextWadeSplash = time + 0.24 + nextRand() * 0.08;
+        const depthBoost = 0.55 + 0.45 * Math.min(1, water.wadeDepth / 0.35);
+        const speedBoost = Math.min(1.2, water.speed / 1.1);
+        triggerWadeSplash(depthBoost * speedBoost, false);
+      }
+    }
+  }
+
   function dispose(): void {
     disposed = true;
     for (const n of runningNodes) {
@@ -1773,6 +1869,7 @@ export function createSpatialAudio(
     getContext: () => ctx,
     update,
     updateFoliageBrush,
+    updateWaterWading,
     dispose,
   };
 }

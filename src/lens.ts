@@ -253,7 +253,18 @@ export class LensBlurPass extends Pass {
     heroDist: number,
     strength: number,
     snapFocus: boolean,
-    unrealAOTex?: THREE.Texture
+    unrealAOTex?: THREE.Texture,
+    fogUniforms?: {
+      uCamRight: { value: THREE.Vector3 };
+      uCamUp: { value: THREE.Vector3 };
+      uTanHalfFov: { value: number };
+      uAspect: { value: number };
+      uSunDir: { value: THREE.Vector3 };
+      uNight: { value: number };
+      uModernLook: { value: number };
+      tVolumetric?: { value: THREE.Texture };
+      uVolTexel?: { value: THREE.Vector2 };
+    }
   ) {
     super();
     this.snapFocus = snapFocus;
@@ -493,15 +504,51 @@ export class LensBlurPass extends Pass {
         tUnrealAO: { value: unrealAOTex ?? null },
         uHasAO: { value: unrealAOTex ? 1.0 : 0.0 },
         uSrcTexel: { value: new THREE.Vector2() },
+        uCamRight: fogUniforms?.uCamRight ?? { value: new THREE.Vector3(1, 0, 0) },
+        uCamUp: fogUniforms?.uCamUp ?? { value: new THREE.Vector3(0, 1, 0) },
+        uTanHalfFov: fogUniforms?.uTanHalfFov ?? { value: Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5)) },
+        uAspect: fogUniforms?.uAspect ?? { value: camera.aspect },
+        uSunDir: fogUniforms?.uSunDir ?? { value: new THREE.Vector3(0.5, 0.8, -0.3).normalize() },
+        uNight: fogUniforms?.uNight ?? { value: 0.0 },
+        uModernLook: fogUniforms?.uModernLook ?? { value: 0.0 },
+        tVolumetric: fogUniforms?.tVolumetric ?? { value: null },
+        uVolTexel: fogUniforms?.uVolTexel ?? { value: new THREE.Vector2(1 / 320, 1 / 180) },
+        uHasVolumetric: { value: fogUniforms?.tVolumetric ? 1.0 : 0.0 },
       },
       vertexShader: LENS_VERT,
       fragmentShader: /* glsl */ `
         uniform sampler2D tDiffuse;
         uniform sampler2D tUnrealAO;
+        uniform sampler2D tVolumetric;
+        uniform vec2 uVolTexel;
         uniform float uHasAO;
+        uniform float uHasVolumetric;
         uniform vec2 uSrcTexel;
+        uniform vec3 uCamPos;
+        uniform vec3 uCamFwd;
+        uniform vec3 uCamRight;
+        uniform vec3 uCamUp;
+        uniform float uTanHalfFov;
+        uniform float uAspect;
+        uniform vec3 uSunDir;
+        uniform float uNight;
+        uniform float uModernLook;
         varying vec2 vUv;
         ${LENS_COC_GLSL}
+
+        // Depth-aware 4-tap bilateral upsample of quarter-res volumetric fog -> zero bleed onto sharp foreground edges!
+        vec4 sampleVolBilateral(vec2 uv, float normZ) {
+          vec2 h = uVolTexel * 0.5;
+          vec4 s0 = texture2D(tVolumetric, clamp(uv + vec2(-h.x, -h.y), vec2(0.001), vec2(0.999)));
+          vec4 s1 = texture2D(tVolumetric, clamp(uv + vec2( h.x, -h.y), vec2(0.001), vec2(0.999)));
+          vec4 s2 = texture2D(tVolumetric, clamp(uv + vec2(-h.x,  h.y), vec2(0.001), vec2(0.999)));
+          vec4 s3 = texture2D(tVolumetric, clamp(uv + vec2( h.x,  h.y), vec2(0.001), vec2(0.999)));
+          float w0 = exp(-abs(s0.g - normZ) * 320.0) + 1e-4;
+          float w1 = exp(-abs(s1.g - normZ) * 320.0) + 1e-4;
+          float w2 = exp(-abs(s2.g - normZ) * 320.0) + 1e-4;
+          float w3 = exp(-abs(s3.g - normZ) * 320.0) + 1e-4;
+          return (s0 * w0 + s1 * w1 + s2 * w2 + s3 * w3) / (w0 + w1 + w2 + w3);
+        }
         void main() {
           vec3 d = uSrcTexel.xyx * vec3(0.5, 0.5, -0.5);
           vec2 uv0 = vUv - d.xy, uv1 = vUv - d.zy, uv2 = vUv + d.zy, uv3 = vUv + d.xy;
@@ -509,22 +556,74 @@ export class LensBlurPass extends Pass {
           vec3 c2 = texture2D(tDiffuse, uv2).rgb, c3 = texture2D(tDiffuse, uv3).rgb;
           float k0 = lensCoc(uv0), k1 = lensCoc(uv1), k2 = lensCoc(uv2), k3 = lensCoc(uv3);
 
-          // Soft Karis luma weighting keeps water glints & warm window highlights luminous without 1px flicker!
-          float w0 = 1.0 / (max(max(c0.r, c0.g), c0.b) * 0.45 + 1.0);
-          float w1 = 1.0 / (max(max(c1.r, c1.g), c1.b) * 0.45 + 1.0);
-          float w2 = 1.0 / (max(max(c2.r, c2.g), c2.b) * 0.45 + 1.0);
-          float w3 = 1.0 / (max(max(c3.r, c3.g), c3.b) * 0.45 + 1.0);
+          // Highlight-only Karis clamping (>0.88): stops 1px specular firefly flicker WITHOUT darkening tree-vs-sky silhouettes!
+          float w0 = 1.0 / (max(0.0, max(max(c0.r, c0.g), c0.b) - 0.88) * 0.65 + 1.0);
+          float w1 = 1.0 / (max(0.0, max(max(c1.r, c1.g), c1.b) - 0.88) * 0.65 + 1.0);
+          float w2 = 1.0 / (max(0.0, max(max(c2.r, c2.g), c2.b) - 0.88) * 0.65 + 1.0);
+          float w3 = 1.0 / (max(0.0, max(max(c3.r, c3.g), c3.b) - 0.88) * 0.65 + 1.0);
           vec3 avg = (c0 * w0 + c1 * w1 + c2 * w2 + c3 * w3) / max(w0 + w1 + w2 + w3, 1e-5);
 
-          // Match Unreal GTAO shadow depth inside bokeh so focus transitions have ZERO brightness jump!
-          if (uHasAO > 0.5) {
-            float ao = mix(1.0, texture2D(tUnrealAO, vUv).r, 0.78);
+          float viewZ = lensViewZ(vUv);
+          vec2 ndc = vUv * 2.0 - 1.0;
+          vec3 viewRay = normalize(uCamFwd + uCamRight * (ndc.x * uTanHalfFov * uAspect) + uCamUp * (ndc.y * uTanHalfFov));
+          vec3 worldPos = uCamPos + viewRay * (viewZ / max(dot(viewRay, uCamFwd), 1e-4));
+          float rXZ = length(worldPos.xz);
+          float dioramaMask = (1.0 - smoothstep(8.55, 9.25, rXZ)) * (1.0 - smoothstep(uCamFar * 0.85, uCamFar * 0.95, viewZ));
+          float contactMask = (1.0 - smoothstep(8.75, 9.85, rXZ)) * (1.0 - smoothstep(uCamFar * 0.85, uCamFar * 0.95, viewZ));
+
+          // Match Unreal GTAO shadow depth inside diorama bokeh only (never darkens sky silhouettes!)
+          if (uHasAO > 0.5 && contactMask > 0.001) {
+            float farFade = 1.0 - smoothstep(vFocusBand.z + 1.0, vFocusBand.z + 12.0, viewZ) * 0.45;
+            float ao = mix(1.0, texture2D(tUnrealAO, vUv).r, 0.72 * contactMask * farFade);
             avg *= mix(vec3(0.86, 0.92, 1.05), vec3(1.0), smoothstep(0.30, 0.92, ao)) * mix(ao, 1.0, 0.14);
           }
 
           float kMin = min(min(k0, k1), min(k2, k3));
           float kMax = max(max(k0, k1), max(k2, k3));
           float coc = -kMin > kMax ? kMin : 0.25 * (k0 + k1 + k2 + k3);
+
+          // Pre-DoF Atmospheric Depth Cue (lightweight — avoids stacking flat white haze over our 3D volumetric fog!)
+          if (dioramaMask > 0.001) {
+            float depthNear = max(vFocusBand.z - 6.8, 1.0);
+            float depthSpan = smoothstep(depthNear, depthNear + 18.5, viewZ);
+            float heightFog = exp(-max(worldPos.y - 0.35, 0.0) * 0.65);
+            float sunSide = smoothstep(-5.5, 6.5, worldPos.x * 0.55 - worldPos.z * 0.85);
+            float sunAlign = pow(max(dot(viewRay, uSunDir), 0.0), 3.2);
+            vec3 shadowMistCol = mix(vec3(0.14, 0.21, 0.30), vec3(0.04, 0.08, 0.17), uNight);
+            vec3 sunlitMistCol = mix(vec3(0.50, 0.41, 0.30), vec3(0.10, 0.18, 0.34), uNight);
+            vec3 fogCol = mix(shadowMistCol, sunlitMistCol, clamp(sunSide * 0.60 + sunAlign * 0.50, 0.0, 1.0));
+            float fogAmt = depthSpan * (0.014 + 0.024 * heightFog) * dioramaMask;
+
+            avg = mix(avg, fogCol, fogAmt);
+            avg += vec3(0.68, 0.46, 0.22) * sunAlign * depthSpan * heightFog * 0.022 * (1.0 - uNight * 0.85) * dioramaMask;
+
+            if (uModernLook > 0.5) {
+              float farDepth = smoothstep(vFocusBand.z + 1.2, vFocusBand.z + 15.0, viewZ);
+              float aerialAmt = clamp(farDepth * 0.048, 0.0, 0.055) * dioramaMask;
+              vec3 aerialCol = mix(
+                mix(vec3(0.24, 0.30, 0.37), vec3(0.44, 0.40, 0.35), clamp(sunSide * 0.50 + sunAlign * 0.45, 0.0, 1.0)),
+                vec3(0.05, 0.09, 0.18),
+                uNight
+              );
+              avg = mix(avg, aerialCol, aerialAmt * mix(1.0, 0.65, uNight));
+            }
+          }
+
+          // Match true 3D heterogeneous multi-density volumetric fog BEFORE bokeh blur:
+          //   - Depth-aware bilateral upsample prevents quarter-res fog leaking onto sharp foreground silhouettes
+          //   - DoF-aware separation gently yields fog inside heavily blurred far bokeh (zero milky blur collision!)
+          if (uHasVolumetric > 0.5 && dioramaMask > 0.001) {
+            vec4 vFog = sampleVolBilateral(vUv, viewZ / uCamFar);
+            if (vFog.a > 0.002) {
+              float sunA = pow(max(dot(viewRay, uSunDir), 0.0), 2.8);
+              float litRatio = clamp(vFog.r / max(vFog.a * 1.15 + 0.08, 0.08), 0.0, 1.0);
+              vec3 coolF = mix(vec3(0.15, 0.23, 0.33), vec3(0.035, 0.070, 0.155), uNight);
+              vec3 warmF = mix(vec3(0.50, 0.44, 0.35), vec3(0.105, 0.195, 0.365), uNight);
+              vec3 hFogCol = mix(coolF, warmF, clamp(litRatio * 0.68 + sunA * 0.42, 0.0, 1.0));
+              float fogDofGuard = 1.0 - smoothstep(0.005, 0.026, max(0.0, coc)) * 0.65 * step(0.01, uDofStrength);
+              avg = mix(avg, hFogCol, clamp(vFog.a * mix(0.84, 0.72, uNight) * fogDofGuard * dioramaMask, 0.0, 0.44));
+            }
+          }
 
           // Subtle vintage warm-glass patina ONLY on out-of-focus luminous highlights (zero tint on sharp pixels!)
           float peak = max(max(avg.r, avg.g), avg.b);
@@ -563,8 +662,6 @@ export class LensBlurPass extends Pass {
 
           float aspectInv = uTexel.x / max(uTexel.y, 1e-5);
           vec2 axisStep = vec2(uDir.x * aspectInv, uDir.y);
-          float margin = max(uTexel.y * 1.25, farCoc * 0.15);
-
           vec3 sumCol = vec3(0.0);
           float sumW = 0.0;
 
@@ -577,10 +674,12 @@ export class LensBlurPass extends Pass {
             vec2 uv = clamp(vUv + axisStep * dist, vec2(0.001), vec2(0.999));
             vec4 tap = texture2D(tSrc, uv);
 
-            // Strict silhouette gate: sharp foreground pixels (tapFar < 0.5 px) get ZERO weight -> ZERO bright edge halo!
+            // Strict silhouette gate & true tap-bounded scatter radius (prevents distant trees bleeding wide halos into sky!)
             float tapFar = max(tap.a, 0.0);
             float sharpReject = smoothstep(uTexel.y * 0.45, uTexel.y * 2.2, tapFar);
-            float w = smoothstep(0.0, margin, min(farCoc, tapFar) - dist + margin) * sharpReject;
+            float tapRad = min(farCoc, tapFar);
+            float tapMargin = max(uTexel.y * 1.05, tapRad * 0.16);
+            float w = smoothstep(0.0, tapMargin, tapRad - dist + tapMargin * 0.25) * sharpReject;
 
             // Vintage 6-blade lens edge character (delicate luminous rim on bright hex orbs, silky midtones!)
             float pk = max(max(tap.r, tap.g), tap.b);
@@ -684,7 +783,7 @@ export class LensBlurPass extends Pass {
         varying vec2 vUv;
 
         // Far-field rhombus sweep: 12 taps along paired 60° axis -> 144 samples per rhombus (432 total)!
-        vec4 sweepFarRhombus(sampler2D tAxis, vec2 dir, float farCoc, float aspectInv, float margin) {
+        vec4 sweepFarRhombus(sampler2D tAxis, vec2 dir, float farCoc, float aspectInv) {
           vec2 axisStep = vec2(dir.x * aspectInv, dir.y);
           vec3 sumCol = vec3(0.0);
           float sumW = 0.0;
@@ -697,7 +796,9 @@ export class LensBlurPass extends Pass {
             vec4 tap = texture2D(tAxis, uv);
             float tapFar = max(tap.a, 0.0);
             float sharpReject = smoothstep(uTexel.y * 0.45, uTexel.y * 2.2, tapFar);
-            float w = smoothstep(0.0, margin, min(farCoc, tapFar) - dist + margin) * sharpReject;
+            float tapRad = min(farCoc, tapFar);
+            float tapMargin = max(uTexel.y * 1.05, tapRad * 0.16);
+            float w = smoothstep(0.0, tapMargin, tapRad - dist + tapMargin * 0.25) * sharpReject;
 
             float pk = max(max(tap.r, tap.g), tap.b);
             float hiBoost = smoothstep(0.74, 1.95, pk);
@@ -748,10 +849,9 @@ export class LensBlurPass extends Pass {
           // 1. Far-field 3-Rhombus Solid Regular Hexagon (432 samples)
           vec3 resolvedFar = centre.rgb;
           if (farCoc > uTexel.y * 0.22) {
-            float margin = max(uTexel.y * 1.25, farCoc * 0.15);
-            vec4 rA = sweepFarRhombus(tV0, V1, farCoc, aspectInv, margin); // 90°–150°–210°
-            vec4 rC = sweepFarRhombus(tV0, V2, farCoc, aspectInv, margin); // 330°–30°–90°
-            vec4 rB = sweepFarRhombus(tV1, V2, farCoc, aspectInv, margin); // 210°–270°–330°
+            vec4 rA = sweepFarRhombus(tV0, V1, farCoc, aspectInv); // 90°–150°–210°
+            vec4 rC = sweepFarRhombus(tV0, V2, farCoc, aspectInv); // 330°–30°–90°
+            vec4 rB = sweepFarRhombus(tV1, V2, farCoc, aspectInv); // 210°–270°–330°
             vec3 hexSum = rA.rgb + rB.rgb + rC.rgb;
             float hexW = rA.a + rB.a + rC.a;
             if (hexW > 1e-4) {
@@ -855,6 +955,8 @@ export class LensBlurPass extends Pass {
   ): void {
     const dt = Math.min(0.05, Math.max(0.001, deltaTime));
     this.uniforms.tDepth.value = readBuffer.depthTexture;
+    this.uniforms.uCamNear.value = this.camera.near;
+    this.uniforms.uCamFar.value = this.camera.far;
     this.camera.getWorldPosition(this.uniforms.uCamPos.value);
     this.camera.getWorldDirection(this.uniforms.uCamFwd.value);
 

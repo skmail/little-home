@@ -461,16 +461,16 @@ export function buildRiver(
   // Mist sits at the foot of each chute and over the pile, never on the face: the falling sheet must stay readable.
   // The particle total stays at 138: the boulders below draw from the same random stream, so a different
   // total would re-roll every bank rock.
-  // Lower waterfall: three chutes past the two boulders, the pile, and the cove sill.
-  pushSprayCluster(0.0, 4.27, 0.4, 0.3, 16, 0.28, 0.26, 0.06);
-  pushSprayCluster(0.56, 4.55, 0.4, 0.3, 16, 0.28, 0.28, 0.06);
-  pushSprayCluster(1.15, 4.8, 0.32, 0.28, 10, 0.26, 0.24, 0.06);
-  pushSprayCluster(0.42, 4.88, 1.3, 0.5, 32, 0.34, 0.3, 0.05);
-  pushSprayCluster(-0.75, 5.55, 0.55, 0.72, 14, 0.28, 0.22, 0.05);
+  // Lower waterfall: three chutes past the two boulders, the pile, and the plunge tail (never over dark rocks!)
+  pushSprayCluster(0.0, 4.27, 0.36, 0.28, 16, 0.22, 0.18, 0.05);
+  pushSprayCluster(0.56, 4.55, 0.36, 0.28, 16, 0.22, 0.20, 0.05);
+  pushSprayCluster(1.15, 4.8, 0.28, 0.26, 10, 0.20, 0.16, 0.05);
+  pushSprayCluster(0.42, 4.88, 1.15, 0.45, 32, 0.26, 0.20, 0.04);
+  pushSprayCluster(0.18, 5.20, 0.65, 0.55, 14, 0.22, 0.15, 0.04);
   // Upper waterfall: a chute on each side of the hero boulder, and the pile.
-  pushSprayCluster(2.62, -4.62, 0.6, 0.3, 18, 0.28, 0.26, 0.06);
-  pushSprayCluster(3.7, -4.3, 0.4, 0.3, 12, 0.26, 0.24, 0.06);
-  pushSprayCluster(2.9, -4.25, 1.3, 0.5, 20, 0.34, 0.3, 0.05);
+  pushSprayCluster(2.62, -4.62, 0.55, 0.28, 18, 0.22, 0.18, 0.05);
+  pushSprayCluster(3.7, -4.3, 0.36, 0.28, 12, 0.20, 0.16, 0.05);
+  pushSprayCluster(2.9, -4.25, 1.15, 0.45, 20, 0.26, 0.20, 0.04);
 
   // Animated ballistic waterfall spray & plunge mist particles (zero allocations per frame!)
   const sprayCount = sprayCoords.length / 3;
@@ -529,12 +529,15 @@ export function buildRiver(
       uniform float uNight;
       varying float vAlpha;
       void main() {
+        vec2 pc = gl_PointCoord - 0.5;
+        float r2 = dot(pc, pc);
+        if (r2 > 0.25) discard;
         vec4 tex = texture2D(uMap, gl_PointCoord);
-        float a = tex.a * vAlpha;
-        if (a < 0.02) discard;
-        // Soft sunlit whitewater spray tint (subtle cool aqua edge, bright frothy white core)
-        vec3 col = mix(vec3(0.84, 0.93, 0.94), vec3(1.0, 1.0, 0.99), tex.a);
-        // This material is unlit, so at night it stayed full white. It takes the tone of the night mist.
+        // Silky Gaussian-feathered fine airborne spray (eliminates hard round smoke-ball discs!)
+        float radialFeather = exp(-r2 * 14.5) * smoothstep(0.25, 0.06, r2);
+        float a = tex.a * radialFeather * vAlpha * 0.75;
+        if (a < 0.01) discard;
+        vec3 col = mix(vec3(0.86, 0.95, 0.96), vec3(1.0, 1.0, 0.99), tex.a);
         col *= mix(vec3(1.0), vec3(0.12, 0.17, 0.27), uNight);
         gl_FragColor = vec4(col, a);
       }

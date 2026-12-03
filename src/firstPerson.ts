@@ -1,11 +1,28 @@
 import * as THREE from 'three';
-import { getTerrainHeight } from './scene/terrain';
+import { getTerrainHeight, getWaterSurfaceAt, type WaterSurfaceQuery } from './scene/terrain';
 import { SCENE_PARAMS, type SceneVariant } from './scene/params';
 import { WIND_UNIFORMS } from './scene/wind';
+import { WATER_ENV_UNIFORMS } from './scene/water';
 import { FoliageSprings } from './foliageSprings';
 import { TRAIN_BODY, TRAIN_CAR_STRIDE, TRAIN_WALKER } from './scene/trainContact';
 
 export type FoliageType = 'grass' | 'fern' | 'flower' | 'reed' | 'bush' | 'pine';
+
+export interface FirstPersonWaterState {
+  inWater: boolean;
+  /** Water surface Y at player position (valid when inWater). */
+  waterY: number;
+  /** Feet depth below water surface (0 when dry). */
+  wadeDepth: number;
+  /** Camera eye depth below water surface (>0 underwater, <0 above water). */
+  eyeSubmerge: number;
+  /** Emerging wet-lens water droplet intensity (0..1, dries smoothly over ~3.5s). */
+  wetLens: number;
+  /** Horizontal wading speed (world units/s). */
+  speed: number;
+  /** Fresh landing/entry splash impulse (0..1) consumed per frame by audio/visuals. */
+  splashImpulse: number;
+}
 
 export interface FoliageBrushContact {
   grass: number;
@@ -25,6 +42,7 @@ export interface FirstPersonHandle {
   update: (dt: number) => void;
   reset: () => void;
   isPointerLocked: () => boolean;
+  getWaterState: () => FirstPersonWaterState;
   getState: () => {
     x: number;
     y: number;
@@ -36,11 +54,12 @@ export interface FirstPersonHandle {
     colliderCylinders: number;
     foliageIndexed: number;
     foliageContact: FoliageBrushContact;
+    water: FirstPersonWaterState;
     /** The eased velocity a moving train car is pushing the walker with (x, z). */
     trainPush: [number, number];
   };
   /** Test helper: simulate movement inputs for one physics tick (used by automated collision tests). */
-  stepInput: (dt: number, input: { forward?: number; right?: number; sprint?: boolean; jump?: boolean }) => void;
+  stepInput: (dt: number, input: { forward?: number; right?: number; sprint?: boolean; crouch?: boolean; jump?: boolean }) => void;
   /** Test helper: teleport player feet directly to (x, y, z) and orient yaw/pitch. */
   setPose: (x: number, y: number, z: number, yaw?: number, pitch?: number) => void;
   dispose: () => void;
@@ -268,7 +287,6 @@ class ColliderWorld {
       if (ancestorMatches(obj, SKIP_SUBTREE_RE)) return;
       // The train moves: it is collided live (resolveTrain), never baked where it stood at load.
       if (isInsideNamedSubtree(obj, 'steamTrain')) return;
-
 
       const mat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
       if (!mat) return;
@@ -853,6 +871,165 @@ class FoliageSensor {
   }
 }
 
+/**
+ * Lightweight zero-allocation pooled 3D water-splash droplet spray around the wading player's feet.
+ * Hidden (`visible = false`) when no droplets are active -> 0 draw calls on dry land!
+ */
+class WadingSplashSystem {
+  private readonly maxCount = 48;
+  private readonly pos: Float32Array;
+  private readonly vel: Float32Array;
+  private readonly life: Float32Array;
+  private readonly maxLife: Float32Array;
+  private readonly alpha: Float32Array;
+  private readonly size: Float32Array;
+  private readonly geo: THREE.BufferGeometry;
+  private readonly mat: THREE.ShaderMaterial;
+  private readonly points: THREE.Points;
+  private readonly scene: THREE.Scene;
+  private cursor = 0;
+  private rngState = 0x9e3779b9;
+
+  constructor(scene: THREE.Scene) {
+    this.scene = scene;
+    const n = this.maxCount;
+    this.pos = new Float32Array(n * 3);
+    this.vel = new Float32Array(n * 3);
+    this.life = new Float32Array(n);
+    this.maxLife = new Float32Array(n);
+    this.alpha = new Float32Array(n);
+    this.size = new Float32Array(n);
+
+    this.geo = new THREE.BufferGeometry();
+    this.geo.setAttribute('position', new THREE.BufferAttribute(this.pos, 3));
+    this.geo.setAttribute('aAlpha', new THREE.BufferAttribute(this.alpha, 1));
+    this.geo.setAttribute('aSize', new THREE.BufferAttribute(this.size, 1));
+
+    this.mat = new THREE.ShaderMaterial({
+      uniforms: {
+        uNight: WATER_ENV_UNIFORMS.uWaterNight,
+      },
+      vertexShader: /* glsl */ `
+        attribute float aAlpha;
+        attribute float aSize;
+        varying float vAlpha;
+        void main() {
+          vAlpha = aAlpha;
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          gl_Position = projectionMatrix * mv;
+          gl_PointSize = clamp((aSize * 260.0) / max(-mv.z, 0.12), 1.5, 18.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform float uNight;
+        varying float vAlpha;
+        void main() {
+          if (vAlpha <= 0.01) discard;
+          vec2 p = gl_PointCoord - 0.5;
+          float r2 = dot(p, p);
+          if (r2 > 0.25) discard;
+          float rim = smoothstep(0.25, 0.04, r2);
+          float spec = exp(-dot(p - vec2(-0.12, -0.14), p - vec2(-0.12, -0.14)) * 28.0);
+          vec3 col = mix(vec3(0.76, 0.94, 0.96), vec3(0.22, 0.34, 0.48), uNight) + vec3(0.32, 0.36, 0.38) * spec * (1.0 - uNight * 0.7);
+          gl_FragColor = vec4(col, rim * vAlpha * 0.82);
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+    });
+
+    this.points = new THREE.Points(this.geo, this.mat);
+    this.points.name = 'wadingSplashSpray';
+    this.points.frustumCulled = false;
+    this.points.visible = false;
+    this.points.renderOrder = 3;
+    scene.add(this.points);
+  }
+
+  private rand(): number {
+    let x = this.rngState | 0;
+    x ^= x << 13;
+    x ^= x >>> 17;
+    x ^= x << 5;
+    this.rngState = x;
+    return ((x >>> 0) & 0xffffff) / 0x1000000;
+  }
+
+  emit(x: number, waterY: number, z: number, count: number, power: number, vxBias = 0, vzBias = 0): void {
+    for (let k = 0; k < count; k++) {
+      const i = this.cursor;
+      this.cursor = (this.cursor + 1) % this.maxCount;
+      const ang = this.rand() * Math.PI * 2;
+      const rad = 0.07 + this.rand() * 0.14;
+      const outSpd = (0.35 + this.rand() * 0.65) * power;
+      const upSpd = (0.85 + this.rand() * 1.15) * power;
+      this.pos[i * 3] = x + Math.cos(ang) * rad;
+      this.pos[i * 3 + 1] = waterY + 0.015 + this.rand() * 0.04;
+      this.pos[i * 3 + 2] = z + Math.sin(ang) * rad;
+      this.vel[i * 3] = Math.cos(ang) * outSpd + vxBias * 0.35;
+      this.vel[i * 3 + 1] = upSpd;
+      this.vel[i * 3 + 2] = Math.sin(ang) * outSpd + vzBias * 0.35;
+      const ml = 0.28 + this.rand() * 0.28;
+      this.life[i] = ml;
+      this.maxLife[i] = ml;
+      this.alpha[i] = 1.0;
+      this.size[i] = (0.014 + this.rand() * 0.018) * (0.75 + 0.35 * power);
+    }
+    this.points.visible = true;
+  }
+
+  step(dt: number, waterY: number): void {
+    if (!this.points.visible) return;
+    let alive = 0;
+    for (let i = 0; i < this.maxCount; i++) {
+      const rem = this.life[i];
+      if (rem <= 0) {
+        this.alpha[i] = 0;
+        continue;
+      }
+      const nextRem = rem - dt;
+      if (nextRem <= 0) {
+        this.life[i] = 0;
+        this.alpha[i] = 0;
+        continue;
+      }
+      this.life[i] = nextRem;
+      const i3 = i * 3;
+      this.vel[i3 + 1] -= 5.6 * dt;
+      this.pos[i3] += this.vel[i3] * dt;
+      this.pos[i3 + 1] += this.vel[i3 + 1] * dt;
+      this.pos[i3 + 2] += this.vel[i3 + 2] * dt;
+      if (this.pos[i3 + 1] < waterY - 0.02 && this.vel[i3 + 1] < 0) {
+        this.life[i] = 0;
+        this.alpha[i] = 0;
+        continue;
+      }
+      const u = nextRem / Math.max(0.01, this.maxLife[i]);
+      this.alpha[i] = Math.min(1, u * 1.45);
+      alive++;
+    }
+    if (alive === 0) {
+      this.points.visible = false;
+      return;
+    }
+    (this.geo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    (this.geo.attributes.aAlpha as THREE.BufferAttribute).needsUpdate = true;
+    (this.geo.attributes.aSize as THREE.BufferAttribute).needsUpdate = true;
+  }
+
+  reset(): void {
+    this.life.fill(0);
+    this.alpha.fill(0);
+    this.points.visible = false;
+  }
+
+  dispose(): void {
+    this.scene.remove(this.points);
+    this.geo.dispose();
+    this.mat.dispose();
+  }
+}
+
 export function createFirstPersonController(
   scene: THREE.Scene,
   camera: THREE.PerspectiveCamera,
@@ -863,6 +1040,7 @@ export function createFirstPersonController(
   const colliders = new ColliderWorld(scene);
   const foliageSensor = new FoliageSensor(scene);
   const foliageSprings = new FoliageSprings(scene);
+  const splashSpray = new WadingSplashSystem(scene);
 
   // Switch camera to natural crisp first-person optics
   camera.fov = 62;
@@ -882,6 +1060,16 @@ export function createFirstPersonController(
   const feetPos = new THREE.Vector3();
   const prevFeetPos = new THREE.Vector3();
   const smoothVel = new THREE.Vector3();
+  const waterQuery: WaterSurfaceQuery = { inWater: false, waterY: -10, flowX: 0, flowZ: 0, turbulence: 0 };
+  const waterState: FirstPersonWaterState = {
+    inWater: false,
+    waterY: -10,
+    wadeDepth: 0,
+    eyeSubmerge: -10,
+    wetLens: 0,
+    speed: 0,
+    splashImpulse: 0,
+  };
   const foliageContact: FoliageBrushContact = {
     grass: 0,
     fern: 0,
@@ -902,9 +1090,35 @@ export function createFirstPersonController(
   let yaw = spawn.yaw;
   let pitch = spawn.pitch;
   let grounded = true;
+  let prevGrounded = true;
+  let wasInWater = false;
   let smoothEyeY = 0;
   let bobPhase = 0;
   let bobAmount = 0;
+  let smoothWadeAmt = 0;
+  let splashPulse = 0;
+  let wadeStepAccum = 0;
+
+  const syncWaterImmediate = () => {
+    getWaterSurfaceAt(feetPos.x, feetPos.z, variant, waterQuery);
+    const depth = waterQuery.inWater ? Math.max(0, waterQuery.waterY - feetPos.y) : 0;
+    const inW = depth > 0.02;
+    waterState.inWater = inW;
+    waterState.waterY = waterQuery.waterY;
+    waterState.wadeDepth = depth;
+    waterState.eyeSubmerge = waterQuery.inWater ? waterQuery.waterY - smoothEyeY : -10;
+    waterState.wetLens = waterState.eyeSubmerge > -0.02 ? 0.95 : (inW ? 0.28 : 0);
+    waterState.speed = 0;
+    waterState.splashImpulse = 0;
+    wasInWater = inW;
+    smoothWadeAmt = inW ? Math.min(1, depth / 0.14) : 0;
+    splashPulse = inW ? 0.35 : 0;
+    wadeStepAccum = 0;
+    splashSpray.reset();
+    WATER_ENV_UNIFORMS.uPlayerWaterPos.value.set(feetPos.x, waterQuery.waterY, feetPos.z, smoothWadeAmt);
+    WATER_ENV_UNIFORMS.uPlayerWaterVel.value.set(0, 0, 0, splashPulse);
+    WATER_ENV_UNIFORMS.uPlayerWakePos.value.set(feetPos.x, waterQuery.waterY, feetPos.z);
+  };
 
   const syncFoliageUniformsImmediate = () => {
     const torsoY = feetPos.y + 0.30;
@@ -921,6 +1135,7 @@ export function createFirstPersonController(
     foliageContact.posX = feetPos.x;
     foliageContact.posY = torsoY;
     foliageContact.posZ = feetPos.z;
+    syncWaterImmediate();
   };
 
   const reset = () => {
@@ -931,6 +1146,7 @@ export function createFirstPersonController(
     yaw = spawn.yaw;
     pitch = spawn.pitch;
     grounded = true;
+    prevGrounded = true;
     smoothEyeY = feetPos.y + EYE_HEIGHT_STAND;
     bobPhase = 0;
     bobAmount = 0;
@@ -939,9 +1155,11 @@ export function createFirstPersonController(
   };
 
   const applyCameraPose = () => {
-    const bobOffset = Math.sin(bobPhase * 2.0) * 0.011 * bobAmount;
+    const bobAmp = waterState.inWater ? 0.015 : 0.011;
+    const bobOffset = Math.sin(bobPhase * 2.0) * bobAmp * bobAmount;
+    const wadeRoll = waterState.inWater ? Math.sin(bobPhase) * 0.0085 * bobAmount * smoothWadeAmt : 0;
     camera.position.set(feetPos.x, smoothEyeY + bobOffset, feetPos.z);
-    camera.rotation.set(pitch, yaw, 0, 'YXZ');
+    camera.rotation.set(pitch, yaw, wadeRoll, 'YXZ');
     camera.updateMatrixWorld(true);
   };
 
@@ -1076,8 +1294,14 @@ export function createFirstPersonController(
     const safeDt = Math.min(0.05, Math.max(0, dt));
     if (safeDt <= 0) return;
 
+    // Sample water at feet BEFORE motion so wading resistance & gentle river current apply naturally (NO swimming!)
+    getWaterSurfaceAt(feetPos.x, feetPos.z, variant, waterQuery);
+    const preWadeDepth = waterQuery.inWater ? Math.max(0, waterQuery.waterY - feetPos.y) : 0;
+    const preInWater = preWadeDepth > 0.02;
+    const wadeDrag = preInWater ? 1.0 - Math.min(0.42, preWadeDepth * 0.78) : 1.0;
+
     const curHeight = crouch ? 0.42 : PLAYER_HEIGHT;
-    const speed = crouch ? CROUCH_SPEED : sprint ? SPRINT_SPEED : WALK_SPEED;
+    const speed = (crouch ? CROUCH_SPEED : sprint ? SPRINT_SPEED : WALK_SPEED) * wadeDrag;
 
     let moveX = 0;
     let moveZ = 0;
@@ -1091,6 +1315,12 @@ export function createFirstPersonController(
       moveX = (-sinY * f + cosY * r) * speed;
       moveZ = (-cosY * f - sinY * r) * speed;
     }
+    // Gentle downstream current tug while wading in flowing river (never pushes player off banks!)
+    if (preInWater && grounded) {
+      const currentPush = Math.min(0.15, preWadeDepth * 0.30) * (0.5 + 0.5 * waterQuery.turbulence);
+      moveX += waterQuery.flowX * currentPush;
+      moveZ += waterQuery.flowZ * currentPush;
+    }
 
     // A moving car within reach eases the walker off the line (weight from the last contact).
     const pushLerp = 1 - Math.exp(-safeDt / TRAIN_PUSH_EASE);
@@ -1100,7 +1330,7 @@ export function createFirstPersonController(
     moveZ += trainPushVz;
 
     if (wantJump && grounded) {
-      velY = JUMP_SPEED;
+      velY = JUMP_SPEED * (preInWater ? 0.85 : 1.0);
       grounded = false;
     }
 
@@ -1157,17 +1387,22 @@ export function createFirstPersonController(
     TRAIN_WALKER.z = feetPos.z;
     TRAIN_WALKER.radius = PLAYER_RADIUS;
 
-
-    // Smooth camera eye height easing (buttery stair climbing with zero vertical snap!)
-    const targetEyeY = feetPos.y + (crouch ? EYE_HEIGHT_CROUCH : EYE_HEIGHT_STAND);
+    // Smooth camera eye height easing (buttery stair climbing + natural chin-above-water chest-wading posture!)
+    // Standing keeps eyes comfortably above the rippling surface in deep river channels (NO swimming, NO ugly near-plane slice!);
+    // crouching (C) intentionally ducks the camera cleanly underwater!
+    let targetEyeY = feetPos.y + (crouch ? EYE_HEIGHT_CROUCH : EYE_HEIGHT_STAND);
+    if (!crouch && preInWater && preWadeDepth > 0.34) {
+      targetEyeY = Math.max(targetEyeY, waterQuery.waterY + 0.145);
+    }
     const eyeLerp = 1 - Math.exp(-safeDt * 18.0);
     smoothEyeY += (targetEyeY - smoothEyeY) * eyeLerp;
 
-    // Gentle organic head-bob while walking on solid ground
+    // Gentle organic head-bob (heavier, slower wading stride when walking in water!)
     const moving = grounded && mag > 0.05;
     bobAmount += ((moving ? (sprint ? 1.25 : 0.85) : 0) - bobAmount) * (1 - Math.exp(-safeDt * 10));
     if (moving) {
-      bobPhase += safeDt * (sprint ? 6.6 : 4.8);
+      const strideRate = preInWater ? (sprint ? 4.4 : 3.4) : (sprint ? 6.6 : 4.8);
+      bobPhase += safeDt * strideRate;
     }
 
     // Update GPU foliage push-away uniforms + lagging elastic wake + botanical proximity sensor!
@@ -1178,6 +1413,86 @@ export function createFirstPersonController(
     smoothVel.x += (actualVx - smoothVel.x) * velLerp;
     smoothVel.z += (actualVz - smoothVel.z) * velLerp;
     const horizSpeed = Math.hypot(smoothVel.x, smoothVel.z);
+
+    // =========================================================================
+    // LIVE WADING RIPPLES, SPLASH DROPLET SPRAY & UNDERWATER / WET-LENS STATE
+    // =========================================================================
+    getWaterSurfaceAt(feetPos.x, feetPos.z, variant, waterQuery);
+    const wadeDepth = waterQuery.inWater ? Math.max(0, waterQuery.waterY - feetPos.y) : 0;
+    const inWaterNow = wadeDepth > 0.02;
+    const eyeSubmerge = waterQuery.inWater ? waterQuery.waterY - smoothEyeY : -10;
+
+    let freshSplash = 0;
+    const justLandedInWater = !prevGrounded && grounded && inWaterNow;
+    const justEnteredWater = !wasInWater && inWaterNow;
+    if (justLandedInWater) {
+      freshSplash = 1.0;
+      splashPulse = 1.0;
+      splashSpray.emit(feetPos.x, waterQuery.waterY, feetPos.z, 18, 1.05, smoothVel.x, smoothVel.z);
+      waterState.wetLens = Math.min(1.0, waterState.wetLens + 0.55);
+    } else if (justEnteredWater && horizSpeed > 0.25) {
+      freshSplash = Math.min(0.85, 0.35 + horizSpeed * 0.32);
+      splashPulse = Math.max(splashPulse, freshSplash);
+      splashSpray.emit(feetPos.x, waterQuery.waterY, feetPos.z, 10, 0.72, smoothVel.x, smoothVel.z);
+      waterState.wetLens = Math.min(1.0, waterState.wetLens + 0.24);
+    } else if (inWaterNow && grounded && horizSpeed > 0.32) {
+      wadeStepAccum += horizSpeed * safeDt;
+      if (wadeStepAccum >= 0.34) {
+        wadeStepAccum = 0;
+        const stepPow = Math.min(1.0, horizSpeed / 1.4);
+        splashPulse = Math.max(splashPulse, 0.42 * stepPow);
+        splashSpray.emit(feetPos.x, waterQuery.waterY, feetPos.z, 5 + Math.floor(stepPow * 4), 0.52 + stepPow * 0.28, smoothVel.x, smoothVel.z);
+        if (wadeDepth > 0.18 || waterQuery.turbulence > 0.45) {
+          waterState.wetLens = Math.min(1.0, waterState.wetLens + 0.08 * stepPow);
+        }
+      }
+    }
+    prevGrounded = grounded;
+    wasInWater = inWaterNow;
+
+    // Wet-lens mist fills when submerged or right in waterfall spray, and evaporates/drips smoothly over ~3.5s in air
+    if (eyeSubmerge > -0.025) {
+      waterState.wetLens = Math.min(1.0, waterState.wetLens + safeDt * 4.5);
+    } else if (inWaterNow && waterQuery.turbulence > 0.55) {
+      waterState.wetLens = Math.min(0.75, waterState.wetLens + safeDt * 0.35);
+    } else {
+      waterState.wetLens = Math.max(0.0, waterState.wetLens - safeDt * 0.28);
+    }
+
+    const targetWadeAmt = inWaterNow ? Math.min(1.0, wadeDepth / 0.14) : 0.0;
+    smoothWadeAmt += (targetWadeAmt - smoothWadeAmt) * (1 - Math.exp(-safeDt * 9.0));
+    splashPulse = Math.max(0.0, splashPulse - safeDt * 1.45);
+    splashSpray.step(safeDt, waterQuery.inWater ? waterQuery.waterY : feetPos.y);
+
+    waterState.inWater = inWaterNow;
+    waterState.waterY = waterQuery.waterY;
+    waterState.wadeDepth = wadeDepth;
+    waterState.eyeSubmerge = eyeSubmerge;
+    waterState.speed = horizSpeed;
+    waterState.splashImpulse = freshSplash;
+
+    // Sync live water surface ripples & trailing V-wake uniforms!
+    const wPos = WATER_ENV_UNIFORMS.uPlayerWaterPos.value;
+    wPos.set(feetPos.x, waterQuery.waterY, feetPos.z, smoothWadeAmt);
+    WATER_ENV_UNIFORMS.uPlayerWaterVel.value.set(smoothVel.x, horizSpeed, smoothVel.z, splashPulse);
+    const wake = WATER_ENV_UNIFORMS.uPlayerWakePos.value;
+    if (smoothWadeAmt < 0.01) {
+      wake.set(feetPos.x, waterQuery.waterY, feetPos.z);
+    } else {
+      const wdx = wake.x - feetPos.x;
+      const wdz = wake.z - feetPos.z;
+      const wLen = Math.hypot(wdx, wdz);
+      const maxWake = 0.95;
+      if (wLen > maxWake) {
+        wake.x = feetPos.x + (wdx * maxWake) / wLen;
+        wake.z = feetPos.z + (wdz * maxWake) / wLen;
+      } else if (horizSpeed < 0.08) {
+        const relax = 1 - Math.exp(-safeDt * 2.5);
+        wake.x += (feetPos.x - wake.x) * relax;
+        wake.z += (feetPos.z - wake.z) * relax;
+      }
+      wake.y = waterQuery.waterY;
+    }
 
     const torsoY = feetPos.y + (crouch ? 0.22 : 0.30);
     WIND_UNIFORMS.uPlayerActive.value = 1.0;
@@ -1234,6 +1549,7 @@ export function createFirstPersonController(
     },
     reset,
     isPointerLocked: () => pointerLocked,
+    getWaterState: () => waterState,
     getState: () => ({
       x: +feetPos.x.toFixed(4),
       y: +feetPos.y.toFixed(4),
@@ -1256,6 +1572,15 @@ export function createFirstPersonController(
         posY: +foliageContact.posY.toFixed(3),
         posZ: +foliageContact.posZ.toFixed(3),
       },
+      water: {
+        inWater: waterState.inWater,
+        waterY: +waterState.waterY.toFixed(3),
+        wadeDepth: +waterState.wadeDepth.toFixed(3),
+        eyeSubmerge: +waterState.eyeSubmerge.toFixed(3),
+        wetLens: +waterState.wetLens.toFixed(3),
+        speed: +waterState.speed.toFixed(3),
+        splashImpulse: +waterState.splashImpulse.toFixed(3),
+      },
       trainPush: [+trainPushVx.toFixed(4), +trainPushVz.toFixed(4)],
     }),
     stepInput: (dt, input) => {
@@ -1264,7 +1589,7 @@ export function createFirstPersonController(
         input.forward ?? 0,
         input.right ?? 0,
         Boolean(input.sprint),
-        false,
+        Boolean(input.crouch),
         Boolean(input.jump)
       );
     },
@@ -1274,7 +1599,9 @@ export function createFirstPersonController(
       grounded = true;
       if (typeof newYaw === 'number') yaw = newYaw;
       if (typeof newPitch === 'number') pitch = newPitch;
-      smoothEyeY = feetPos.y + EYE_HEIGHT_STAND;
+      getWaterSurfaceAt(x, z, variant, waterQuery);
+      const d = waterQuery.inWater ? Math.max(0, waterQuery.waterY - y) : 0;
+      smoothEyeY = d > 0.34 ? Math.max(y + EYE_HEIGHT_STAND, waterQuery.waterY + 0.145) : y + EYE_HEIGHT_STAND;
       syncFoliageUniformsImmediate();
       applyCameraPose();
     },
@@ -1285,7 +1612,11 @@ export function createFirstPersonController(
       WIND_UNIFORMS.uPlayerTrailPos.value.set(0, -100, 0);
       WIND_UNIFORMS.uPlayerVel.value.set(0, 0, 0);
       WIND_UNIFORMS.uPlayerHeading.value.set(0, 0);
+      WATER_ENV_UNIFORMS.uPlayerWaterPos.value.set(0, -100, 0, 0);
+      WATER_ENV_UNIFORMS.uPlayerWaterVel.value.set(0, 0, 0, 0);
+      WATER_ENV_UNIFORMS.uPlayerWakePos.value.set(0, -100, 0);
       foliageSprings.dispose();
+      splashSpray.dispose();
       document.removeEventListener('pointerlockchange', onPointerLockChange);
       window.removeEventListener('mousemove', onMouseMove);
       domElement.removeEventListener('pointerdown', onPointerDown);
