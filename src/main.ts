@@ -12,6 +12,9 @@ import { LENS_COC_GLSL, LENS_VERT, LensBlurPass } from './lens';
 import { UnrealDepthLightingPass } from './unrealDepthLight';
 import { VolumetricAndLocalExposurePass } from './volumetricPass';
 import { WaterBackdropRenderPass } from './waterPass';
+import { bakeFlowObstacleTextureAsync } from './waterSimPass';
+import { createSliceYield, nextPaintFrame } from './frameYield';
+import { passWarmJobs, sceneWarmJobs, warmProgramsAsync } from './shaderWarmup';
 import { HybridShadowSystem, installHybridPCSSShadowChunk } from './scene/hybridShadows';
 import { getControlMode, getSceneVariant, SCENE_PARAMS } from './scene/params';
 import { createFirstPersonController, type FirstPersonHandle } from './firstPerson';
@@ -59,6 +62,15 @@ const isTouchDevice =
     navigator.maxTouchPoints > 1 &&
     /Mac|iPad|iPhone|iPod|Android/i.test(navigator.userAgent)) ||
   (typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches === true);
+
+// Start-resolution calibration on phones: frames skipped (texture uploads), frames measured, the
+// median above which a frame missed 60 Hz, and the frame time the resolution is scaled toward.
+const CALIB_SKIP = 3;
+const CALIB_FRAMES = 10;
+const CALIB_SLOW_MS = 20;
+const CALIB_TARGET_MS = 16.7;
+// The lower resolution must cut the median frame below this share of the first one to count as fill-bound.
+const CALIB_FILL_GAIN = 0.85;
 
 const container = document.getElementById('app')!;
 const loaderEl = document.getElementById('loader');
@@ -130,10 +142,13 @@ async function boot(): Promise<void> {
     variant: sceneVariant,
   });
 
+  // Every remaining load step yields to the loader whenever 12 ms of work has run, so a phone
+  // repaints the bar instead of freezing on one label.
+  const sliceYield = createSliceYield(12, !isCapture);
+  setLoaderProgress(95, 'Charting river currents…');
+  if (!isCapture) await nextPaintFrame();
+  const flowObsTex = await bakeFlowObstacleTextureAsync(sliceYield);
   setLoaderProgress(96, 'Warming optics & shadows…');
-  if (!isCapture) {
-    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-  }
 
   // =========================================================================
   // AAA SINGLE-MERGED POST-PROCESSING PIPELINE (HalfFloat + Filmic Grading!)
@@ -154,7 +169,7 @@ async function boot(): Promise<void> {
   composer.setSize(curSize.w, curSize.h);
 
 // Zero-extra-draw-call Opaque Backdrop Pass -> enables real-time liquid refraction & Screen-Space Reflections in water.ts!
-const renderPass = new WaterBackdropRenderPass(built.scene, built.camera);
+const renderPass = new WaterBackdropRenderPass(built.scene, built.camera, flowObsTex);
 composer.addPass(renderPass);
 
 // Unreal Engine–style half/quarter-res depth lighting pass (dual-radius GTAO + bilateral denoise + 1-bounce SSGI)
@@ -768,9 +783,19 @@ composer.addPass(gradePass);
 //   - Dynamic casters (waterwheel, sheep, grandfather, swaying foliage) render EVERY frame at 60 FPS!
 const hybridShadows = new HybridShadowSystem(built.scene, built.keyLight);
 
-// Initial full static+dynamic shadow pass + shader compilation warm-up render
+// Shader warm-up in slices, into the targets the frame really draws to (see shaderWarmup.ts), then
+// the full static+dynamic shadow pass and the first frame, each in its own task.
+const warmedPrograms = await warmProgramsAsync(
+  renderer,
+  [...sceneWarmJobs(built.scene, built.camera, composer.readBuffer), ...passWarmJobs(composer, composer.readBuffer)],
+  sliceYield,
+  !isCapture,
+  (f) => setLoaderProgress(96 + f * 3, 'Warming optics & shadows…')
+);
+loadLog?.note(`warmed ${warmedPrograms} programs`);
+if (!isCapture) await nextPaintFrame();
 hybridShadows.update(renderer, true);
-renderer.compile(built.scene, built.camera);
+if (!isCapture) await nextPaintFrame();
 composer.render();
 const genTimeMs = performance.now() - t0;
 
@@ -996,13 +1021,18 @@ if (!isCapture) {
     lastInteractTime = performance.now();
   };
 
-  // Procedural 3D spatialized nature soundscape + warm felt-piano & violin chamber music
-  // Pre-open the suspended AudioContext + HRTF/Convolver graphs during loading so the user's
-  // very first click/touch to grab the camera only calls ctx.resume() (0.05 ms -> ZERO freeze!).
-  spatialAudio = createSpatialAudio(sceneVariant, controlMode);
-  cozyMusic = createCozyMusic();
-  await spatialAudio.prepare();
-  await cozyMusic.prepare(spatialAudio.getContext() ?? undefined);
+  // Procedural 3D spatialized nature soundscape + warm felt-piano & violin chamber music.
+  // The suspended AudioContext opens here, under the loader (a native call: ~250 ms on a 4x
+  // throttled CPU), so the first touch only calls ctx.resume(). Not awaited: the graphs build when
+  // the worker's bake lands, and "Ready" no longer waits for the bake. Opened after the first live
+  // frame instead, it froze the fading-in scene for 330-510 ms in the phone probe.
+  setLoaderProgress(99, 'Opening the soundscape…');
+  await nextPaintFrame();
+  const sa = createSpatialAudio(sceneVariant, controlMode);
+  const cm = createCozyMusic();
+  spatialAudio = sa;
+  cozyMusic = cm;
+  void sa.prepare().then(() => cm.prepare(sa.getContext() ?? undefined));
 
   const soundBar = document.createElement('div');
   soundBar.className = 'scene-bar';
@@ -1221,7 +1251,6 @@ window.__RENDERER_INFO__ = {
   programs: renderer.info.programs?.length ?? 0,
 };
 window.__SCENE_READY__ = true;
-loadLog?.ready(renderer);
 
 let prev = performance.now();
 let liveFrameIdx = 0;
@@ -1335,6 +1364,47 @@ function frame(now: number) {
     window.__CPU_FRAME_MS__.push(c1 - c0);
   }
 }
+  // Phones: choose the start resolution from frames measured while the loader still covers the
+  // canvas. The live scaler only steps while the camera is still, and the camera starts in
+  // auto-orbit, so a slow phone would otherwise stay at full resolution until the first touch.
+  if (isTouchDevice && !isCapture) {
+    setLoaderProgress(99, 'Tuning resolution…');
+    const savedOrbit = autoOrbit;
+    autoOrbit = false;
+    // Holds the live scaler (it waits for a still camera) while this measures.
+    lastInteractTime = Infinity;
+    const medianFrameMs = async (): Promise<number> => {
+      const gaps: number[] = [];
+      let last = -1;
+      for (let i = 0; i < CALIB_SKIP + CALIB_FRAMES; i++) {
+        const now = await new Promise<number>((r) => requestAnimationFrame(r));
+        if (i >= CALIB_SKIP) gaps.push(now - last);
+        last = now;
+        frame(now);
+      }
+      gaps.sort((a, b) => a - b);
+      return gaps[gaps.length >> 1];
+    };
+    const startDpr = activeDpr;
+    const ms1 = await medianFrameMs();
+    let ms2 = ms1;
+    if (ms1 > CALIB_SLOW_MS) {
+      // Fill cost scales with the pixel count, so with dpr squared; round down to 0.05.
+      applyPixelRatio(Math.max(minDpr, Math.floor(activeDpr * Math.sqrt(CALIB_TARGET_MS / ms1) * 20) / 20));
+      ms2 = await medianFrameMs();
+      if (ms2 > ms1 * CALIB_FILL_GAIN) {
+        // Fewer pixels did not help: the frame is not fill-bound, keep the sharp start resolution.
+        applyPixelRatio(startDpr);
+      } else if (ms2 > CALIB_SLOW_MS && activeDpr > minDpr + 0.01) {
+        applyPixelRatio(minDpr);
+      }
+    }
+    loadLog?.note(`start dpr ${startDpr} -> ${activeDpr} (${ms1.toFixed(1)} -> ${ms2.toFixed(1)} ms)`);
+    autoOrbit = savedOrbit;
+    lastInteractTime = performance.now();
+  }
+
+  loadLog?.ready(renderer);
   setLoaderProgress(100, 'Ready');
   if (isCapture) {
     dismissLoader(true);

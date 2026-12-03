@@ -40,13 +40,16 @@ function createLoadLog() {
   }
 
   let lastTick = t0;
+  // A freeze belongs to the phase it started in: labels change inside the long task.
+  let tickPhase = cur;
   let readyAt = -1;
   const after: number[] = [];
   const tick = (now: number) => {
     const gap = now - lastTick;
     lastTick = now;
     if (readyAt < 0) {
-      if (gap > cur.freeze) cur.freeze = gap;
+      if (gap > tickPhase.freeze) tickPhase.freeze = gap;
+      tickPhase = cur;
     } else {
       after.push(gap);
       if (now - readyAt > READY_WINDOW_MS) return;

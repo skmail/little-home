@@ -103,10 +103,13 @@ const out = {
   cpuRate, query, readyWall, ...after,
   phases: L.phases,
   shaderWaitsByPhase: byPhase,
-  longtasks: L.longtasks.filter((x) => x.ms >= 100),
+  // A long task belongs to the phase it started in (the observer fires after it ends).
+  longtasks: L.longtasks.filter((x) => x.ms >= 100).map((x) => ({ ...x, phase: L.phases.filter((p) => p.at <= x.at).at(-1)?.label ?? 'pre' })),
+  maxLongtaskMs: Math.max(0, ...L.longtasks.map((x) => x.ms)),
   framesAfterReady: { n: fr.length, p50: sorted[Math.floor(fr.length * 0.5)], p95: sorted[Math.floor(fr.length * 0.95)], max: sorted.at(-1), over50: fr.filter((x) => x > 50).length, first20: fr.slice(0, 20) },
   programsTimeline: L.programs,
 };
-const file = path.join(ROOT, 'scratch/perf', `load_${cpuRate}x${query.replace(/[^a-z]/gi, '_')}.json`);
+const tag = process.env.TAG ? `_${process.env.TAG}` : '';
+const file = path.join(ROOT, 'scratch/perf', `load_${cpuRate}x${query.replace(/[^a-z]/gi, '_')}${tag}.json`);
 fs.writeFileSync(file, JSON.stringify(out, null, 1));
 console.log(JSON.stringify(out, null, 1));

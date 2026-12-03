@@ -54,13 +54,19 @@ const SIM_VERT = /* glsl */ `
   }
 `;
 
-function bakeFlowObstacleTexture(): THREE.DataTexture {
+/**
+ * Bakes the static flow & obstacle map row by row. It samples the terrain 65k times (~300 ms on a
+ * throttled phone CPU), so it gives the loader a frame whenever the slice budget runs out.
+ */
+export async function bakeFlowObstacleTextureAsync(sliceYield: () => Promise<void> | null): Promise<THREE.DataTexture> {
   const data = new Uint16Array(SIM_RES * SIM_RES * 4);
   const toHalf = THREE.DataUtils.toHalfFloat;
   const curve = new THREE.CatmullRomCurve3(RIVER_CENTERLINE.map(([x, z]) => new THREE.Vector3(x, 0, z)));
   const tan = new THREE.Vector3();
 
   for (let iz = 0; iz < SIM_RES; iz++) {
+    const pause = sliceYield();
+    if (pause) await pause;
     const wz = -WATER_SIM_HALF + ((iz + 0.5) / SIM_RES) * SIM_SPAN;
     for (let ix = 0; ix < SIM_RES; ix++) {
       const wx = -WATER_SIM_HALF + ((ix + 0.5) / SIM_RES) * SIM_SPAN;
@@ -180,8 +186,9 @@ export class WaterSimulation {
   private warmedUp = false;
   private simClock = 0;
 
-  constructor() {
-    this.flowObsTex = bakeFlowObstacleTexture();
+  /** Takes ownership of `flowObsTex` (from bakeFlowObstacleTextureAsync) and disposes it. */
+  constructor(flowObsTex: THREE.DataTexture) {
+    this.flowObsTex = flowObsTex;
 
     const rtOpts = {
       type: THREE.HalfFloatType,

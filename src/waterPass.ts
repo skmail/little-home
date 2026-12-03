@@ -50,7 +50,7 @@ export class WaterBackdropRenderPass extends Pass {
   private readonly savedOpaqueVis: boolean[] = [];
   private readonly savedWaterVis: boolean[] = [];
 
-  constructor(scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
+  constructor(scene: THREE.Scene, camera: THREE.PerspectiveCamera, flowObsTex: THREE.DataTexture) {
     super();
     this.scene = scene;
     this.camera = camera;
@@ -95,7 +95,7 @@ export class WaterBackdropRenderPass extends Pass {
     WATER_BACKDROP_UNIFORMS.uWaterCamFar.value = camera.far;
     WATER_BACKDROP_UNIFORMS.uHasWaterBackdrop.value = 1.0;
 
-    this.waterSim = new WaterSimulation();
+    this.waterSim = new WaterSimulation(flowObsTex);
     this.classifyScene();
   }
 

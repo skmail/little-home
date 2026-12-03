@@ -1,3 +1,4 @@
+import { nextPaintFrame } from '../frameYield';
 import * as THREE from 'three';
 import { SCENE_PARAMS, type SceneVariant } from './params';
 import { createProceduralTextures, type ProceduralTextureSet } from './textures';
@@ -154,10 +155,6 @@ function getDayLightPreset(variant: SceneVariant) {
     };
   }
   return SCENE_PARAMS.lights;
-}
-
-function nextPaintFrame(): Promise<void> {
-  return new Promise((resolve) => requestAnimationFrame(() => resolve()));
 }
 
 export async function buildSceneAsync(

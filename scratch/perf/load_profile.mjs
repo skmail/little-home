@@ -24,6 +24,7 @@ await cdp.send('Profiler.setSamplingInterval', { interval: 500 });
 await cdp.send('Profiler.start');
 await page.goto(`http://scene.local/?probe=1${query}`, { waitUntil: 'load' });
 await page.waitForFunction(() => window.__SCENE_READY__ === true, { timeout: 600000, polling: 200 });
+await page.waitForTimeout(+(process.env.AFTER_MS ?? 0));
 const { profile } = await cdp.send('Profiler.stop');
 await browser.close();
 const byId = new Map(profile.nodes.map((n) => [n.id, n]));
@@ -52,7 +53,24 @@ for (let i = 0; i < profile.samples.length; i++) {
   const sname = name(info.s[0]);
   self[sname] = (self[sname] ?? 0) + dt;
 }
+// Longest busy runs: consecutive samples that are not (idle)/(program), with the heaviest boot-level callee.
+const runs = [];
+let run = null;
+for (let i = 0; i < profile.samples.length; i++) {
+  const n = byId.get(profile.samples[i]);
+  const dt = (profile.timeDeltas[i + 1] ?? 0) / 1000;
+  const idle = n.callFrame.functionName === '(idle)' || n.callFrame.functionName === '(program)' || n.callFrame.functionName === '(garbage collector)' && false;
+  if (idle) { if (run) { runs.push(run); run = null; } continue; }
+  run ??= { ms: 0, fns: {} };
+  run.ms += dt;
+  const s = stackOf(profile.samples[i]);
+  const key = s.slice(-6).reverse().map((x) => x.callFrame.functionName || '(anon)').slice(1, 6).join(' > ');
+  run.fns[key] = (run.fns[key] ?? 0) + dt;
+}
+if (run) runs.push(run);
+runs.sort((a, b) => b.ms - a.ms);
+const runText = runs.slice(0, 6).map((r) => `${r.ms.toFixed(0)} ms\n` + Object.entries(r.fns).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k, v]) => `    ${v.toFixed(0).padStart(5)}  ${k}`).join('\n')).join('\n');
 const top = (o, k) => Object.entries(o).sort((a, b) => b[1] - a[1]).slice(0, k).map(([n, v]) => `${v.toFixed(0).padStart(6)} ms  ${n}`).join('\n');
-const out = `cpuRate ${cpuRate} ${query}\nboot-after-build ${phaseAll.boot.toFixed(0)} ms, inside buildSceneAsync ${phaseAll.build.toFixed(0)} ms\n\n-- direct callees of boot (after build) --\n${top(child, 25)}\n\n-- self time (after build) --\n${top(self, 25)}\n`;
+const out = `cpuRate ${cpuRate} ${query}\nboot-after-build ${phaseAll.boot.toFixed(0)} ms, inside buildSceneAsync ${phaseAll.build.toFixed(0)} ms\n\n-- direct callees of boot (after build) --\n${top(child, 25)}\n\n-- self time (after build) --\n${top(self, 25)}\n\n-- longest busy runs --\n${runText}\n`;
 fs.writeFileSync(path.join(ROOT, 'scratch/perf', `load_profile_${cpuRate}x${query.replace(/[^a-z]/gi, '_')}.txt`), out);
 console.log(out);
