@@ -1,0 +1,8 @@
+scene: train
+control: orbit
+camera: 7.931, 3.177, 6.751
+looking at: 2.612, 1.415, 4.383
+distance: 6.08
+fov: 24.5
+night: 0.00
+view: 2560x1288 @1x
