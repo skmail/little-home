@@ -16,6 +16,14 @@ Cantilevered board-formed concrete green-roof residence with panoramic curved gl
 
 ![Little Home Modern Edition — Moonlit Night](docs/screenshot-modern-night.png)
 
+### Train Edition (`?scene=train`)
+
+A sculpted steam train runs a continuous grand loop railway: across a high iron viaduct, through a mountain tunnel, over a river trestle and up through the spruce forest. Its chuffs, rail clacks, rod clank and whistle are synthesised in code and follow its motion; the cab windows glow at night. Walk the line in first person (`?scene=train&control=first`): the train stops for a walker close in front and moves on when the line is clear.
+
+![Little Home Train Edition — Daytime](docs/screenshot-train-day.png)
+
+![Little Home Train Edition — Moonlit Night](docs/screenshot-train-night.png)
+
 ---
 
 ## Highlights
