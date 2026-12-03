@@ -13,6 +13,9 @@ export const WIND_UNIFORMS = {
   uPlayerPos: { value: new THREE.Vector3(0, -100, 0) },
   uPlayerTrailPos: { value: new THREE.Vector3(0, -100, 0) },
   uPlayerVel: { value: new THREE.Vector3(0, 0, 0) }, // (vx, horizontalSpeed, vz)
+  // Last walking direction (x, z); length 0 before the first step, then 1. Kept while standing, so
+  // parted plants stay parted until the walker leaves them, not the moment it stops.
+  uPlayerHeading: { value: new THREE.Vector2(0, 0) },
   uPlayerActive: { value: 0.0 },
 };
 
@@ -61,6 +64,7 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
     shader.uniforms.uPlayerPos = WIND_UNIFORMS.uPlayerPos;
     shader.uniforms.uPlayerTrailPos = WIND_UNIFORMS.uPlayerTrailPos;
     shader.uniforms.uPlayerVel = WIND_UNIFORMS.uPlayerVel;
+    shader.uniforms.uPlayerHeading = WIND_UNIFORMS.uPlayerHeading;
     shader.uniforms.uPlayerActive = WIND_UNIFORMS.uPlayerActive;
     shader.uniforms.uWindAmp = { value: amp };
     shader.uniforms.uWindFlutter = { value: flutter };
@@ -82,6 +86,7 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
         uniform vec3 uPlayerPos;
         uniform vec3 uPlayerTrailPos;
         uniform vec3 uPlayerVel;
+        uniform vec2 uPlayerHeading;
         uniform float uPlayerActive;
         uniform float uWindAmp;
         uniform float uWindFlutter;
@@ -133,14 +138,15 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
             #endif
             vec3 relP = wPos0.xyz - instOrigin;
 
-            // The body is a segment from just ahead of the walker back to its lagging trail point.
-            // At eye height 0.5 the plants at the feet are out of view, so while moving the segment
-            // reaches 0.55 ahead: plants in front part sideways into a corridor you can see, stay
-            // parted along the wake, and close in as the trail catches up. uPlayerPos is damped and
-            // trails the feet by ~v/14 s, so it is also led by that lag.
-            float moving = smoothstep(0.15, 0.9, uPlayerVel.y);
-            vec2 heading = uPlayerVel.xz / max(uPlayerVel.y, 1e-4);
-            vec2 bodyA = uPlayerPos.xz + uPlayerVel.xz * 0.07 + heading * (0.55 * moving);
+            // The body is a segment from just ahead of the walker back to its trail point, which
+            // follows on a fixed leash of walked path (firstPerson.ts). At eye height 0.5 the plants
+            // at the feet are out of view, so the segment reaches 0.55 ahead along the last heading:
+            // plants in front part sideways into a corridor you can see. Heading and leash both hold
+            // while standing, so plants close only once the walker leaves them. uPlayerPos is damped
+            // and trails the feet by ~v/14 s, so it is also led by that lag.
+            float moving = length(uPlayerHeading);
+            vec2 heading = uPlayerHeading / max(moving, 1e-4);
+            vec2 bodyA = uPlayerPos.xz + uPlayerVel.xz * 0.07 + uPlayerHeading * 0.55;
             vec2 bodyAB = uPlayerTrailPos.xz - bodyA;
             float along = clamp(dot(wPos0.xz - bodyA, bodyAB) / max(dot(bodyAB, bodyAB), 1e-5), 0.0, 1.0);
             vec2 dBody = wPos0.xz - (bodyA + bodyAB * along);
@@ -165,9 +171,9 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
 
             float amt = wReach * wLevel * flex;
             if (amt > 0.0005) {
-              // While moving, push only sideways off the path. A forward part pushes a plant ahead
-              // away, then snaps it back toward the walker as the walker overtakes it. Standing
-              // still, the push stays radial. d/(r+eps) is continuous through r = 0: no flips.
+              // Push only sideways off the path. A forward part pushes a plant ahead away, then
+              // snaps it back toward the walker as the walker overtakes it. Before the first step
+              // the push is radial. d/(r+eps) is continuous through r = 0: no flips.
               vec2 dSide = dBody - heading * (dot(dBody, heading) * moving);
               vec2 dirVert = dSide / (length(dSide) + 0.03);
               // A per-vertex direction splits a plant that straddles the path (left half left,

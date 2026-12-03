@@ -68,6 +68,8 @@ const EYE_HEIGHT_STAND = 0.50;
 const EYE_HEIGHT_CROUCH = 0.30;
 const STEP_HEIGHT = 0.22;
 const WALK_SPEED = 1.45;
+// Walked distance behind the walker over which pushed foliage stays parted (was ~v / 3.2 s at walk speed).
+const FOLIAGE_WAKE_LENGTH = 0.45;
 const SPRINT_SPEED = 2.45;
 const CROUCH_SPEED = 0.78;
 const JUMP_SPEED = 2.65;
@@ -804,6 +806,7 @@ export function createFirstPersonController(
     WIND_UNIFORMS.uPlayerPos.value.set(feetPos.x, torsoY, feetPos.z);
     WIND_UNIFORMS.uPlayerTrailPos.value.set(feetPos.x, torsoY, feetPos.z);
     WIND_UNIFORMS.uPlayerVel.value.set(0, 0, 0);
+    WIND_UNIFORMS.uPlayerHeading.value.set(0, 0);
     prevFeetPos.copy(feetPos);
     smoothVel.set(0, 0, 0);
     foliageSensor.sample(feetPos.x, torsoY, feetPos.z, foliageContact);
@@ -1062,9 +1065,25 @@ export function createFirstPersonController(
     pNow.x += (feetPos.x - pNow.x) * primaryLerp;
     pNow.y += (torsoY - pNow.y) * primaryLerp;
     pNow.z += (feetPos.z - pNow.z) * primaryLerp;
-    const trailLerp = 1 - Math.exp(-safeDt * 3.2);
-    WIND_UNIFORMS.uPlayerTrailPos.value.lerp(pNow, trailLerp);
+    // The wake trails on a leash of walked path, not of time: standing still never releases the
+    // plants behind you; they close once you have walked FOLIAGE_WAKE_LENGTH past them.
+    const trail = WIND_UNIFORMS.uPlayerTrailPos.value;
+    const tdx = trail.x - pNow.x;
+    const tdz = trail.z - pNow.z;
+    const tLen = Math.hypot(tdx, tdz);
+    if (tLen > FOLIAGE_WAKE_LENGTH) {
+      trail.x = pNow.x + (tdx * FOLIAGE_WAKE_LENGTH) / tLen;
+      trail.z = pNow.z + (tdz * FOLIAGE_WAKE_LENGTH) / tLen;
+    }
+    trail.y = pNow.y;
     WIND_UNIFORMS.uPlayerVel.value.set(smoothVel.x, horizSpeed, smoothVel.z);
+    // Heading turns toward the walking direction only while walking and holds when you stop.
+    if (horizSpeed > 0.2) {
+      const heading = WIND_UNIFORMS.uPlayerHeading.value;
+      const headLerp = 1 - Math.exp(-safeDt * 8.0);
+      heading.x += (smoothVel.x / horizSpeed - heading.x) * headLerp;
+      heading.y += (smoothVel.z / horizSpeed - heading.y) * headLerp;
+    }
 
     foliageSensor.sample(feetPos.x, torsoY, feetPos.z, foliageContact);
     foliageContact.speed = horizSpeed;
@@ -1141,6 +1160,7 @@ export function createFirstPersonController(
       WIND_UNIFORMS.uPlayerPos.value.set(0, -100, 0);
       WIND_UNIFORMS.uPlayerTrailPos.value.set(0, -100, 0);
       WIND_UNIFORMS.uPlayerVel.value.set(0, 0, 0);
+      WIND_UNIFORMS.uPlayerHeading.value.set(0, 0);
       document.removeEventListener('pointerlockchange', onPointerLockChange);
       window.removeEventListener('mousemove', onMouseMove);
       domElement.removeEventListener('pointerdown', onPointerDown);
