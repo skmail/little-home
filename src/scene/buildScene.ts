@@ -117,6 +117,45 @@ export interface BuildSceneOptions {
   variant?: SceneVariant;
 }
 
+/** Single source of truth for daytime lighting presets across initial assembly and live Day<->Night transitions. */
+function getDayLightPreset(variant: SceneVariant) {
+  if (variant === 'train') {
+    return {
+      keyColor: 0xffe0ad,
+      keyIntensity: 5.35,
+      keyPosition: [16.4, 15.2, -2.6] as [number, number, number],
+      hemiSky: 0x9ab8d4,
+      hemiGround: 0x262118,
+      hemiIntensity: 0.32,
+      fillColor: 0x98b6d2,
+      fillIntensity: 0.42,
+      fillPosition: [-10.5, 7.2, 14.5] as [number, number, number],
+      bounceColor: 0xffd09c,
+      bounceIntensity: 0.0,
+      bouncePosition: [9.0, 3.2, 13.5] as [number, number, number],
+      envIntensity: 0.20,
+    };
+  }
+  if (variant === 'modern') {
+    return {
+      keyColor: 0xffe2b4,
+      keyIntensity: 5.8,
+      keyPosition: [16.4, 15.4, -2.4] as [number, number, number],
+      hemiSky: 0x9ec0de,
+      hemiGround: 0x16170f,
+      hemiIntensity: 0.31,
+      fillColor: 0x9ab8d8,
+      fillIntensity: 0.44,
+      fillPosition: [-10.5, 7.2, 14.5] as [number, number, number],
+      bounceColor: 0xffd6a6,
+      bounceIntensity: 0.38,
+      bouncePosition: [9.0, 3.2, 13.5] as [number, number, number],
+      envIntensity: 0.19,
+    };
+  }
+  return SCENE_PARAMS.lights;
+}
+
 function nextPaintFrame(): Promise<void> {
   return new Promise((resolve) => requestAnimationFrame(() => resolve()));
 }
@@ -185,39 +224,7 @@ async function assembleBuiltScene(
   camera.position.set(...SCENE_PARAMS.camera.position);
   camera.lookAt(...SCENE_PARAMS.camera.target);
 
-  const L = isTrain
-    ? {
-        keyColor: 0xffe0ad,
-        keyIntensity: 5.35,
-        keyPosition: [16.4, 15.2, -2.6] as [number, number, number],
-        hemiSky: 0x9ab8d4,
-        hemiGround: 0x262118,
-        hemiIntensity: 0.32,
-        fillColor: 0x98b6d2,
-        fillIntensity: 0.42,
-        fillPosition: [-10.5, 7.2, 14.5] as [number, number, number],
-        bounceColor: 0xffd09c,
-        bounceIntensity: 0.0,
-        bouncePosition: [9.0, 3.2, 13.5] as [number, number, number],
-        envIntensity: 0.20,
-      }
-    : isModern
-      ? {
-          keyColor: 0xffe2b4,
-          keyIntensity: 5.8,
-          keyPosition: [16.4, 15.4, -2.4] as [number, number, number],
-          hemiSky: 0x9ec0de,
-          hemiGround: 0x16170f,
-          hemiIntensity: 0.31,
-          fillColor: 0x9ab8d8,
-          fillIntensity: 0.44,
-          fillPosition: [-10.5, 7.2, 14.5] as [number, number, number],
-          bounceColor: 0xffd6a6,
-          bounceIntensity: 0.38,
-          bouncePosition: [9.0, 3.2, 13.5] as [number, number, number],
-          envIntensity: 0.19,
-        }
-      : SCENE_PARAMS.lights;
+  const L = getDayLightPreset(variant);
   scene.environmentIntensity = L.envIntensity;
   const hemi = new THREE.HemisphereLight(L.hemiSky, L.hemiGround, L.hemiIntensity);
   scene.add(hemi);
@@ -363,7 +370,7 @@ async function assembleBuiltScene(
     life,
     farmyard,
     disposables,
-    isModern: isNonClassic,
+    variant,
   });
 }
 
@@ -395,39 +402,7 @@ function assembleBuiltSceneSync(
   camera.position.set(...SCENE_PARAMS.camera.position);
   camera.lookAt(...SCENE_PARAMS.camera.target);
 
-  const L = isTrain
-    ? {
-        keyColor: 0xffe0ad,
-        keyIntensity: 5.35,
-        keyPosition: [16.4, 15.2, -2.6] as [number, number, number],
-        hemiSky: 0x9ab8d4,
-        hemiGround: 0x262118,
-        hemiIntensity: 0.32,
-        fillColor: 0x98b6d2,
-        fillIntensity: 0.42,
-        fillPosition: [-10.5, 7.2, 14.5] as [number, number, number],
-        bounceColor: 0xffd09c,
-        bounceIntensity: 0.0,
-        bouncePosition: [9.0, 3.2, 13.5] as [number, number, number],
-        envIntensity: 0.20,
-      }
-    : isModern
-      ? {
-          keyColor: 0xffe2b4,
-          keyIntensity: 5.8,
-          keyPosition: [16.4, 15.4, -2.4] as [number, number, number],
-          hemiSky: 0x9ec0de,
-          hemiGround: 0x16170f,
-          hemiIntensity: 0.31,
-          fillColor: 0x9ab8d8,
-          fillIntensity: 0.44,
-          fillPosition: [-10.5, 7.2, 14.5] as [number, number, number],
-          bounceColor: 0xffd6a6,
-          bounceIntensity: 0.38,
-          bouncePosition: [9.0, 3.2, 13.5] as [number, number, number],
-          envIntensity: 0.19,
-        }
-      : SCENE_PARAMS.lights;
+  const L = getDayLightPreset(variant);
   scene.environmentIntensity = L.envIntensity;
   const hemi = new THREE.HemisphereLight(L.hemiSky, L.hemiGround, L.hemiIntensity);
   scene.add(hemi);
@@ -539,7 +514,7 @@ function assembleBuiltSceneSync(
     life,
     farmyard,
     disposables,
-    isModern: isNonClassic,
+    variant,
   });
 }
 
@@ -562,7 +537,7 @@ function createLightingController(parts: {
   life: ReturnType<typeof buildLifeAndAtmosphere>;
   farmyard: ReturnType<typeof buildFarmyardAnimals>;
   disposables: Array<{ dispose: () => void }>;
-  isModern: boolean;
+  variant: SceneVariant;
 }): BuiltScene {
   const {
     scene,
@@ -583,25 +558,10 @@ function createLightingController(parts: {
     life,
     farmyard,
     disposables,
-    isModern,
+    variant,
   } = parts;
-  const L = isModern
-    ? {
-        keyColor: 0xffe2b4,
-        keyIntensity: 5.8,
-        keyPosition: [16.4, 15.4, -2.4] as [number, number, number],
-        hemiSky: 0x9ec0de,
-        hemiGround: 0x16170f,
-        hemiIntensity: 0.31,
-        fillColor: 0x9ab8d8,
-        fillIntensity: 0.44,
-        fillPosition: [-10.5, 7.2, 14.5] as [number, number, number],
-        bounceColor: 0xffd6a6,
-        bounceIntensity: 0.38,
-        bouncePosition: [9.0, 3.2, 13.5] as [number, number, number],
-        envIntensity: 0.19,
-      }
-    : SCENE_PARAMS.lights;
+  const isModern = variant !== 'classic';
+  const L = getDayLightPreset(variant);
 
   // =========================================================================
   // CINEMA EASED DAY <-> SUNSET <-> MOONLIT NIGHT LIGHTING CONTROLLER
@@ -728,8 +688,14 @@ function createLightingController(parts: {
     update: (time: number, dt: number) => {
       if (!isCapture) {
         WIND_UNIFORMS.uWindTime.value = time;
-        // Organic gentle breathing wind gust envelope (0.72 .. 1.32)
-        WIND_UNIFORMS.uWindStrength.value = 0.95 + 0.25 * Math.sin(time * 0.42) + 0.12 * Math.sin(time * 1.13);
+        // Living alpine valley wind: serene calm lulls -> rising breeze -> dramatic sweeping gusts -> elastic recoil!
+        const gustWave = 0.5 + 0.5 * Math.sin(time * 0.46 + 0.6 * Math.sin(time * 0.19));
+        const gustSurge = Math.pow(gustWave, 2.15) * (0.68 + 0.32 * (0.5 + 0.5 * Math.sin(time * 1.08 + 1.1)));
+        WIND_UNIFORMS.uWindGust.value = gustSurge;
+        WIND_UNIFORMS.uWindStrength.value = 0.52 + 0.34 * (0.5 + 0.5 * Math.sin(time * 0.27)) + 0.78 * gustSurge;
+        // Gently meandering valley wind direction (+/- 18 deg organic veer, zero allocations!)
+        const windAng = 0.57 + 0.22 * Math.sin(time * 0.16) + 0.10 * Math.sin(time * 0.33 + 1.4);
+        WIND_UNIFORMS.uWindDir.value.set(Math.cos(windAng), Math.sin(windAng));
 
         // Smoothly advance eased Day <-> Night transition
         const prevP = nightProgress;

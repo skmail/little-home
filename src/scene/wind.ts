@@ -9,6 +9,8 @@ export const WIND_UNIFORMS = {
   uWindTime: { value: 0 },
   uWindDir: { value: new THREE.Vector2(0.84, 0.54).normalize() },
   uWindStrength: { value: 1.0 },
+  // Instantaneous valley gust surge (0 calm lull .. 1 sweeping gust front)
+  uWindGust: { value: 0.35 },
   // First-person walker foliage push-away interaction (inactive uPlayerActive=0 in orbit mode!)
   uPlayerPos: { value: new THREE.Vector3(0, -100, 0) },
   uPlayerTrailPos: { value: new THREE.Vector3(0, -100, 0) },
@@ -71,6 +73,7 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
     shader.uniforms.uWindTime = WIND_UNIFORMS.uWindTime;
     shader.uniforms.uWindDir = WIND_UNIFORMS.uWindDir;
     shader.uniforms.uWindStrength = WIND_UNIFORMS.uWindStrength;
+    shader.uniforms.uWindGust = WIND_UNIFORMS.uWindGust;
     shader.uniforms.uPlayerPos = WIND_UNIFORMS.uPlayerPos;
     shader.uniforms.uPlayerTrailPos = WIND_UNIFORMS.uPlayerTrailPos;
     shader.uniforms.uPlayerVel = WIND_UNIFORMS.uPlayerVel;
@@ -94,6 +97,7 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
         uniform float uWindTime;
         uniform vec2 uWindDir;
         uniform float uWindStrength;
+        uniform float uWindGust;
         uniform vec3 uPlayerPos;
         uniform vec3 uPlayerTrailPos;
         uniform vec3 uPlayerVel;
@@ -110,39 +114,92 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
         #ifdef USE_INSTANCING
           // Per-plant push spring state from foliageSprings.ts: (tiltX, tiltZ, motion 0..1).
           attribute vec3 aPushTilt;
-        #endif`
+        #endif
+        // 2D rolling turbulent gust cell field (replaces rigid 1D planar sine stripe -> organic valley gusts!)
+        // Returns vec3(gustEnvelope 0..1, crossEddy -1..1, recoilWave -1..1)
+        vec3 evalAlpineWind2D(vec2 xz, vec2 dir, vec2 perp, float t, float seed) {
+          float along = dot(xz, dir);
+          float across = dot(xz, perp);
+          float fMod = 0.90 + 0.22 * seed;
+          // Primary sweeping gust cells (2D rolling patches traveling downwind with cross-wind undulation!)
+          float p1 = along * 0.44 - t * 1.48 + sin(across * 0.38 - t * 0.42) * 1.15;
+          float c1 = cos(across * 0.52 + sin(along * 0.24 - t * 0.35) * 0.85);
+          float p2 = along * 0.86 - t * 2.32 + across * 0.31 + 1.7;
+          float raw = 0.62 * sin(p1) * (0.68 + 0.32 * c1) + 0.38 * sin(p2);
+          float env = clamp(0.5 + 0.5 * raw, 0.0, 1.0);
+          float sharp = env * env * (3.0 - 2.0 * env);
+          // Cross-wind vortex eddy & secondary elastic branch recoil
+          float eddy = sin(along * 0.72 + across * 0.95 - t * (1.85 * fMod) + seed * 6.283) * 0.65
+                     + cos(across * 1.35 - t * (2.45 * fMod) + seed * 4.1) * 0.35;
+          float recoil = sin(t * (2.65 * fMod) - along * 0.65 + seed * 6.283);
+          return vec3(sharp, eddy, recoil);
+        }`
+      )
+      .replace(
+        '#include <beginnormal_vertex>',
+        `#include <beginnormal_vertex>
+        // Evaluate 2D rolling gust field, height weight & inverse basis ONCE per vertex and share with begin_vertex!
+        vec4 wPos0 = vec4(position, 1.0);
+        vec3 instRootW = vec3(0.0);
+        float instSeed = 0.5;
+        #ifdef USE_INSTANCING
+          wPos0 = instanceMatrix * wPos0;
+          instRootW = (modelMatrix * instanceMatrix * vec4(0.0, uWindAnchorY, 0.0, 1.0)).xyz;
+          instSeed = fract(sin(dot(instanceMatrix[3].xyz, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+          mat3 windInvBasis = inverse(mat3(modelMatrix) * mat3(instanceMatrix));
+        #else
+          instRootW = (modelMatrix * vec4(0.0, uWindAnchorY, 0.0, 1.0)).xyz;
+          mat3 windInvBasis = inverse(mat3(modelMatrix));
+        #endif
+        wPos0 = modelMatrix * wPos0;
+
+        float hWeight;
+        float pushPivot;
+        if (uWindCanopy > 0.5) {
+          hWeight = clamp((wPos0.y - 0.65) * 0.42, 0.14, 1.25);
+          pushPivot = 1.0;
+        } else {
+          float hNorm = clamp((position.y - uWindAnchorY) / max(0.01, uWindHeightSpan), 0.0, 1.25);
+          hWeight = hNorm * hNorm;
+          pushPivot = clamp(hNorm, 0.0, 1.35);
+        }
+
+        vec2 windPerp = vec2(-uWindDir.y, uWindDir.x);
+        vec2 gustSampleXZ = uWindCanopy > 0.5 ? wPos0.xz : instRootW.xz;
+        vec3 wf = evalAlpineWind2D(gustSampleXZ, uWindDir, windPerp, uWindTime, instSeed);
+        float localGust = clamp(wf.x * (0.65 + 0.55 * uWindGust), 0.0, 1.40);
+        float windScaleW = uWindAmp * uWindStrength * hWeight;
+
+        // Rolling sunlight shimmer waves: tilt foliage normals subtly with each passing gust front!
+        {
+          float normTilt = (0.18 + 0.88 * localGust) * windScaleW * 3.4;
+          vec2 tiltXZ = uWindDir * normTilt + windPerp * (wf.y * windScaleW * 1.4);
+          objectNormal = normalize(objectNormal + windInvBasis * vec3(tiltXZ.x, 0.0, tiltXZ.y) * 0.48);
+        }`
       )
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
         {
-          // Compute coherent world position of this instance/vertex for sweeping gust waves
-          vec4 wPos0 = vec4(transformed, 1.0);
-          #ifdef USE_INSTANCING
-            wPos0 = instanceMatrix * wPos0;
-          #endif
-          wPos0 = modelMatrix * wPos0;
+          float stiffVar = 0.84 + 0.32 * instSeed;
 
-          float hWeight;
-          float pushPivot;
-          if (uWindCanopy > 0.5) {
-            // Canopies & tree whorls sway smoothly proportional to elevation above meadow floor!
-            hWeight = clamp((wPos0.y - 0.65) * 0.42, 0.14, 1.25);
-            pushPivot = 1.0;
-          } else {
-            // Rooted plants (grass, ferns, flowers, trunks): strictly 0 at base, quadratic bend to tip!
-            float hNorm = clamp((position.y - uWindAnchorY) / max(0.01, uWindHeightSpan), 0.0, 1.25);
-            hWeight = hNorm * hNorm;
-            pushPivot = clamp(hNorm, 0.0, 1.35);
-          }
+          // Tier 1: Asymmetric downwind lean + sweeping 2D gust surge + elastic stem recoil (no metronome swing!)
+          float mainBend = (0.20 + 0.98 * localGust + 0.16 * wf.z * (0.35 + 0.65 * localGust)) * stiffVar;
+          // Tier 2: Elliptical 3D cross-wind eddy whip (natural figure-8 bough & reed sway)
+          float crossWhip = wf.y * (0.26 + 0.48 * localGust) * stiffVar;
+          // Tier 3: Gust-coupled high-frequency leaf/petal edge flutter (serene in lulls, lively shimmer in gusts!)
+          float flutFreq = (4.2 * uWindFlutter) * (0.90 + 0.20 * instSeed);
+          float flutPhase = uWindTime * flutFreq + dot(wPos0.xyz, vec3(5.3, 3.1, 4.7));
+          float leafFlutter = (sin(flutPhase) * 0.62 + cos(flutPhase * 1.47 + 1.2) * 0.38)
+                            * (0.14 + 0.42 * localGust) * min(uWindFlutter, 1.6);
 
-          float phase = dot(wPos0.xz, uWindDir) * 0.52 - uWindTime * 1.75;
-          float gust = 0.65 * sin(phase) + 0.35 * sin(phase * 1.85 + 1.3);
-          float detail = sin(uWindTime * (3.8 * uWindFlutter) + wPos0.x * 4.7 + wPos0.z * 3.9 + wPos0.y * 2.1) * 0.28;
-
-          float sway = (gust + detail) * uWindAmp * uWindStrength * hWeight;
-          vec2 windOffset = uWindDir * sway + vec2(-uWindDir.y, uWindDir.x) * (detail * uWindAmp * 0.42 * hWeight);
-          vec3 worldDelta = vec3(windOffset.x, -abs(sway) * 0.16, windOffset.y);
+          vec2 windOffset = uWindDir * ((mainBend + leafFlutter * 0.55) * windScaleW)
+                          + windPerp * ((crossWhip + leafFlutter * 0.72) * windScaleW);
+          // Arc-length conserving downward bend drop (real bending stems arc down instead of stretching!)
+          float horizSq = dot(windOffset, windOffset);
+          float bendDrop = -min(horizSq * 0.65 / max(0.18, uWindHeightSpan), length(windOffset) * 0.38);
+          float flutterLift = leafFlutter * windScaleW * 0.18 * (uWindCanopy > 0.5 ? 1.0 : 0.45);
+          vec3 worldDelta = vec3(windOffset.x, bendDrop + flutterLift, windOffset.y);
 
           // First-person walker foliage push.
           // Plants (grass, flowers, ferns, bush sprigs, ivy) tilt rigidly about their root by a
@@ -216,13 +273,8 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
           }
           #endif
 
-          // Convert world wind + push delta cleanly back into local space (exact even under non-uniform scale!)
-          #ifdef USE_INSTANCING
-            mat3 worldBasis = mat3(modelMatrix) * mat3(instanceMatrix);
-            transformed += inverse(worldBasis) * worldDelta;
-          #else
-            transformed += inverse(mat3(modelMatrix)) * worldDelta;
-          #endif
+          // Convert world wind + push delta cleanly back into local space (reuses pre-computed windInvBasis -> 0 extra inverse()!)
+          transformed += windInvBasis * worldDelta;
         }`
       );
 
@@ -240,15 +292,30 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
         // Botanical specular control: diffuses harsh white GGX forward-angle glare when orbiting behind trees toward the sun!
         reflectedLight.directSpecular *= uFoliageSpec;
         reflectedLight.indirectSpecular *= mix(0.24, 1.0, uFoliageSpec);` : ''}
-        // Subtle sunlit chlorophyll subsurface translucency (warm golden-green glow through thin leaves & ferns!)
+        // Sun-view backlit chlorophyll subsurface translucency + soft wrap scatter through thin leaves, ferns & petals!
         if (uFoliageSSS > 0.001) {
           float sunLum = dot(reflectedLight.directDiffuse, vec3(0.30, 0.58, 0.12));
-          vec3 sssTint = diffuseColor.rgb * vec3(1.18, 1.32, 0.42);
-          reflectedLight.directDiffuse += sssTint * (0.28 + 0.72 * smoothstep(0.02, 0.45, sunLum)) * uFoliageSSS;
+          vec3 sssTint = diffuseColor.rgb * vec3(1.22, 1.38, 0.44);
+          float sssTerm = 0.22 + 0.58 * smoothstep(0.02, 0.45, sunLum);
+          #if NUM_DIR_LIGHTS > 0
+            vec3 sunDirV = directionalLights[0].direction;
+            float backView = pow(clamp(dot(geometryViewDir, -sunDirV), 0.0, 1.0), 2.8);
+            float wrapBack = clamp((-dot(geometryNormal, sunDirV) + 0.45) / 1.45, 0.0, 1.0);
+            float rimScatter = pow(1.0 - abs(dot(geometryNormal, geometryViewDir)), 2.2) * 0.32;
+            vec3 sunLightTint = directionalLights[0].color * 0.28;
+            reflectedLight.directDiffuse += sssTint * (sssTerm + (backView * 0.95 + wrapBack * 0.35 + rimScatter) * sunLightTint) * uFoliageSSS;
+            // Subtle tactile waxy botanical cuticle highlight + soft grazing leaf sheen so 3D curved blades feel alive!
+            vec3 halfV = normalize(sunDirV + geometryViewDir);
+            float cuticleGlint = pow(clamp(dot(geometryNormal, halfV), 0.0, 1.0), 18.0) * 0.16;
+            float fresnelSheen = pow(1.0 - clamp(abs(dot(geometryNormal, geometryViewDir)), 0.0, 1.0), 3.2) * 0.11;
+            reflectedLight.directSpecular += directionalLights[0].color * (cuticleGlint + fresnelSheen) * uFoliageSSS * 0.85;
+          #else
+            reflectedLight.directDiffuse += sssTint * sssTerm * uFoliageSSS;
+          #endif
         }`
       );
   };
   // All parameters are shader uniforms -> share ONE compiled GPU program per material class!
-  mat.customProgramCacheKey = () => (isStandard ? 'wind_std_v10' : 'wind_lambert_v10');
+  mat.customProgramCacheKey = () => (isStandard ? 'wind_std_v13' : 'wind_lambert_v13');
   return mat;
 }

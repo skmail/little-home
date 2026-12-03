@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mulberry32 } from './noise';
+import { WIND_UNIFORMS } from './wind';
 
 // Every free particle in the scene, in one draw call: splash droplets at the falls, the boulders and the
 // wheel pit, slow mist over the falls, pollen motes in the light, and a few leaves that fall in the forest.
@@ -45,7 +46,14 @@ export function createParticleField(): ParticleField {
   const vel: number[] = [];
   const lifeData: number[] = []; // phase, life (s), size (world units), kind
   const tint: number[] = []; // linear rgb, alpha
-  const uniforms = { uTime: { value: 0 }, uNight: { value: 0 }, uView: { value: new THREE.Vector2(1376, 768) } };
+  const uniforms = {
+    uTime: { value: 0 },
+    uNight: { value: 0 },
+    uView: { value: new THREE.Vector2(1376, 768) },
+    uWindDir: WIND_UNIFORMS.uWindDir,
+    uWindStrength: WIND_UNIFORMS.uWindStrength,
+    uWindGust: WIND_UNIFORMS.uWindGust,
+  };
 
   const push = (
     x: number, y: number, z: number,
@@ -163,6 +171,9 @@ export function createParticleField(): ParticleField {
           uniform float uTime;
           uniform float uNight;
           uniform vec2 uView;
+          uniform vec2 uWindDir;
+          uniform float uWindStrength;
+          uniform float uWindGust;
           attribute vec3 aVel;
           attribute vec4 aLife;
           attribute vec4 aTint;
@@ -201,10 +212,22 @@ export function createParticleField(): ParticleField {
               fade = nightVis * pulse;
               grow = 0.72 + 0.38 * pulse;
             } else {
-              // Mist, dust and leaves sway slowly about their path.
-              float sway = kind < 1.5 ? 0.05 : (kind < 2.5 ? 0.12 : 0.2);
-              p.x += sin(tau * 0.9 + ph) * sway;
-              p.z += cos(tau * 0.7 + ph * 1.7) * sway;
+              // Mist, pollen motes & falling forest leaves ride the live 2D valley breeze & spiral in gusts!
+              vec2 wDir = normalize(uWindDir);
+              vec2 wPerp = vec2(-wDir.y, wDir.x);
+              float wDrift = kind < 1.5 ? 0.045 : (kind < 2.5 ? 0.085 : 0.195);
+              float gustFactor = 0.55 + 0.65 * uWindStrength + 0.45 * uWindGust;
+              // Coherent downwind travel + helical swirling flutter around the wind axis
+              vec2 windPush = wDir * (tau * wDrift * gustFactor);
+              float swirl = kind < 1.5 ? 0.05 : (kind < 2.5 ? 0.14 : 0.28);
+              float swirlRate = kind > 2.5 ? (1.25 + 0.55 * uWindGust) : 0.85;
+              vec2 helix = wPerp * (sin(tau * swirlRate + ph) * swirl)
+                         + wDir  * (cos(tau * (swirlRate * 0.78) + ph * 1.6) * swirl * 0.55);
+              p.xz += windPush + helix;
+              // Falling leaves catch subtle updraft thermals during strong gusts!
+              if (kind > 2.5) {
+                p.y += sin(tau * 1.8 + ph * 1.3) * (0.045 + 0.055 * uWindGust);
+              }
               fade = sin(age * 3.14159265);
               if (kind < 1.5) grow = 1.0 + age * 1.3;
               // Dust glints as it turns in the light (period about 4 s).
@@ -241,7 +264,7 @@ export function createParticleField(): ParticleField {
             gl_PointSize = held + streak;
             vTint = vec4(aTint.rgb, alpha);
             vKind = kind;
-            vSpin = tau * 1.7 + ph;
+            vSpin = tau * (1.7 + (kind > 2.5 ? 1.4 * uWindGust : 0.0)) + ph;
             vDir = vec2(dir.x, -dir.y); // gl_PointCoord runs down the screen
             vShape = vec3(held + streak, held * 0.5, streak * 0.5);
             vSeed = vec2(ph, age);
