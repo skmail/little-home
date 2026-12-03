@@ -38,14 +38,27 @@ import { FullScreenQuad, Pass } from 'three/examples/jsm/postprocessing/Pass.js'
 //
 // While the camera moves, the blur eases off to a third and comes back when the camera rests.
 
-const HEX_AXIS_TAPS = 5;
-const NEAR_AXIS_TAPS = 3;
+// Taps per hex axis: one per TAP_SPACING blur texels of the radius, within these limits. A fixed
+// count left gaps of 4+ texels in a large blur, seen as copies of the image, and wasted taps on
+// a small one.
+const FAR_TAPS_MIN = 3;
+const FAR_TAPS_MAX = 12;
+const NEAR_TAPS_MIN = 3;
+const NEAR_TAPS_MAX = 8;
+const TAP_SPACING = 1.5;
+// The blur buffers, as a share of the canvas, and their widest size. At 360 px, one blur texel
+// was 6 screen pixels on a Retina canvas, and the composite shows the full blur from a radius of
+// 6 pixels: a small blur was a 6x upscale and read as pixelated.
+const BLUR_SCALE = 0.5;
+const BLUR_MAX_WIDTH = 1024;
 // A depth past this is sky, not a surface the lens can hold (the far side of the table is nearer).
 const FOCUS_MAX = 46.0;
-// The subject zone: the middle of the frame, this far from the centre on each axis (in uv),
-// read on a ZONE_GRID x ZONE_GRID grid.
-const ZONE_HALF = 0.18;
-const ZONE_GRID = 5;
+// The subject zone: most of the frame, this far from the centre on each axis (in uv), read on a
+// ZONE_GRID x ZONE_GRID grid. The eye goes over the whole picture, not only its middle: with a
+// small zone, the flowers in front and the forest behind the subject blurred while the viewer
+// looked at them.
+const ZONE_HALF = 0.36;
+const ZONE_GRID = 7;
 // Two neighbours in the sorted zone depths belong to two clusters when the farther one is this
 // many times the nearer one. A continuous surface on the grid stays under it; a bush at the lens
 // in front of a house is far over it.
@@ -78,7 +91,8 @@ const BAND_ROLL = 0.15;
 // The lens takes the reach the subject needs, between these limits. A flat subject gets the
 // least; the most is what the lens can hold in the overview and in the closest view.
 const REACH_MIN = 0.08;
-const REACH_MAX_WIDE = 0.15;
+// In the overview the whole plate is the subject: the lens holds it from front to back.
+const REACH_MAX_WIDE = 0.6;
 const REACH_MAX_CLOSE = 0.5;
 // The focal distance, as a share of the hero distance, at which a view counts as closest, and
 // from which it counts as an overview.
@@ -554,9 +568,11 @@ export class LensBlurPass extends Pass {
           vec3 sumCol = vec3(0.0);
           float sumW = 0.0;
 
-          for (int i = 0; i < ${HEX_AXIS_TAPS}; i++) {
-            // Strictly interior cell centers (0.5..11.5)/12 -> ZERO central spoke overlap across the 3 rhombi!
-            float frac = (float(i) + 0.5) / float(${HEX_AXIS_TAPS});
+          float taps = clamp(ceil(farCoc / (uTexel.y * ${TAP_SPACING.toFixed(2)})), ${FAR_TAPS_MIN.toFixed(1)}, ${FAR_TAPS_MAX.toFixed(1)});
+          for (int i = 0; i < ${FAR_TAPS_MAX}; i++) {
+            if (float(i) >= taps) break;
+            // Cell centres, so no spoke overlaps across the 3 rhombi
+            float frac = (float(i) + 0.5) / taps;
             float dist = frac * farCoc;
             vec2 uv = clamp(vUv + axisStep * dist, vec2(0.001), vec2(0.999));
             vec4 tap = texture2D(tSrc, uv);
@@ -610,8 +626,10 @@ export class LensBlurPass extends Pass {
           float sumW = 0.0;
           float covSum = 0.0;
 
-          for (int i = 0; i < ${NEAR_AXIS_TAPS}; i++) {
-            float frac = (float(i) + 0.5) / float(${NEAR_AXIS_TAPS});
+          float taps = clamp(ceil(uNearRadius / (uTexel.y * ${TAP_SPACING.toFixed(2)})), ${NEAR_TAPS_MIN.toFixed(1)}, ${NEAR_TAPS_MAX.toFixed(1)});
+          for (int i = 0; i < ${NEAR_TAPS_MAX}; i++) {
+            if (float(i) >= taps) break;
+            float frac = (float(i) + 0.5) / taps;
             float dist = frac * uNearRadius;
             vec2 uv = clamp(vUv + axisStep * dist, vec2(0.001), vec2(0.999));
             vec4 tap = texture2D(tSrc, uv);
@@ -635,7 +653,7 @@ export class LensBlurPass extends Pass {
 
           vec3 col = sumW > 1e-4 ? (sumCol / sumW) : vec3(0.0);
           // True normalized 1D coverage fraction (0..1) -> seamless translucent edge feathering in hexCombine!
-          float covFrac = clamp(covSum / float(${NEAR_AXIS_TAPS}), 0.0, 1.0);
+          float covFrac = clamp(covSum / taps, 0.0, 1.0);
           gl_FragColor = vec4(col, covFrac);
         }
       `,
@@ -670,8 +688,10 @@ export class LensBlurPass extends Pass {
           vec2 axisStep = vec2(dir.x * aspectInv, dir.y);
           vec3 sumCol = vec3(0.0);
           float sumW = 0.0;
-          for (int i = 0; i < ${HEX_AXIS_TAPS}; i++) {
-            float frac = (float(i) + 0.5) / float(${HEX_AXIS_TAPS});
+          float taps = clamp(ceil(farCoc / (uTexel.y * ${TAP_SPACING.toFixed(2)})), ${FAR_TAPS_MIN.toFixed(1)}, ${FAR_TAPS_MAX.toFixed(1)});
+          for (int i = 0; i < ${FAR_TAPS_MAX}; i++) {
+            if (float(i) >= taps) break;
+            float frac = (float(i) + 0.5) / taps;
             float dist = frac * farCoc;
             vec2 uv = clamp(vUv + axisStep * dist, vec2(0.001), vec2(0.999));
             vec4 tap = texture2D(tAxis, uv);
@@ -696,8 +716,10 @@ export class LensBlurPass extends Pass {
           vec3 sumCol = vec3(0.0);
           float sumW = 0.0;
           float cov = 0.0;
-          for (int i = 0; i < ${NEAR_AXIS_TAPS}; i++) {
-            float frac = (float(i) + 0.5) / float(${NEAR_AXIS_TAPS});
+          float taps = clamp(ceil(uNearRadius / (uTexel.y * ${TAP_SPACING.toFixed(2)})), ${NEAR_TAPS_MIN.toFixed(1)}, ${NEAR_TAPS_MAX.toFixed(1)});
+          for (int i = 0; i < ${NEAR_TAPS_MAX}; i++) {
+            if (float(i) >= taps) break;
+            float frac = (float(i) + 0.5) / taps;
             float dist = frac * uNearRadius;
             vec2 uv = clamp(vUv + axisStep * dist, vec2(0.001), vec2(0.999));
             vec4 tap = texture2D(tAxis, uv);
@@ -712,7 +734,7 @@ export class LensBlurPass extends Pass {
             sumW += weight;
             cov += w;
           }
-          covOut = cov / float(${NEAR_AXIS_TAPS});
+          covOut = cov / taps;
           return vec4(sumCol, sumW);
         }
 
@@ -807,8 +829,7 @@ export class LensBlurPass extends Pass {
   }
 
   override setSize(width: number, height: number): void {
-    // Cap low-frequency bokeh buffers at <= 360px wide (~52% less DoF fill-rate across 6 HalfFloat passes, silky hex bokeh!)
-    const scale = Math.min(0.35, 360 / Math.max(1, width));
+    const scale = Math.min(BLUR_SCALE, BLUR_MAX_WIDTH / Math.max(1, width));
     const w = Math.max(1, Math.floor(width * scale));
     const h = Math.max(1, Math.floor(height * scale));
     const nw = Math.max(1, Math.floor(w * 0.65));
