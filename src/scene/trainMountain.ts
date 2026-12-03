@@ -431,7 +431,7 @@ export function buildTrainMountain(
   const rOut = trackSys.tunnelRearPortal.tangent.clone().setY(0).normalize();
   const rRight = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), rOut).normalize();
 
-  /** Clean local-frame portal-front clearance SDF: keeps rock 100% behind localZ <= +0.04 on BOTH portals! */
+  /** Clean local-frame portal clearance SDF: clears the front face & track approach while letting mountain rock hug the outer stone pilasters & parapet ends tightly (zero hollow side pockets!). */
   const sdPortalFrontClearance = (
     x: number, y: number, z: number,
     pPos: THREE.Vector3, pOut: THREE.Vector3, pRight: THREE.Vector3
@@ -441,15 +441,15 @@ export function buildTrainMountain(
     const dz = z - pPos.z;
     const lx = dx * pRight.x + dz * pRight.z;
     const lz = dx * pOut.x + dz * pOut.z;
-    // Box covering full portal + pilaster front face (|lx| <= 1.08), full height (ly in [-1.52, +1.60]), and lz in [+0.06, +2.69]
-    const cx = 0.0, cy = 0.04, cz = 1.375;
-    const hx = 1.08, hy = 1.56, hz = 1.315;
-    const rad = 0.14;
-    const qx = Math.abs(lx - cx) - hx + rad;
-    const qy = Math.abs(dy - cy) - hy + rad;
-    const qz = Math.abs(lz - cz) - hz + rad;
-    const ox = Math.max(qx, 0), oy = Math.max(qy, 0), oz = Math.max(qz, 0);
-    return Math.sqrt(ox * ox + oy * oy + oz * oz) + Math.min(Math.max(qx, Math.max(qy, qz)), 0) - rad;
+    const alx = Math.abs(lx);
+
+    // Tight portal front-face, parapet & track approach clearance: |lx| <= 0.98, dy in [-1.46, +1.76], lz in [-0.04, +2.68]
+    const rad = 0.06;
+    const qx1 = alx - 0.98 + rad;
+    const qy1 = Math.abs(dy - 0.15) - 1.61 + rad;
+    const qz1 = Math.abs(lz - 1.32) - 1.36 + rad;
+    const ox1 = Math.max(qx1, 0), oy1 = Math.max(qy1, 0), oz1 = Math.max(qz1, 0);
+    return Math.sqrt(ox1 * ox1 + oy1 * oy1 + oz1 * oz1) + Math.min(Math.max(qx1, Math.max(qy1, qz1)), 0) - rad;
   };
 
   // =========================================================================
@@ -506,12 +506,12 @@ export function buildTrainMountain(
     const dTunnelVoid = 0.59 - boreDist;
     d = smax(d, dTunnelVoid, 0.14);
 
-    // EXACT LOCAL-FRAME PORTAL FACE CLEARANCE: guarantees 0 rock ever pokes through front or rear stone headwalls!
+    // EXACT LOCAL-FRAME PORTAL CLEARANCE: keeps rock cleanly behind headwalls & side buttresses (zero overlap or pinholes!)
     const dFrontClear = sdPortalFrontClearance(x, y, z, fPos, fOut, fRight);
-    d = smax(d, -dFrontClear, 0.16);
+    d = smax(d, -dFrontClear, 0.10);
 
     const dRearClear = sdPortalFrontClearance(x, y, z, rPos, rOut, rRight);
-    d = smax(d, -dRearClear, 0.16);
+    d = smax(d, -dRearClear, 0.10);
 
     return d;
   };

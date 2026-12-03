@@ -5,6 +5,7 @@ import { RAIL_TOP_OFFSET, TRACK_DECK, TRACK_GAUGE, type TrainTrackSystem } from 
 import { TRAIN_EVENT, TRAIN_SOUND, pushTrainEvent } from './trainSoundEvents';
 import { TRAIN_BODY, TRAIN_CAR_STRIDE, TRAIN_WALKER } from './trainContact';
 import { WIND_UNIFORMS } from './wind';
+import { buildTrainEngineerGrandfather } from './life';
 import type { ProceduralTextureSet } from './textures';
 
 export interface SteamTrainSystem {
@@ -208,12 +209,106 @@ function paintBristlePass(
   }
 }
 
-/** 1. Painterly Hand-Brushed Vintage Wood & Plank Siding PBR (Coach Mahogany / Boxcar Cedar). */
+/**
+ * Paints sparse, tapered, organic painterly brush strokes here and there (wrappable!).
+ * Leaves the underlying flat color calm and breathing, adding soft feathered wash bellies
+ * with fine parallel dry-brush bristle hairs instead of noisy full-coverage rectangles.
+ */
+function paintSelectiveBrushPass(
+  ctx: CanvasRenderingContext2D,
+  size: number,
+  rand: () => number,
+  clusterCount: number,
+  horizontal: boolean,
+  colorFn: () => [number, number, number, number],
+  lenMin: number,
+  lenMax: number,
+  wMin: number,
+  wMax: number
+): void {
+  const drawTaperedStroke = (
+    cx: number,
+    cy: number,
+    len: number,
+    w: number,
+    tilt: number,
+    r: number,
+    g: number,
+    b: number,
+    alpha: number,
+    bristleSeeds: ReadonlyArray<{ off: number; lScale: number; wScale: number; aScale: number }>
+  ) => {
+    for (const ox of [-size, 0, size]) {
+      for (const oy of [-size, 0, size]) {
+        const px = cx + ox;
+        const py = cy + oy;
+        if (px + len < -16 || px - len > size + 16 || py + len < -16 || py - len > size + 16) continue;
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.rotate(tilt + (horizontal ? 0 : Math.PI * 0.5));
+
+        // 1. Soft tapered paint wash belly (zero hard rectangular ends!)
+        const grad = ctx.createLinearGradient(-len * 0.5, 0, len * 0.5, 0);
+        grad.addColorStop(0.0, `rgba(${r},${g},${b},0)`);
+        grad.addColorStop(0.24, `rgba(${r},${g},${b},${(alpha * 0.55).toFixed(3)})`);
+        grad.addColorStop(0.50, `rgba(${r},${g},${b},${(alpha * 0.72).toFixed(3)})`);
+        grad.addColorStop(0.76, `rgba(${r},${g},${b},${(alpha * 0.48).toFixed(3)})`);
+        grad.addColorStop(1.0, `rgba(${r},${g},${b},0)`);
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, len * 0.5, w * 0.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        // 2. Delicate dry-brush bristle hairs riding inside the feathered stroke
+        for (const h of bristleSeeds) {
+          const hl = len * h.lScale;
+          const hw = Math.max(0.7, w * h.wScale);
+          const ha = alpha * h.aScale;
+          const hg = ctx.createLinearGradient(-hl * 0.5, 0, hl * 0.5, 0);
+          hg.addColorStop(0.0, `rgba(${r},${g},${b},0)`);
+          hg.addColorStop(0.28, `rgba(${r},${g},${b},${ha.toFixed(3)})`);
+          hg.addColorStop(0.72, `rgba(${r},${g},${b},${(ha * 0.85).toFixed(3)})`);
+          hg.addColorStop(1.0, `rgba(${r},${g},${b},0)`);
+          ctx.fillStyle = hg;
+          ctx.fillRect(-hl * 0.5, h.off * w - hw * 0.5, hl, hw);
+        }
+        ctx.restore();
+      }
+    }
+  };
+
+  for (let c = 0; c < clusterCount; c++) {
+    const baseX = rand() * size;
+    const baseY = rand() * size;
+    const strokesInCluster = 1 + (rand() < 0.45 ? 1 : 0) + (rand() < 0.20 ? 1 : 0);
+    const [r, g, b, alpha] = colorFn();
+
+    for (let s = 0; s < strokesInCluster; s++) {
+      const spreadA = (rand() - 0.5) * 26;
+      const spreadB = (rand() - 0.5) * 14;
+      const x = (baseX + (horizontal ? spreadA : spreadB) + size) % size;
+      const y = (baseY + (horizontal ? spreadB : spreadA) + size) % size;
+      const len = lenMin + rand() * (lenMax - lenMin);
+      const w = wMin + rand() * (wMax - wMin);
+      const tilt = (rand() - 0.5) * 0.045;
+      const bristleCount = 3 + Math.floor(rand() * 3);
+      const bristleSeeds = Array.from({ length: bristleCount }, () => ({
+        off: (rand() - 0.5) * 0.72,
+        lScale: 0.62 + rand() * 0.36,
+        wScale: 0.11 + rand() * 0.12,
+        aScale: 0.65 + rand() * 0.55,
+      }));
+      drawTaperedStroke(x, y, len, w, tilt, r, g, b, alpha * (0.78 + rand() * 0.32), bristleSeeds);
+    }
+  }
+}
+
+/** 1. Flat-Painted Victorian Carriage Finish with Selective Hand-Brushed Character (Coach / Cab / Boxcar). */
 function createBrushedWoodPBR(
   variant: 'coach' | 'boxcar',
   track: <T extends { dispose: () => void }>(obj: T) => T
 ): BrushedPBRSet {
-  const size = 256;
+  const size = 512;
   const cCan = document.createElement('canvas'); cCan.width = cCan.height = size;
   const rCan = document.createElement('canvas'); rCan.width = rCan.height = size;
   const bCan = document.createElement('canvas'); bCan.width = bCan.height = size;
@@ -223,115 +318,95 @@ function createBrushedWoodPBR(
   const rand = makeRand(variant === 'coach' ? 41923 : 87231);
 
   const isCoach = variant === 'coach';
-  cCtx.fillStyle = isCoach ? '#8a5532' : '#94623d';
+  // Calm, rich, unified flat base coat (clean painted Victorian mahogany / cedar lacquer — zero noisy barcode planks!)
+  cCtx.fillStyle = isCoach ? '#925937' : '#966540';
   cCtx.fillRect(0, 0, size, size);
-  rCtx.fillStyle = isCoach ? '#9e9e9e' : '#c6c6c6';
+  rCtx.fillStyle = isCoach ? '#a8a8a8' : '#c6c6c6';
   rCtx.fillRect(0, 0, size, size);
-  bCtx.fillStyle = '#888888';
+  bCtx.fillStyle = '#848484';
   bCtx.fillRect(0, 0, size, size);
 
-  const plankCount = isCoach ? 28 : 18;
-  const pw = size / plankCount;
-
-  // Per-plank base wood variation + soft weathered bevels
-  for (let i = 0; i < plankCount; i++) {
-    const x = i * pw;
-    const shade = (rand() - 0.5) * 32;
-    const warm = (rand() - 0.5) * 18;
-    const br = Math.max(40, Math.min(220, (isCoach ? 138 : 148) + shade + warm));
-    const bg = Math.max(30, Math.min(180, (isCoach ? 84 : 98) + shade * 0.72));
-    const bb = Math.max(20, Math.min(140, (isCoach ? 48 : 58) + shade * 0.52));
-    cCtx.fillStyle = `rgb(${Math.round(br)},${Math.round(bg)},${Math.round(bb)})`;
-    cCtx.fillRect(x, 0, pw, size);
-
-    const rv = Math.round((isCoach ? 150 : 192) + (rand() - 0.5) * 38);
-    rCtx.fillStyle = `rgb(${rv},${rv},${rv})`;
-    rCtx.fillRect(x, 0, pw, size);
-
-    const bv = Math.round(136 + (rand() - 0.5) * 28);
-    bCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
-    bCtx.fillRect(x, 0, pw, size);
-
-    // Subtle organic wood knot whorls on occasional planks
-    if (rand() < (isCoach ? 0.28 : 0.55)) {
-      const kx = x + pw * (0.28 + rand() * 0.44);
-      const ky = rand() * size;
-      const kr = pw * (0.18 + rand() * 0.22);
-      const kGrad = cCtx.createRadialGradient(kx, ky, 1, kx, ky, kr * 2.2);
-      kGrad.addColorStop(0, 'rgba(32,16,8,0.52)');
-      kGrad.addColorStop(0.55, 'rgba(65,36,18,0.22)');
-      kGrad.addColorStop(1, 'rgba(0,0,0,0)');
-      cCtx.fillStyle = kGrad;
-      cCtx.fillRect(x, ky - kr * 3, pw, kr * 6);
+  // Subtle broad tonal glaze clouds here and there (warm sunlit lacquer + soft aged umber depth)
+  for (let i = 0; i < 14; i++) {
+    const px = rand() * size;
+    const py = rand() * size;
+    const rad = 58 + rand() * 96;
+    const warm = rand() < 0.50;
+    for (const ox of [-size, 0, size]) {
+      for (const oy of [-size, 0, size]) {
+        const cx = px + ox, cy = py + oy;
+        if (cx + rad < 0 || cx - rad > size || cy + rad < 0 || cy - rad > size) continue;
+        const g = cCtx.createRadialGradient(cx, cy, 4, cx, cy, rad);
+        g.addColorStop(0, warm ? 'rgba(216,158,104,0.095)' : 'rgba(48,22,10,0.115)');
+        g.addColorStop(1, 'rgba(0,0,0,0)');
+        cCtx.fillStyle = g;
+        cCtx.fillRect(cx - rad, cy - rad, rad * 2, rad * 2);
+      }
     }
   }
 
-  // Rich hand-brushed lacquer / weathered grain bristle strokes!
-  paintBristlePass(
-    cCtx, size, rand, isCoach ? 580 : 720, false,
-    () => (rand() < 0.54
-      ? `rgba(${28 + Math.floor(rand() * 24)},${15 + Math.floor(rand() * 14)},${8 + Math.floor(rand() * 10)},${(0.06 + rand() * 0.14).toFixed(3)})`
-      : `rgba(${225 + Math.floor(rand() * 25)},${178 + Math.floor(rand() * 35)},${120 + Math.floor(rand() * 35)},${(0.05 + rand() * 0.11).toFixed(3)})`),
-    38, 190, 1.0, 4.2
-  );
-  paintBristlePass(
-    rCtx, size, rand, 420, false,
-    () => { const v = rand() < 0.5 ? 95 : 225; return `rgba(${v},${v},${v},${(0.08 + rand() * 0.16).toFixed(3)})`; },
-    40, 180, 1.4, 5.0
-  );
-  paintBristlePass(
-    bCtx, size, rand, 520, false,
-    () => { const v = rand() < 0.5 ? 55 : 210; return `rgba(${v},${v},${v},${(0.10 + rand() * 0.18).toFixed(3)})`; },
-    36, 175, 1.0, 3.2
-  );
-
-  // Softly shaded tongue-and-groove plank seams (soft gradient bevel instead of harsh 1px black line!)
+  // Whisper-quiet narrow carriage panel joints (delicate architectural relief, never loud dark stripes!)
+  const plankCount = isCoach ? 16 : 14;
+  const pw = size / plankCount;
   for (let i = 0; i < plankCount; i++) {
     const x = i * pw;
-    const seamW = isCoach ? 4.2 : 5.5;
+    // Almost imperceptible tonal breath between boards so it still reads as flat painted carriage panelling
+    const delta = (rand() - 0.5) * 8;
+    if (Math.abs(delta) > 1.2) {
+      cCtx.fillStyle = delta > 0
+        ? `rgba(225,180,132,${(delta * 0.004).toFixed(3)})`
+        : `rgba(36,18,8,${(-delta * 0.005).toFixed(3)})`;
+      cCtx.fillRect(x, 0, pw, size);
+    }
+
+    const seamW = 3.0;
     const sg = cCtx.createLinearGradient(x - 1, 0, x + seamW, 0);
-    sg.addColorStop(0.0, 'rgba(24,13,6,0.0)');
-    sg.addColorStop(0.32, isCoach ? 'rgba(22,12,6,0.58)' : 'rgba(20,10,5,0.72)');
-    sg.addColorStop(0.68, 'rgba(230,188,136,0.18)');
-    sg.addColorStop(1.0, 'rgba(230,188,136,0.0)');
+    sg.addColorStop(0.0, 'rgba(28,14,6,0.0)');
+    sg.addColorStop(0.38, isCoach ? 'rgba(30,14,6,0.17)' : 'rgba(26,12,6,0.24)');
+    sg.addColorStop(0.72, 'rgba(228,184,136,0.065)');
+    sg.addColorStop(1.0, 'rgba(228,184,136,0.0)');
     cCtx.fillStyle = sg;
     cCtx.fillRect(x - 1, 0, seamW + 2, size);
 
     const bg = bCtx.createLinearGradient(x - 1, 0, x + seamW, 0);
-    bg.addColorStop(0.0, 'rgba(130,130,130,0)');
-    bg.addColorStop(0.35, 'rgba(24,24,24,0.92)');
-    bg.addColorStop(0.72, 'rgba(198,198,198,0.45)');
-    bg.addColorStop(1.0, 'rgba(130,130,130,0)');
+    bg.addColorStop(0.0, 'rgba(132,132,132,0)');
+    bg.addColorStop(0.40, 'rgba(62,62,62,0.55)');
+    bg.addColorStop(0.76, 'rgba(176,176,176,0.28)');
+    bg.addColorStop(1.0, 'rgba(132,132,132,0)');
     bCtx.fillStyle = bg;
     bCtx.fillRect(x - 1, 0, seamW + 2, size);
   }
 
-  // Soft vertical rain-wash patina & soot-grime darkening near lower sills + dry-brushed highlight up top
+  // Selective painterly dry-brush strokes here & there (readable hand-brushed character on calm flat lacquer!)
+  paintSelectiveBrushPass(
+    cCtx, size, rand, isCoach ? 24 : 30, false,
+    () => (rand() < 0.52
+      ? [38 + Math.floor(rand() * 18), 18 + Math.floor(rand() * 10), 9 + Math.floor(rand() * 6), 0.15 + rand() * 0.11]
+      : [232 + Math.floor(rand() * 18), 184 + Math.floor(rand() * 22), 130 + Math.floor(rand() * 22), 0.12 + rand() * 0.10]),
+    76, 225, 5.5, 16.0
+  );
+  // Occasional soft horizontal dry-brush varnish wipes across panels for handmade character
+  paintSelectiveBrushPass(
+    cCtx, size, rand, isCoach ? 9 : 12, true,
+    () => (rand() < 0.50
+      ? [240, 198, 148, 0.085 + rand() * 0.065]
+      : [42, 20, 10, 0.095 + rand() * 0.07]),
+    54, 150, 4.5, 11.5
+  );
+  paintSelectiveBrushPass(
+    rCtx, size, rand, 18, false,
+    () => { const v = rand() < 0.5 ? 115 : 210; return [v, v, v, 0.12 + rand() * 0.10]; },
+    65, 200, 6.0, 16.0
+  );
+
+  // Gentle vertical varnish glow up top & soft road-soot darkening right at the bottom sill
   const wash = cCtx.createLinearGradient(0, 0, 0, size);
-  wash.addColorStop(0.0, 'rgba(248,220,178,0.14)');
-  wash.addColorStop(0.28, 'rgba(24,16,10,0.02)');
-  wash.addColorStop(0.75, 'rgba(24,16,10,0.08)');
-  wash.addColorStop(1.0, 'rgba(18,11,6,0.34)');
+  wash.addColorStop(0.0, 'rgba(246,216,174,0.07)');
+  wash.addColorStop(0.24, 'rgba(28,16,8,0.0)');
+  wash.addColorStop(0.78, 'rgba(28,16,8,0.04)');
+  wash.addColorStop(1.0, 'rgba(22,12,6,0.16)');
   cCtx.fillStyle = wash;
   cCtx.fillRect(0, 0, size, size);
-
-  if (!isCoach) {
-    // Weathered boxcar bolt stains & faint rust drip streaks!
-    for (let i = 0; i < plankCount; i++) {
-      const bx = i * pw + pw * 0.5;
-      for (const by of [28, size - 28]) {
-        const rg = cCtx.createLinearGradient(bx, by, bx, by + 24);
-        rg.addColorStop(0, 'rgba(68,30,14,0.45)');
-        rg.addColorStop(1, 'rgba(68,30,14,0)');
-        cCtx.fillStyle = rg;
-        cCtx.fillRect(bx - 3, by, 6, 24);
-        cCtx.fillStyle = 'rgba(34,26,22,0.72)';
-        cCtx.beginPath(); cCtx.arc(bx, by, 2.4, 0, Math.PI * 2); cCtx.fill();
-        bCtx.fillStyle = '#dcdcdc';
-        bCtx.beginPath(); bCtx.arc(bx, by, 2.8, 0, Math.PI * 2); bCtx.fill();
-      }
-    }
-  }
 
   return {
     map: finalizeCanvasTex(cCan, true, track),
@@ -340,9 +415,9 @@ function createBrushedWoodPBR(
   };
 }
 
-/** 2. Hand-Brushed Tarred-Canvas & Standing-Seam Vintage Railway Roof PBR (soot + rain streaks + seams!). */
+/** 2. Calm Flat-Toned Weathered Tarred-Canvas Railway Roof with Subtle Brushes Here & There (zero tartan grid!). */
 function createBrushedRoofPBR(track: <T extends { dispose: () => void }>(obj: T) => T): BrushedPBRSet {
-  const size = 256;
+  const size = 512;
   const cCan = document.createElement('canvas'); cCan.width = cCan.height = size;
   const rCan = document.createElement('canvas'); rCan.width = rCan.height = size;
   const bCan = document.createElement('canvas'); bCan.width = bCan.height = size;
@@ -351,64 +426,63 @@ function createBrushedRoofPBR(track: <T extends { dispose: () => void }>(obj: T)
   const bCtx = bCan.getContext('2d')!;
   const rand = makeRand(55219);
 
-  cCtx.fillStyle = '#7e6f5d';
+  // Calm flat matte weathered tar-canvas base (clean & quiet, never noisy cross-hatched plaid!)
+  cCtx.fillStyle = '#75685a';
   cCtx.fillRect(0, 0, size, size);
-  rCtx.fillStyle = '#cfcfcf';
+  rCtx.fillStyle = '#d2d2d2';
   rCtx.fillRect(0, 0, size, size);
   bCtx.fillStyle = '#808080';
   bCtx.fillRect(0, 0, size, size);
 
-  // Soft cloudy mottled weathering patches (sun-bleached canvas + soot clouds!)
-  for (let i = 0; i < 65; i++) {
+  // Soft cloudy mottled soot & sun-bleached patches here and there (low contrast, natural!)
+  for (let i = 0; i < 16; i++) {
     const px = rand() * size;
     const py = rand() * size;
-    const rad = 28 + rand() * 75;
-    const isSoot = rand() < 0.55;
-    const g = cCtx.createRadialGradient(px, py, 2, px, py, rad);
-    g.addColorStop(0, isSoot ? 'rgba(38,32,27,0.18)' : 'rgba(182,165,140,0.14)');
-    g.addColorStop(1, 'rgba(0,0,0,0)');
-    cCtx.fillStyle = g;
-    cCtx.fillRect(px - rad, py - rad, rad * 2, rad * 2);
-
-    const rg = rCtx.createRadialGradient(px, py, 2, px, py, rad);
-    rg.addColorStop(0, isSoot ? 'rgba(235,235,235,0.22)' : 'rgba(155,155,155,0.18)');
-    rg.addColorStop(1, 'rgba(0,0,0,0)');
-    rCtx.fillStyle = rg;
-    rCtx.fillRect(px - rad, py - rad, rad * 2, rad * 2);
+    const rad = 52 + rand() * 110;
+    const isSoot = rand() < 0.56;
+    for (const ox of [-size, 0, size]) {
+      for (const oy of [-size, 0, size]) {
+        const cx = px + ox, cy = py + oy;
+        if (cx + rad < 0 || cx - rad > size || cy + rad < 0 || cy - rad > size) continue;
+        const g = cCtx.createRadialGradient(cx, cy, 4, cx, cy, rad);
+        g.addColorStop(0, isSoot ? 'rgba(34,29,24,0.11)' : 'rgba(186,170,148,0.085)');
+        g.addColorStop(1, 'rgba(0,0,0,0)');
+        cCtx.fillStyle = g;
+        cCtx.fillRect(cx - rad, cy - rad, rad * 2, rad * 2);
+      }
+    }
   }
 
-  // Painterly cross-hatched canvas weave & directional rain-wash brush strokes!
-  paintBristlePass(
-    cCtx, size, rand, 650, true,
-    () => (rand() < 0.52 ? `rgba(36,30,24,${(0.05 + rand() * 0.11).toFixed(3)})` : `rgba(195,178,154,${(0.04 + rand() * 0.09).toFixed(3)})`),
-    26, 130, 1.2, 4.8
+  // Selective painterly dry-brush strokes here & there along the roof arch (NO cross-hatched grid!)
+  paintSelectiveBrushPass(
+    cCtx, size, rand, 24, true,
+    () => (rand() < 0.54
+      ? [36, 30, 24, 0.10 + rand() * 0.08]
+      : [198, 182, 160, 0.08 + rand() * 0.07]),
+    64, 195, 5.0, 15.0
   );
-  paintBristlePass(
-    cCtx, size, rand, 320, false,
-    () => `rgba(30,26,22,${(0.04 + rand() * 0.09).toFixed(3)})`,
-    22, 95, 1.0, 3.2
-  );
-  paintBristlePass(
-    bCtx, size, rand, 600, true,
-    () => { const v = rand() < 0.5 ? 58 : 202; return `rgba(${v},${v},${v},${(0.08 + rand() * 0.14).toFixed(3)})`; },
-    18, 90, 1.0, 3.2
+  // A few subtle soot-wash drags running along the carriage length near seams
+  paintSelectiveBrushPass(
+    cCtx, size, rand, 10, false,
+    () => [34, 28, 22, 0.07 + rand() * 0.05],
+    52, 145, 4.0, 11.0
   );
 
-  // Transverse riveted standing-seam roof panel joints!
+  // Crisp, understated transverse standing-seam roof panel joints
   const panels = 8;
   for (let p = 0; p < panels; p++) {
     const py = (p / panels) * size;
-    const sg = cCtx.createLinearGradient(0, py - 2, 0, py + 5);
+    const sg = cCtx.createLinearGradient(0, py - 2, 0, py + 4);
     sg.addColorStop(0, 'rgba(24,20,16,0)');
-    sg.addColorStop(0.35, 'rgba(26,21,17,0.48)');
-    sg.addColorStop(0.68, 'rgba(205,190,168,0.22)');
-    sg.addColorStop(1, 'rgba(205,190,168,0)');
+    sg.addColorStop(0.38, 'rgba(28,22,18,0.28)');
+    sg.addColorStop(0.72, 'rgba(206,192,172,0.12)');
+    sg.addColorStop(1, 'rgba(206,192,172,0)');
     cCtx.fillStyle = sg;
-    cCtx.fillRect(0, py - 2, size, 7);
+    cCtx.fillRect(0, py - 2, size, 6);
 
-    bCtx.fillStyle = 'rgba(225,225,225,0.75)';
+    bCtx.fillStyle = 'rgba(200,200,200,0.45)';
     bCtx.fillRect(0, py, size, 2.5);
-    bCtx.fillStyle = 'rgba(42,42,42,0.75)';
+    bCtx.fillStyle = 'rgba(54,54,54,0.45)';
     bCtx.fillRect(0, py + 2.5, size, 2.0);
   }
 
@@ -2028,8 +2102,11 @@ export function buildSteamTrain(
     locoBatch.add(softBox, darkTrimWoodMat, [side * (cabW * 0.5 + 0.005), cabBaseY + 0.195, cabZ], [0, 0, 0], [0.020, 0.024, cabLen + 0.014]);
     locoBatch.add(softBox, darkTrimWoodMat, [side * (cabW * 0.5 + 0.004), cabBaseY + cabWallH - 0.022, cabZ], [0, 0, 0], [0.018, 0.030, cabLen + 0.014]);
     for (const wz of [-0.11, 0.12]) {
-      locoBatch.add(subtleBevelBox, windowGlassMat, [side * (cabW * 0.5 - 0.016), cabBaseY + 0.31, cabZ + wz], [0, 0, 0], [0.008, 0.21, 0.15]);
-      locoBatch.add(softBox, darkTrimWoodMat, [side * (cabW * 0.5 - 0.004), cabBaseY + 0.30, cabZ + wz], [0, 0, 0], [0.015, 0.013, 0.155]);
+      // Slide open the engineer's rear side window on the camera-facing (+X) side so the old man leans comfortably by the sill!
+      if (!(side === 1 && wz < 0)) {
+        locoBatch.add(subtleBevelBox, windowGlassMat, [side * (cabW * 0.5 - 0.016), cabBaseY + 0.31, cabZ + wz], [0, 0, 0], [0.008, 0.21, 0.15]);
+        locoBatch.add(softBox, darkTrimWoodMat, [side * (cabW * 0.5 - 0.004), cabBaseY + 0.30, cabZ + wz], [0, 0, 0], [0.015, 0.013, 0.155]);
+      }
       // Curved arched wooden eyebrow molding over each cab window!
       locoBatch.add(cabArchHoodGeo, darkTrimWoodMat, [side * (cabW * 0.5 + 0.004), cabBaseY + 0.38, cabZ + wz], [0, Math.PI * 0.5, 0]);
     }
@@ -2048,16 +2125,28 @@ export function buildSteamTrain(
     locoBatch.add(subtleBevelBox, windowGlassMat, [side * 0.145, cabBaseY + 0.32, cabZ + cabLen * 0.5 - 0.016], [0, 0, 0], [0.085, 0.095, 0.008]);
   }
 
-  // Real Recessed Cab Interior (floor, backhead, live firebox, brass gauges, throttle & seats!)
+  // Real Recessed Cab Interior (floor, backhead, live firebox, brass gauges, notched throttle quadrant & seats!)
   locoBatch.add(subtleBevelBox, interiorWoodMat, [0, cabBaseY + 0.015, cabZ], [0, 0, 0], [cabW - 0.04, 0.028, cabLen - 0.02]);
   locoBatch.add(unitCyl, smokeboxMat, [0, 0.40, cabZ + 0.16], [Math.PI * 0.5, 0, 0], [0.16, 0.14, 0.16]);
   locoBatch.add(softBox, fireboxMat, [0, 0.31, cabZ + 0.085], [0, 0, 0], [0.12, 0.11, 0.026]);
   locoBatch.add(unitCyl, brassMat, [0, 0.50, cabZ + 0.085], [Math.PI * 0.5, 0, 0], [0.032, 0.018, 0.032]);
-  locoBatch.add(unitCyl, brassMat, [-0.07, 0.45, cabZ + 0.02], [0.25, 0, 0], [0.010, 0.22, 0.010]);
+  // Shiny brass steam regulator/throttle lever + T-grip positioned directly inside the old man's gripping hand!
+  locoBatch.add(unitCyl, brassMat, [0.074, 0.415, cabZ - 0.005], [-0.36, 0, 0], [0.0085, 0.18, 0.0085]);
+  locoBatch.add(unitCyl, brassMat, [0.074, 0.478, cabZ - 0.037], [0, 0, Math.PI * 0.5], [0.0095, 0.056, 0.0095]);
+  locoBatch.add(unitCyl, smokeboxMat, [0.074, 0.355, cabZ + 0.020], [0, 0, Math.PI * 0.5], [0.036, 0.012, 0.036]);
   for (const side of [-1, 1]) {
-    locoBatch.add(softBox, darkTrimWoodMat, [side * 0.17, cabBaseY + 0.12, cabZ - 0.08], [0, 0, 0], [0.11, 0.16, 0.18]);
+    locoBatch.add(softBox, darkTrimWoodMat, [side * 0.16, cabBaseY + 0.075, cabZ - 0.13], [0, 0, 0], [0.12, 0.11, 0.18]);
   }
   locoBatch.add(unitSphere, interiorLampMat, [0, cabBaseY + cabWallH - 0.02, cabZ - 0.04], [0, 0, 0], [0.032, 0.026, 0.032]);
+
+  // Add the beloved Grandfather Engineer seated at the controls, centered in the open +X cab window!
+  const engineerRig = buildTrainEngineerGrandfather(_textures, track);
+  const engBaseY = 0.214;
+  engineerRig.group.position.set(0.144, engBaseY, cabZ - 0.142);
+  engineerRig.group.rotation.y = 0.10;
+  engineerRig.group.scale.setScalar(0.72);
+  engineerRig.headGroup.rotation.set(0.04, 0.30, 0.02);
+  locoRoot.add(engineerRig.group);
 
   // Smoothly Beveled Brushed-Canvas Barrel-Vault Overhanging Cab Roof + Rolled Gutter Eaves + Soft Hatch!
   const cabRoofGeo = createArchedRoofGeo(cabW + 0.12, cabLen + 0.18, 0.082, 0.026);
@@ -3176,6 +3265,17 @@ export function buildSteamTrain(
       }
 
       fireboxMat.emissiveIntensity = (1.85 + nightLevel * 1.6) * (0.92 + 0.08 * Math.sin(time * 9.3) + 0.05 * Math.cos(time * 14.7));
+
+      // Live locomotive engineer animation: subtle cab chug bounce, scanning rails ahead & smiling out the open window!
+      const chugCadence = distTraveled / driveR;
+      engineerRig.group.position.y = engBaseY + Math.sin(chugCadence * 2.0) * 0.0028;
+      engineerRig.group.rotation.z = Math.sin(time * 1.6) * 0.018;
+      // Gently alternates between watching the rails straight ahead (+0.08) and glancing out the open window (+0.42)!
+      const glanceWave = 0.5 + 0.5 * Math.sin(time * 0.55 - 0.6);
+      engineerRig.headGroup.rotation.y = 0.06 + Math.pow(glanceWave, 2.2) * 0.42;
+      engineerRig.headGroup.rotation.x = 0.04 + Math.sin(time * 1.15) * 0.045;
+      engineerRig.headGroup.rotation.z = Math.sin(time * 0.85) * 0.035;
+      engineerRig.pipeEmberMat.emissiveIntensity = (1.35 + nightLevel * 1.8) * (0.88 + 0.12 * Math.sin(time * 3.1));
 
       steamUniforms.uTime.value = time;
       const windX = 0.42 + WIND_UNIFORMS.uWindDir.value.x * 0.18;

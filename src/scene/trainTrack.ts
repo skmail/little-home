@@ -471,6 +471,124 @@ function ageRailMaterial(mat: THREE.MeshLambertMaterial): void {
 }
 
 /**
+ * Weathered brushed-rust patina for structural viaduct steel (lattice towers, arch ribs & rock brackets):
+ *   - Brushed anisotropic steel grain + subtle per-beam mill-batch variation
+ *   - Brushed burnt-sienna & deep ferric-oxide rust streaks along rolled steel grain
+ *   - Heavier water-trapped rust crusts at bolted/riveted beam ends (|localY| -> 0.5) & exposed top flanges
+ *   - Subtle gravity rain-drip runs & damp lower-pier patina, fwidth-filtered for zero shimmer!
+ */
+function ageIronLatticeMaterial(mat: THREE.MeshLambertMaterial, isDarkCast = false): void {
+  mat.customProgramCacheKey = () => (isDarkCast ? 'castIronRustAge' : 'latticeSteelRustAge');
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vLatL;
+        varying vec3 vLatW;
+        varying vec3 vLatWN;
+        varying float vLatSeed;`
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vLatL = position;
+        #ifdef USE_INSTANCING
+          vec4 latWp = modelMatrix * instanceMatrix * vec4(position, 1.0);
+          vLatWN = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal);
+          vLatSeed = fract(sin(dot(instanceMatrix[3].xyz, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+        #else
+          vec4 latWp = modelMatrix * vec4(position, 1.0);
+          vLatWN = normalize(mat3(modelMatrix) * normal);
+          vLatSeed = fract(sin(dot(latWp.xyz, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+        #endif
+        vLatW = latWp.xyz;`
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vLatL;
+        varying vec3 vLatW;
+        varying vec3 vLatWN;
+        varying float vLatSeed;
+        ${SLP_NOISE_GLSL}`
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        {
+          vec3 wp = vLatW;
+          vec3 lp = vLatL;
+          vec3 wn = normalize(vLatWN);
+          float sd = vLatSeed;
+
+          // Distance-adaptive anti-aliasing footprint -> crisp macro brush detail, zero far shimmer!
+          float fw = length(fwidth(wp));
+          float fine = 1.0 - smoothstep(0.004, 0.022, fw);
+
+          float topMask = smoothstep(0.40, 0.92, wn.y);
+          float underMask = smoothstep(0.30, 0.88, -wn.y);
+
+          // 1. Directional brushed-steel mill variation along beam length + per-member tone variance
+          float beamTone = 0.88 + 0.22 * sd;
+          float brushFine = mix(0.5, slpNoise(vec3(lp.x * 26.0 + sd * 17.0, lp.y * 5.5, lp.z * 26.0)), fine);
+          float broadPatina = slpNoise(wp * 2.8 + vec3(0.0, sd * 3.1, 0.0));
+          vec3 steelBase = diffuseColor.rgb * beamTone * (0.88 + 0.24 * broadPatina + (brushFine - 0.5) * 0.14);
+
+          // 2. Anisotropic brushed rust strokes (stretched naturally along beam grain + world warp!)
+          vec3 brushCoord = vec3(lp.x * 7.5 + wp.x * 2.4, lp.y * 2.1 + wp.y * 1.4, lp.z * 7.5 + wp.z * 2.4);
+          float b1 = slpNoise(brushCoord + sd * 13.0);
+          float b2 = slpNoise(brushCoord * 2.35 + vec3(b1 * 1.4, -b1 * 0.8, b1 * 1.1));
+          float brushedStr = smoothstep(0.46, 0.78, b1 * 0.58 + b2 * 0.42);
+
+          // 3. Water-trapped joint rust at riveted strut ends (|lp.y| -> 0.5) + exposed sky-facing flanges
+          float jointEnd = ${isDarkCast ? '0.28' : 'smoothstep(0.28, 0.50, abs(lp.y))'};
+          float jointRust = jointEnd * (0.42 + 0.58 * slpNoise(wp * 11.5 + sd * 5.0));
+          float topRust = topMask * smoothstep(0.34, 0.72, slpNoise(wp * 6.5 + vec3(sd * 7.0)));
+
+          // 4. Gravity rain-drip rust runs hanging vertically down exposed steel webs
+          float dripCols = slpNoise(vec3(wp.x * 24.0, wp.y * 4.2, wp.z * 24.0));
+          float dripMask = (1.0 - topMask * 0.6) * (1.0 - underMask) * smoothstep(0.54, 0.82, dripCols) * (0.35 + 0.65 * fine);
+
+          // 5. Damp river-spray / ground-base oxidation near lower bridge footings (y < 1.8)
+          float dampBase = (1.0 - smoothstep(1.05, 2.05, wp.y)) * (0.35 + 0.65 * broadPatina);
+
+          // 6. Sharp rolled-flange corner wear & oxide edge catching
+          float cornerEdge = ${isDarkCast ? '0.0' : 'smoothstep(0.36, 0.495, max(min(abs(lp.x), abs(lp.z)), min(abs(lp.x), abs(lp.y)))) * fine'};
+
+          // Combine brushed rust coverage (organic mid-span brush strokes + heavier joint oxidation!)
+          float rustAmt = clamp(
+            brushedStr * ${isDarkCast ? '0.46' : '0.58'} +
+            jointRust * ${isDarkCast ? '0.34' : '0.50'} +
+            topRust * 0.36 +
+            dripMask * 0.38 +
+            dampBase * 0.24 +
+            cornerEdge * 0.28,
+            0.0, 0.92
+          );
+          // Break up uniform coverage with organic brushed-flake contrast
+          float flake = slpNoise(wp * 22.0 + vec3(b2 * 2.0));
+          rustAmt = smoothstep(0.20, 0.80, rustAmt + (flake - 0.5) * 0.26 * fine);
+
+          // Authentic multi-tone iron-oxide palette (linear HDR):
+          //   Deep ferric-brown crust -> warm brushed burnt-sienna -> subtle ochre bloom on fresh streaks!
+          vec3 deepOxide   = vec3(0.072, 0.026, 0.012);
+          vec3 burntSienna = vec3(0.235, 0.076, 0.022);
+          vec3 ochreBloom  = vec3(0.365, 0.140, 0.036);
+          vec3 rustCol = mix(deepOxide, burntSienna, smoothstep(0.18, 0.70, b2 * 0.65 + flake * 0.35));
+          rustCol = mix(rustCol, ochreBloom, smoothstep(0.58, 0.88, b1 * 0.5 + dripCols * 0.5) * 0.60);
+
+          vec3 col = mix(steelBase, rustCol, rustAmt * ${isDarkCast ? '0.62' : '0.78'});
+          // Subtle sheltered underside grime & dark rivet-corner shading
+          col *= 1.0 - underMask * 0.22 - dampBase * 0.14;
+          diffuseColor.rgb = col;
+        }`
+      );
+  };
+}
+
+/**
  * Silvered timber: the shared wood map is warm brown, and a tint can only darken that brown. This
  * pulls the map sample toward its own grey and scales it back up, so the material colour sets the
  * hue while the grain, seams and stains stay. `sat` keeps that much of the map's own colour.
@@ -647,6 +765,7 @@ export function buildTrainTrack(
   const tiePlateIronMat = track(new THREE.MeshLambertMaterial({
     color: 0x3b3835,
   }));
+  ageIronLatticeMaterial(tiePlateIronMat, true);
 
   // A mid weathered tone between the dark steel and the pale stone, so each part of the track reads.
   const girderMat = track(new THREE.MeshLambertMaterial({ color: 0x6a655c }));
@@ -659,6 +778,7 @@ export function buildTrainTrack(
   const ironLatticeMat = track(new THREE.MeshLambertMaterial({
     color: 0x9c8b78,
   }));
+  ageIronLatticeMaterial(ironLatticeMat, false);
 
   const timberTrestleMat = track(new THREE.MeshLambertMaterial({
     color: 0x7f7d76,
@@ -1025,10 +1145,12 @@ export function buildTrainTrack(
   group.add(stonePierGroup);
 
   // 5b. Tall Iron/Steel Lattice Trestle Towers along the High Viaduct, Outer-Left Horseshoe & High Back Ridge!
+  //     Note: The pier hugging sculptedCragMountain's steep cliff shoulder at [4.25, 3.78, -2.35] uses a
+  //     custom alpine cliff-anchored stone corbel & forged-iron cantilever bracket instead of a straight tower!
   const rightPierU = findClosestU(trackCurve, new THREE.Vector3(3.18, 3.56, -0.62));
+  const cragCorbelU = findClosestU(trackCurve, new THREE.Vector3(4.25, 3.78, -2.35));
   const ironTowerTargets: Array<{ pt: [number, number, number]; stoneCap?: boolean; wide?: boolean }> = [
     { pt: [ 3.18, 3.56, -0.62], stoneCap: true, wide: true }, // Right riverbank hero viaduct pier!
-    { pt: [ 4.25, 3.78, -2.35] },                             // Back-right curve pier behind mountain
     { pt: [ 2.15, 4.20, -4.42], wide: true },                 // Tall back-right lattice tower beside upper river!
     { pt: [-0.05, 4.34, -4.78], wide: true },                 // Tall back-center lattice tower!
     { pt: [-2.05, 4.06, -4.55], wide: true },                 // Tall back-left-center lattice tower!
@@ -1139,6 +1261,106 @@ export function buildTrainTrack(
   for (const t of ironTowerTargets) {
     const u = findClosestU(trackCurve, new THREE.Vector3(...t.pt));
     addLatticeTower(trackCurve, u, ironStrutMatrices, { wide: t.wide, stoneCap: t.stoneCap });
+  }
+
+  // 5c. Custom Alpine Rock-Bolted Forged-Iron Cantilever Bracket Pier at [4.25, 3.78, -2.35]:
+  //     Replaces the straight lattice tower (and bulky masonry blocks) with sleek forged-iron cantilever
+  //     brackets & riveted cast-iron anchor shoes bolted directly onto sculptedCragMountain's rock shoulder!
+  {
+    const f = sampleTrackFrame(trackCurve, cragCorbelU);
+    const topY = f.pos.y - 0.174;
+    const xAxis = f.right.clone().setY(0).normalize(); // +X = river drop, -X = into mountain cliff shoulder
+    const zAxis = f.tan.clone().setY(0).normalize();   // +Z = along track tangent
+    const zNeg = zAxis.clone().negate();
+    const yAxis = new THREE.Vector3(0, 1, 0);
+
+    // Local-to-world point helper (lx = +river/-mountain, ly = offset from girder underside, lz = along track)
+    const ptW = (lx: number, ly: number, lz: number) =>
+      new THREE.Vector3(
+        f.pos.x + xAxis.x * lx + zAxis.x * lz,
+        topY + ly,
+        f.pos.z + xAxis.z * lx + zAxis.z * lz
+      );
+
+    // Riveted cast-iron rock-anchor plates & girder bearing shoes bolted directly onto the natural crag rock!
+    const bracketShoeParts: THREE.BufferGeometry[] = [];
+    const pushShoePart = (
+      src: THREE.BufferGeometry,
+      lx: number,
+      ly: number,
+      lz: number,
+      rz = 0
+    ) => {
+      const g = src.index ? src.toNonIndexed() : src.clone();
+      if (!g.attributes.normal) g.computeVertexNormals();
+      if (!g.attributes.uv) g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+      for (const k of Object.keys(g.attributes)) if (k !== 'position' && k !== 'normal' && k !== 'uv') g.deleteAttribute(k);
+      if (rz !== 0) g.rotateZ(rz);
+      // makeBasis(xAxis, yAxis, zNeg) maps local +Z to -zAxis, so negate lz for exact placement
+      g.translate(lx, ly, -lz);
+      bracketShoeParts.push(g);
+    };
+
+    // Cast-iron track girder bearing saddles directly under both rails
+    const girderShoe = new THREE.BoxGeometry(0.14, 0.055, 0.44);
+    pushShoePart(girderShoe, -0.175, -0.020, 0);
+    pushShoePart(girderShoe,  0.175, -0.020, 0);
+    girderShoe.dispose();
+
+    // Heavy cast-iron rock-bolted anchor plates seated 100% flush onto the upper rock shoulder & cliff face!
+    const upperRockPlate = new THREE.BoxGeometry(0.14, 0.055, 0.42);
+    pushShoePart(upperRockPlate, -0.15, -0.37, 0, -0.36);
+    upperRockPlate.dispose();
+
+    const lowerRockPlate = new THREE.BoxGeometry(0.10, 0.18, 0.42);
+    pushShoePart(lowerRockPlate, 0.015, -0.76, 0, 0.18);
+    lowerRockPlate.dispose();
+
+    // Riveted rock-anchor bolt bosses on the outer cliff plate for close-up industrial authenticity
+    const boltBoss = new THREE.BoxGeometry(0.030, 0.030, 0.030);
+    for (const sz of [-0.15, 0.15]) {
+      pushShoePart(boltBoss, 0.062, -0.72, sz, 0.18);
+      pushShoePart(boltBoss, 0.054, -0.80, sz, 0.18);
+    }
+    boltBoss.dispose();
+
+    const bracketGroup = new THREE.Group();
+    bracketGroup.name = 'cragRockBracketShoes';
+    bracketGroup.position.set(f.pos.x, topY, f.pos.z);
+    bracketGroup.setRotationFromMatrix(new THREE.Matrix4().makeBasis(xAxis, yAxis, zNeg));
+
+    const mergedShoes = track(mergeGeometries(bracketShoeParts, false)!);
+    for (const g of bracketShoeParts) g.dispose();
+    const shoeMesh = new THREE.Mesh(mergedShoes, tiePlateIronMat);
+    shoeMesh.castShadow = true;
+    shoeMesh.receiveShadow = true;
+    bracketGroup.add(shoeMesh);
+    group.add(bracketGroup);
+
+    // Twin Forged-Iron Rock-Anchored Cantilever Knee-Brace Brackets supporting the curved deck over the cliff!
+    for (const sz of [-0.175, 0.175]) {
+      // Heavy top cantilever cross-beam supporting both inner & outer track girders
+      pushStrutMatrix(ironStrutMatrices, ptW(-0.24, -0.032, sz), ptW(0.28, -0.032, sz), 0.058, 0.068);
+      // Short sturdy mountain-side steel leg anchored flush into the upper rock shoulder plate!
+      pushStrutMatrix(ironStrutMatrices, ptW(-0.15, -0.38, sz), ptW(-0.175, -0.025, sz), 0.052, 0.052);
+      // Primary diagonal compression knee-brace from cliff-face rock-anchor shoe up to outer river girder!
+      pushStrutMatrix(ironStrutMatrices, ptW(0.02, -0.78, sz), ptW(0.24, -0.045, sz), 0.054, 0.054);
+      // Mid-level horizontal compression strut bracing the knee-brace directly into the upper rock shoulder
+      pushStrutMatrix(ironStrutMatrices, ptW(-0.15, -0.37, sz), ptW(0.14, -0.37, sz), 0.038, 0.038);
+      // Secondary diagonal web strut bracing the outer tip against vertical shear
+      pushStrutMatrix(ironStrutMatrices, ptW(-0.14, -0.37, sz), ptW(0.23, -0.045, sz), 0.030, 0.030);
+      // Short outer bearing hanger post right under the river-side girder flange
+      pushStrutMatrix(ironStrutMatrices, ptW(0.18, -0.22, sz), ptW(0.18, -0.020, sz), 0.038, 0.038);
+    }
+    // Lateral wind-bracing ties & X-bracing uniting front & rear rock-anchored steel brackets into a rigid 3D truss!
+    pushStrutMatrix(ironStrutMatrices, ptW(-0.16, -0.37, -0.175), ptW(-0.16, -0.37, 0.175), 0.036, 0.036);
+    pushStrutMatrix(ironStrutMatrices, ptW(0.24, -0.045, -0.175), ptW(0.24, -0.045, 0.175), 0.042, 0.050);
+    pushStrutMatrix(ironStrutMatrices, ptW(0.14, -0.37, -0.175), ptW(0.14, -0.37, 0.175), 0.032, 0.032);
+    pushStrutMatrix(ironStrutMatrices, ptW(0.02, -0.78, -0.175), ptW(0.02, -0.78, 0.175), 0.036, 0.036);
+    pushStrutMatrix(ironStrutMatrices, ptW(0.14, -0.37, -0.175), ptW(0.24, -0.045, 0.175), 0.022, 0.022);
+    pushStrutMatrix(ironStrutMatrices, ptW(0.14, -0.37,  0.175), ptW(0.24, -0.045, -0.175), 0.022, 0.022);
+    pushStrutMatrix(ironStrutMatrices, ptW(0.02, -0.78, -0.175), ptW(0.14, -0.37, 0.175), 0.022, 0.022);
+    pushStrutMatrix(ironStrutMatrices, ptW(0.02, -0.78,  0.175), ptW(0.14, -0.37, -0.175), 0.022, 0.022);
   }
 
   // Physically Accurate 3D Braced Twin-Rib Iron Arch Viaduct Span (sampled along ACTUAL trackCurve!)
@@ -1561,11 +1783,21 @@ export function buildTrainTrack(
   const propCyl = track(new THREE.CylinderGeometry(1, 1, 1, 8));
   const propSphere = track(new THREE.SphereGeometry(1, 8, 6));
 
-  // 6a. Detailed Vintage Semaphore Railway Signal Post (stone plinth, iron ladder, service deck & spectacle arm!)
+  // 6a. Detailed Vintage Semaphore Railway Signal Post (placed trackside on Leg 5 right next to the left signal watchtower,
+  //     facing the oncoming train climbing from the under-crossing with clean train clearance!)
   {
-    const sx = -2.35, sz = -0.62;
+    const semU = findClosestU(trackCurve, new THREE.Vector3(-5.68, 2.08, 1.42));
+    const semPt = trackCurve.getPointAt(semU);
+    const semTan = trackCurve.getTangentAt(semU).setY(0).normalize();
+    // Right-hand side of the track in train travel direction (local +Z faces oncoming train -semTan, +X extends away from rails!)
+    const semRightX = -semTan.z;
+    const semRightZ = semTan.x;
+    const semLatOffset = 0.66;
+    const sx = semPt.x + semRightX * semLatOffset;
+    const sz = semPt.z + semRightZ * semLatOffset;
     const sy = getTerrainHeight(sx, sz) - 0.04;
-    sharedPropsBatch.setFrame([sx, sy, sz], 0.45);
+    const semYaw = Math.atan2(-semTan.x, -semTan.z);
+    sharedPropsBatch.setFrame([sx, sy, sz], semYaw);
     const sb = sharedPropsBatch;
 
     const whiteMat = track(new THREE.MeshStandardMaterial({ color: 0xddd6c4, roughness: 0.72 }));
@@ -1897,39 +2129,50 @@ export function buildTrainTrack(
   addSignalTower( 4.34, 3.49, 1.24, 0.40, -0.35); // Right-of-bridge signal interlocking tower
   addSignalTower( 1.25, 6.28, 0.72, 0.30, 0.18);  // Front-right watchman booth (u=0.58, v=0.79)
 
-  // 6c. Handcrafted Bound Golden-Straw Hay Bales on Rough-Hewn Timber Dunnage Skids!
-  //     (Procedural criss-crossing straw PBR texture + twine-cinched organic bale geometry + sisal ropes + loose straw wisps!)
+  // 6c. Realistic Baler-Pressed Golden-Straw Hay Bales on Level Timber Dunnage Pallet!
+  //     (512x512 sun-bleached straw texture + exact-fit braided sisal twine!)
   {
     const hayRand = mulberry32(44921);
-    const sz = 256;
+    const sz = 512;
     const cCol = document.createElement('canvas'); cCol.width = sz; cCol.height = sz;
     const cBmp = document.createElement('canvas'); cBmp.width = sz; cBmp.height = sz;
     const ctxC = cCol.getContext('2d')!;
     const ctxB = cBmp.getContext('2d')!;
 
-    // Deep dark shadow-chaff base so individual golden straw stalks pop with crisp depth!
-    ctxC.fillStyle = '#5c4218';
+    // Warm dry chaff base (natural sun-dried oat/timothy hay, never dark burnt brown!)
+    ctxC.fillStyle = '#8b713b';
     ctxC.fillRect(0, 0, sz, sz);
-    ctxB.fillStyle = '#222222';
+    ctxB.fillStyle = '#383838';
     ctxB.fillRect(0, 0, sz, sz);
 
-    // Paint 750 layered overlapping golden-wheat, toasted-ochre & shadowed straw stalks (wrappable!)
-    for (let i = 0; i < 750; i++) {
+    // Subtle horizontal baler-flake stratification bands (real hay bales are compressed in layered slices!)
+    for (let b = 0; b < 14; b++) {
+      const by0 = (b / 14) * sz;
+      const bh0 = sz / 14;
+      const shade = b % 2 === 0 ? 'rgba(65, 50, 22, 0.14)' : 'rgba(235, 212, 148, 0.10)';
+      ctxC.fillStyle = shade;
+      ctxC.fillRect(0, by0, sz, bh0);
+    }
+
+    // Paint 2,400 crisp fine layered golden-straw, sun-bleached wheat & dry olive-hay stalks (wrappable!)
+    for (let i = 0; i < 2400; i++) {
       const x = hayRand() * sz;
       const y = hayRand() * sz;
-      const len = 18 + hayRand() * 54;
-      const thick = 1.2 + hayRand() * 2.4;
-      // Mostly horizontal packed straw layers with natural organic criss-cross scatter
-      const ang = (hayRand() - 0.5) * (i < 520 ? 0.36 : 1.35);
+      const len = 26 + hayRand() * 88;
+      const thick = 0.9 + hayRand() * 1.9;
+      // Tightly packed horizontal baler orientation with realistic criss-crossing scatter stalks
+      const ang = (hayRand() - 0.5) * (i < 1850 ? 0.22 : 0.85);
       const tone = hayRand();
-      const col = tone < 0.18
-        ? '#4c3513'
-        : tone < 0.45
-          ? '#9c732d'
-          : tone < 0.78
-            ? '#c99b44'
-            : '#e2be6c';
-      const lum = Math.round(70 + tone * 175);
+      const col = tone < 0.12
+        ? '#6c5628'
+        : tone < 0.30
+          ? '#a68b48'
+          : tone < 0.56
+            ? '#c9ac5f'
+            : tone < 0.82
+              ? '#dfc57a'
+              : '#efe0a4';
+      const lum = Math.round(78 + tone * 165);
       const bmpCol = `rgb(${lum},${lum},${lum})`;
 
       for (const ox of [-sz, 0, sz]) {
@@ -1957,157 +2200,276 @@ export function buildTrainTrack(
     const hayColorTex = track(new THREE.CanvasTexture(cCol));
     hayColorTex.colorSpace = THREE.SRGBColorSpace;
     hayColorTex.wrapS = hayColorTex.wrapT = THREE.RepeatWrapping;
-    hayColorTex.repeat.set(2.2, 1.4);
+    hayColorTex.repeat.set(1.6, 1.1);
     hayColorTex.anisotropy = 8;
 
     const hayBumpTex = track(new THREE.CanvasTexture(cBmp));
     hayBumpTex.wrapS = hayBumpTex.wrapT = THREE.RepeatWrapping;
-    hayBumpTex.repeat.set(2.2, 1.4);
+    hayBumpTex.repeat.set(1.6, 1.1);
     hayBumpTex.anisotropy = 8;
 
+    // Pallet placement constants (shared with hayMat triplanar projection so straw stalks align seamlessly along the bales!)
+    const stackCenterX = -4.74;
+    const stackCenterZ = 0.74;
+    const palletTopY = Math.max(
+      getTerrainHeight(-4.95, 0.68),
+      getTerrainHeight(-4.53, 0.80),
+      getTerrainHeight(stackCenterX, stackCenterZ)
+    ) + 0.026;
+    const palletYaw = 0.14;
+    const cP = Math.cos(palletYaw), sP = Math.sin(palletYaw);
+
     const hayMat = track(new THREE.MeshLambertMaterial({
-      color: 0xdcc084,
+      color: 0xe6d3a0,
       map: hayColorTex,
       bumpMap: hayBumpTex,
-      bumpScale: 0.055,
+      bumpScale: 0.024,
     }));
+    hayMat.customProgramCacheKey = () => 'hayBaleTriplanarSoftV1';
+    hayMat.onBeforeCompile = (shader) => {
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          varying vec3 vHayLocalPos;
+          varying vec3 vHayLocalNormal;`
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+          {
+            vec3 hayWp = (modelMatrix * vec4(transformed, 1.0)).xyz - vec3(${stackCenterX.toFixed(4)}, ${palletTopY.toFixed(4)}, ${stackCenterZ.toFixed(4)});
+            vec3 hayWn = normalize(mat3(modelMatrix) * objectNormal);
+            vHayLocalPos = vec3(hayWp.x * ${cP.toFixed(6)} - hayWp.z * ${sP.toFixed(6)}, hayWp.y, hayWp.x * ${sP.toFixed(6)} + hayWp.z * ${cP.toFixed(6)});
+            vHayLocalNormal = normalize(vec3(hayWn.x * ${cP.toFixed(6)} - hayWn.z * ${sP.toFixed(6)}, hayWn.y, hayWn.x * ${sP.toFixed(6)} + hayWn.z * ${cP.toFixed(6)}));
+          }`
+        );
 
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          varying vec3 vHayLocalPos;
+          varying vec3 vHayLocalNormal;`
+        )
+        .replace(
+          '#include <bumpmap_pars_fragment>',
+          `#include <bumpmap_pars_fragment>
+          #ifdef USE_BUMPMAP
+            float sampleHayBumpTri( vec3 pL, vec3 w ) {
+              float bx = texture2D( bumpMap, pL.zy * vec2( 4.2, 4.6 ) + vec2( 0.37, 0.19 ) ).x;
+              float by = texture2D( bumpMap, pL.xz * vec2( 3.6, 3.8 ) ).x;
+              float bz = texture2D( bumpMap, pL.xy * vec2( 3.6, 4.6 ) ).x;
+              return bx * w.x + by * w.y + bz * w.z;
+            }
+          #endif`
+        )
+        .replace(
+          '#include <map_fragment>',
+          `#ifdef USE_MAP
+            vec3 hayTriN = abs( normalize( vHayLocalNormal ) );
+            vec3 hayTriW = pow( hayTriN, vec3( 2.8 ) );
+            hayTriW /= max( hayTriW.x + hayTriW.y + hayTriW.z, 1e-4 );
+            // Seamless triplanar golden-straw projection across rounded bale bevels & corners (ZERO UV edge seams!)
+            vec3 hayColX = texture2D( map, vHayLocalPos.zy * vec2( 4.2, 4.6 ) + vec2( 0.37, 0.19 ) ).rgb * 0.91;
+            vec3 hayColY = texture2D( map, vHayLocalPos.xz * vec2( 3.6, 3.8 ) ).rgb;
+            vec3 hayColZ = texture2D( map, vHayLocalPos.xy * vec2( 3.6, 4.6 ) ).rgb * 0.97;
+            vec3 hayBlendCol = hayColX * hayTriW.x + hayColY * hayTriW.y + hayColZ * hayTriW.z;
+            // Subtle warm fiber variation & soft micro-cavity depth along compressed straw stalks
+            float hayEdgeMix = 1.0 - max( hayTriW.x, max( hayTriW.y, hayTriW.z ) );
+            float hayLum = dot( hayBlendCol, vec3( 0.299, 0.587, 0.114 ) );
+            hayBlendCol *= mix( 0.94, 1.05, smoothstep( 0.22, 0.72, hayLum ) );
+            hayBlendCol *= mix( 1.0, 1.03, hayEdgeMix * 0.5 );
+            diffuseColor.rgb *= hayBlendCol;
+          #endif`
+        )
+        .replace(
+          '#include <normal_fragment_maps>',
+          `#ifdef USE_BUMPMAP
+            vec3 hayBN = abs( normalize( vHayLocalNormal ) );
+            vec3 hayBW = pow( hayBN, vec3( 2.8 ) );
+            hayBW /= max( hayBW.x + hayBW.y + hayBW.z, 1e-4 );
+            vec3 hayDpX = dFdx( vHayLocalPos );
+            vec3 hayDpY = dFdy( vHayLocalPos );
+            float hayH0 = sampleHayBumpTri( vHayLocalPos, hayBW );
+            float hayHx = sampleHayBumpTri( vHayLocalPos + hayDpX, hayBW );
+            float hayHy = sampleHayBumpTri( vHayLocalPos + hayDpY, hayBW );
+            vec2 hayDh = vec2( hayHx - hayH0, hayHy - hayH0 ) * bumpScale;
+            normal = perturbNormalArb( - vViewPosition, normal, hayDh, faceDirection );
+          #endif`
+        )
+        .replace(
+          'float dotNL = saturate( dot( geometryNormal, directLight.direction ) );\n\tvec3 irradiance = dotNL * directLight.color;',
+          `float rawDotNL = dot( geometryNormal, directLight.direction );
+          // Soft fibrous dry-straw wrap-diffuse + subtle grazing fiber sheen so sunlight rolls softly over rounded bale shoulders!
+          float wrapNL = saturate( ( rawDotNL + 0.30 ) / 1.30 );
+          float hayRim = pow( 1.0 - saturate( dot( geometryNormal, geometryViewDir ) ), 2.6 ) * saturate( rawDotNL + 0.45 ) * 0.14;
+          vec3 irradiance = ( mix( saturate( rawDotNL ), wrapNL, 0.55 ) + hayRim ) * directLight.color;`
+        );
+    };
+
+    // Natural pale braided hemp/sisal baling twine (contrasts cleanly without looking like dark brown worms!)
     const twineMat = track(new THREE.MeshLambertMaterial({
-      color: 0x6e4e2c,
+      color: 0xb6955c,
       bumpMap: hayBumpTex,
-      bumpScale: 0.025,
+      bumpScale: 0.015,
     }));
 
-    const strawWispMat = track(new THREE.MeshLambertMaterial({
-      color: 0xd4a952,
-    }));
+    const bw = 0.44, bh = 0.23, bd = 0.29;
+    // Shared exact deformation function so BOTH the welded rounded bale mesh AND the baling-twine loops match 1:1!
+    const deformBalePoint = (x0: number, y0: number, z0: number, seed: number): [number, number, number] => {
+      const hx = bw * 0.5, hy = bh * 0.5, hz = bd * 0.5;
+      // Generous C1 rounded-box bevel (R = 4.2 cm) eliminating sharp 90-degree brick edges & corners!
+      const bevelR = 0.042;
+      const cx = hx - bevelR, cy = hy - bevelR, cz = hz - bevelR;
+      const qx = Math.max(-cx, Math.min(cx, x0));
+      const qy = Math.max(-cy, Math.min(cy, y0));
+      const qz = Math.max(-cz, Math.min(cz, z0));
+      const dx = x0 - qx, dy = y0 - qy, dz = z0 - qz;
+      const dLen = Math.hypot(dx, dy, dz);
+      let x = dLen > 1e-6 ? qx + (dx / dLen) * bevelR : x0;
+      let y = dLen > 1e-6 ? qy + (dy / dLen) * bevelR : y0;
+      let z = dLen > 1e-6 ? qz + (dz / dLen) * bevelR : z0;
 
-    // Sculpted organic compressed hay bale geometry with twin baling-twine cinch grooves & bumpy packed straw silhouette!
+      // Smooth outward normal direction (continuous everywhere, zero discontinuity across midlines!)
+      const onx = x / hx, ony = y / hy, onz = z / hz;
+      const onLen = Math.hypot(onx, ony, onz) || 1;
+      const ux = onx / onLen, uy = ony / onLen, uz = onz / onLen;
+
+      // Soft pillowed twin baling-twine cinch indentations at x = +-0.125 + natural belly & weight slump
+      const dRopeL = Math.abs(x + 0.125);
+      const dRopeR = Math.abs(x - 0.125);
+      const cinch = Math.exp(-(dRopeL * dRopeL) / 0.00042) + Math.exp(-(dRopeR * dRopeR) / 0.00042);
+      const radialCinch = 1.0 - cinch * 0.068;
+      const nx = x / hx;
+      const belly = 1.0 + (1.0 - Math.min(1, nx * nx)) * 0.036;
+      const slump = 1.0 - (y / hy) * 0.022;
+      y *= radialCinch * belly;
+      z *= radialCinch * belly * slump;
+
+      // Organic compressed-straw cluster & baler-flake irregularity so NO edge reads as a ruler-straight CAD bevel!
+      const clump =
+        Math.sin(x * 16.0 + z * 13.0 + seed * 3.1) * 0.0044 +
+        Math.cos(y * 19.0 - x * 14.0 + z * 11.0 + seed * 5.7) * 0.0036;
+      const flake =
+        Math.sin(x * 46.0 + Math.sin(z * 17.0 + seed) * 1.4 + seed * 2.3) * 0.0019 +
+        Math.cos(z * 38.0 + y * 29.0 + seed * 4.9) * 0.0016;
+      const organic = clump + flake;
+      x += ux * organic * 0.85;
+      y += uy * organic;
+      z += uz * organic;
+      return [x, y, z];
+    };
+
+    // Weld coincident BoxGeometry face vertices BEFORE computing vertex normals -> 100% smooth continuous edges!
+    const weldBaleGeometry = (src: THREE.BufferGeometry): THREE.BufferGeometry => {
+      const pos = src.attributes.position;
+      const uv = src.attributes.uv;
+      const idxAttr = src.index;
+      const invTol = 1e4;
+      const map = new Map<string, number>();
+      const newPos: number[] = [];
+      const newUv: number[] = [];
+      const remap = new Int32Array(pos.count);
+
+      for (let i = 0; i < pos.count; i++) {
+        const px = pos.getX(i), py = pos.getY(i), pz = pos.getZ(i);
+        const key = `${Math.round(px * invTol)}_${Math.round(py * invTol)}_${Math.round(pz * invTol)}`;
+        let ni = map.get(key);
+        if (ni === undefined) {
+          ni = newPos.length / 3;
+          map.set(key, ni);
+          newPos.push(px, py, pz);
+          newUv.push(uv.getX(i), uv.getY(i));
+        }
+        remap[i] = ni;
+      }
+
+      const newIndices: number[] = [];
+      if (idxAttr) {
+        for (let i = 0; i < idxAttr.count; i++) {
+          newIndices.push(remap[idxAttr.getX(i)]);
+        }
+      } else {
+        for (let i = 0; i < pos.count; i++) newIndices.push(remap[i]);
+      }
+
+      const out = new THREE.BufferGeometry();
+      out.setAttribute('position', new THREE.Float32BufferAttribute(newPos, 3));
+      out.setAttribute('uv', new THREE.Float32BufferAttribute(newUv, 2));
+      out.setIndex(newIndices);
+      src.dispose();
+      return out;
+    };
+
     const createSculptedHayBaleGeo = (seed: number): THREE.BufferGeometry => {
-      const bw = 0.44, bh = 0.235, bd = 0.29;
-      const g = new THREE.BoxGeometry(bw, bh, bd, 16, 8, 10);
+      const raw = new THREE.BoxGeometry(bw, bh, bd, 28, 16, 18);
+      const g = weldBaleGeometry(raw);
       const p = g.attributes.position;
       for (let i = 0; i < p.count; i++) {
-        let x = p.getX(i), y = p.getY(i), z = p.getZ(i);
-        const nx = x / (bw * 0.5);
-        const ny = y / (bh * 0.5);
-        const nz = z / (bd * 0.5);
-
-        // Soft organic pillow-rounding of sharp box corners & edges
-        const edgeRound = Math.pow(Math.abs(nx), 4) * 0.08 + Math.pow(Math.abs(ny), 4) * 0.09 + Math.pow(Math.abs(nz), 4) * 0.08;
-        const roundScale = 1.0 - edgeRound * 0.34;
-        x *= roundScale;
-        y *= roundScale;
-        z *= roundScale;
-
-        // Twin baling-twine cinch waist grooves at x = +-0.115 (straw visibly pinches under tight ropes and bulges between!)
-        const dRopeL = Math.abs(x + 0.115);
-        const dRopeR = Math.abs(x - 0.115);
-        const cinch = Math.exp(-(dRopeL * dRopeL) / 0.00048) + Math.exp(-(dRopeR * dRopeR) / 0.00048);
-        const radialCinch = 1.0 - cinch * 0.11;
-        // Subtle outward belly bulge between the ropes
-        const bulge = 1.0 + (1.0 - Math.min(1, nx * nx)) * 0.055;
-        y *= radialCinch * bulge;
-        z *= radialCinch * bulge;
-
-        // Organic bumpy hand-packed straw irregularity across every surface
-        const bump =
-          Math.sin(x * 38.0 + z * 24.0 + seed * 5.1) * 0.0065 +
-          Math.cos(y * 44.0 - x * 29.0 + seed * 3.7) * 0.0055 +
-          Math.sin(z * 52.0 + y * 31.0 + seed * 8.3) * 0.0045;
-        x += Math.sign(x) * bump * 0.7;
-        y += Math.sign(y) * bump;
-        z += Math.sign(z) * bump;
-
+        const [x, y, z] = deformBalePoint(p.getX(i), p.getY(i), p.getZ(i), seed);
         p.setXYZ(i, x, y, z);
       }
       g.computeVertexNormals();
       return g;
     };
 
-    // Build reusable tight sisal baling-twine loop sitting cleanly inside the cinched grooves!
-    const makeTwineLoopGeo = (): THREE.TubeGeometry => {
-      const hy = 0.106, hz = 0.132;
-      const pts = [
-        new THREE.Vector3(0,  hy, -hz * 0.85),
-        new THREE.Vector3(0,  hy,  0),
-        new THREE.Vector3(0,  hy,  hz * 0.85),
-        new THREE.Vector3(0,  0,   hz),
-        new THREE.Vector3(0, -hy,  hz * 0.85),
-        new THREE.Vector3(0, -hy,  0),
-        new THREE.Vector3(0, -hy, -hz * 0.85),
-        new THREE.Vector3(0,  0,  -hz),
-      ];
+    // Exact surface-hugging braided sisal twine loop tracing the EXACT rounded bale perimeter through deformBalePoint!
+    const makeExactTwineLoopGeo = (xRope: number, seed: number): THREE.TubeGeometry => {
+      const hy = bh * 0.5;
+      const hz = bd * 0.5;
+      const samples = 64;
+      const pts: THREE.Vector3[] = [];
+      for (let k = 0; k < samples; k++) {
+        const a = (k / samples) * Math.PI * 2;
+        const ca = Math.cos(a), sa = Math.sin(a);
+        const boxScale = 1.0 / Math.max(Math.abs(ca), Math.abs(sa), 1e-4);
+        const sy = sa * boxScale * hy;
+        const sz = ca * boxScale * hz;
+        const [dx, dy, dz] = deformBalePoint(xRope, sy, sz, seed);
+        const nl = Math.hypot(dy, dz) || 1;
+        pts.push(new THREE.Vector3(dx, dy + (dy / nl) * 0.0034, dz + (dz / nl) * 0.0034));
+      }
       const curve = new THREE.CatmullRomCurve3(pts, true, 'centripetal', 0.5);
-      return new THREE.TubeGeometry(curve, 24, 0.0065, 6, true);
+      return new THREE.TubeGeometry(curve, 64, 0.0036, 6, true);
     };
 
     sharedPropsBatch.setFrame(null);
     const hb = sharedPropsBatch;
-    const twineLoopGeo = makeTwineLoopGeo();
-    const wispGeo = new THREE.CylinderGeometry(0.0022, 0.0042, 1.0, 4);
 
-    // Two rough-hewn weathered timber dunnage skids resting solidly on the mossy ground underneath the hay stack!
-    const baseY0 = getTerrainHeight(-4.76, 0.74);
-    for (const szOff of [-0.14, 0.14]) {
-      hb.add(softPropBox, towerTrimMat, [-4.76, baseY0 + 0.015, 0.75 + szOff], [0, 0.12, 0], [0.76, 0.052, 0.068]);
+    // Level rough-hewn weathered timber dunnage pallet seated solidly into the sloped ground (zero floating bales!)
+    // Two sturdy longitudinal ground runners (deep enough to embed cleanly into the slope!)
+    for (const szOff of [-0.15, 0.15]) {
+      const rx = stackCenterX + szOff * sP;
+      const rz = stackCenterZ + szOff * cP;
+      hb.add(softPropBox, towerTimberMat, [rx, palletTopY - 0.055, rz], [0, palletYaw, 0], [0.88, 0.09, 0.062]);
+    }
+    // Four cross deck slats forming a crisp flat hay pallet surface at y = palletTopY!
+    for (const sxOff of [-0.34, -0.11, 0.11, 0.34]) {
+      const sx = stackCenterX + sxOff * cP;
+      const sz = stackCenterZ - sxOff * sP;
+      hb.add(softPropBox, towerTimberMat, [sx, palletTopY - 0.008, sz], [0, palletYaw, 0], [0.095, 0.018, 0.40]);
     }
 
+    // Three cleanly stacked hay bales resting squarely on the level pallet (2 bottom side-by-side + 1 bridging on top!)
     const bales: Array<[number, number, number, number, number]> = [
-      [-4.94, 0.69, 0.032, 0.34, 1.1],
-      [-4.54, 0.81, 0.032, -0.18, 2.3],
-      [-4.75, 0.74, 0.248, 0.11, 3.7],
+      [stackCenterX - 0.235 * cP, stackCenterZ + 0.235 * sP, palletTopY + bh * 0.49, palletYaw + 0.04, 1.1],
+      [stackCenterX + 0.235 * cP, stackCenterZ - 0.235 * sP, palletTopY + bh * 0.49, palletYaw - 0.05, 2.3],
+      [stackCenterX + 0.015 * cP, stackCenterZ - 0.015 * sP, palletTopY + bh * 1.44, palletYaw + 0.09, 3.7],
     ];
 
-    for (const [hx, hz, hyOff, rot, seed] of bales) {
-      const by = getTerrainHeight(hx, hz) + 0.115 + hyOff;
+    for (const [hx, hz, by, rot, seed] of bales) {
       const baleGeo = createSculptedHayBaleGeo(seed);
       hb.add(baleGeo, hayMat, [hx, by, hz], [0, rot, 0]);
       baleGeo.dispose();
 
-      // Twin braided sisal baling-twine ropes cinched around each bale!
-      const cR = Math.cos(rot), sR = Math.sin(rot);
-      for (const rx of [-0.115, 0.115]) {
-        hb.add(twineLoopGeo, twineMat, [hx + rx * cR, by, hz - rx * sR], [0, rot, 0]);
-      }
-
-      // 28 Loose protruding golden straw stalks poking organically out of the bale ends & corners!
-      for (let w = 0; w < 28; w++) {
-        const endSide = w % 2 === 0 ? 1 : -1;
-        const lx = endSide * (0.18 + hayRand() * 0.06);
-        const ly = (hayRand() - 0.5) * 0.18;
-        const lz = (hayRand() - 0.5) * 0.24;
-        const wx = hx + lx * cR + lz * sR;
-        const wz = hz - lx * sR + lz * cR;
-        const wLen = 0.055 + hayRand() * 0.075;
-        hb.add(
-          wispGeo,
-          strawWispMat,
-          [wx, by + ly, wz],
-          [(hayRand() - 0.5) * 1.1, rot + (hayRand() - 0.5) * 1.4, Math.PI * 0.5 + (hayRand() - 0.5) * 0.65],
-          [1, wLen, 1]
-        );
+      // Exact surface-hugging twin pale sisal baling-twine loops (zero clipping or burying!)
+      for (const rx of [-0.125, 0.125]) {
+        const loopGeo = makeExactTwineLoopGeo(rx, seed);
+        hb.add(loopGeo, twineMat, [hx, by, hz], [0, rot, 0]);
+        loopGeo.dispose();
       }
     }
-
-    // Scattered loose golden straw stalks on the mossy ground around the dunnage skids!
-    for (let s = 0; s < 42; s++) {
-      const ang = hayRand() * Math.PI * 2;
-      const rad = 0.18 + hayRand() * 0.42;
-      const sx = -4.75 + Math.cos(ang) * rad;
-      const sz = 0.75 + Math.sin(ang) * rad;
-      const sy = getTerrainHeight(sx, sz) + 0.014;
-      hb.add(
-        wispGeo,
-        strawWispMat,
-        [sx, sy, sz],
-        [Math.PI * 0.5 + (hayRand() - 0.5) * 0.25, hayRand() * Math.PI * 2, (hayRand() - 0.5) * 0.25],
-        [1.1, 0.08 + hayRand() * 0.10, 1.1]
-      );
-    }
-
-    twineLoopGeo.dispose();
-    wispGeo.dispose();
   }
   sharedPropsBatch.flush(propsGroup);
 
