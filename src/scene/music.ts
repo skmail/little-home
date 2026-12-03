@@ -1,15 +1,16 @@
 /**
- * 100% Procedural Cozy Chamber Music Engine (Web Audio API — zero external audio files!).
+ * 100% Procedural Cozy Ambient Music Engine (Web Audio API — zero external audio files!).
  *
- * Synthesizes a warm, nostalgic pastoral score inspired by acoustic film soundtracks:
- *   - Felt Upright Piano: Slightly inharmonic multi-partial strings + soft felt hammer thump
- *     + dynamic velocity-tracked low-pass decay into a lush wooden-hall reverb.
- *   - Expressive Solo Violin: Dual detuned bowed oscillators shaped through dual wooden
- *     violin-body formants (~460 Hz & ~1150 Hz), slow bow swell, and delayed human vibrato (~5.1 Hz).
- *   - Warm Cello Anchor: Soft low-passed downbeat root sustain grounding each pastoral chord.
+ * Tuned quietly behind the 3D nature & steam soundscape so river, birds, wind & steam always lead:
  *
- * Composed in sunny D Major (70 BPM gentle pastoral rubato) with breathing rests between violin
- * phrases so it wraps cozily around the 3D river, birdsong, and forest wind without overpowering them.
+ * 1. Pastoral Countryside Score (`classic` / `modern` — D Major, ~68 BPM 6/8 rubato):
+ *    - Soft Felt Upright Piano, gentle Solo Violin with breathing rests, and Warm Cello Anchor.
+ *
+ * 2. Whisper-Soft Ambient Train Score (`train` — A Major, ultra-sparse ~5.6 s phrasing):
+ *    - Distant Felt Upright Piano: 2-3 slow, long-ringing warm notes per phrase separated by
+ *      generous 5-11 second stretches of pure uninterrupted nature & steam silence.
+ *    - Faint Twilight Celesta Chime: an occasional single soft reverberated bell note in A Major,
+ *      harmonically aligned with the locomotive's A-major brass whistle (440/554/659 Hz).
  */
 
 import {
@@ -19,6 +20,7 @@ import {
 } from './audioPrebake';
 import { createAudioContext, fadeParam } from './audioContext';
 import type { PrebakedAudioRaw } from './audioSynth';
+import type { SceneVariant } from './params';
 
 export interface CozyMusicSystem {
   prepare: (existingCtx?: AudioContext) => Promise<void>;
@@ -86,7 +88,90 @@ const VIOLIN_PHRASES: Array<Array<{ beat: number; dur: number; step: number; vel
   ],
 ];
 
-export function createCozyMusic(): CozyMusicSystem {
+// ---------------------------------------------------------------------------
+// Train Scene — Whisper-Soft Ultra-Sparse Ambient Felt Piano & Faint Chimes (A Major)
+// Generous silent breathing bars so the river, birds, breeze & soft steam always lead.
+// ---------------------------------------------------------------------------
+interface AmbientPhrase {
+  /** null = pure nature silence bar (let waterfalls, birds & steam breathe uninterrupted!) */
+  notes: Array<{ beat: number; dur: number; midi: number; vel: number }> | null;
+  /** Optional single faint distant celesta chime drifting in reverb */
+  chime?: { beat: number; midi: number; vel: number };
+}
+
+// 12-bar meditative A-major cycle (~67 seconds total; 5 full silent bars + 7 ultra-sparse drifting bars)
+const TRAIN_AMBIENT_CYCLE: AmbientPhrase[] = [
+  // 0: Warm open A-major fifth + major 9th drifting gently out of silence
+  {
+    notes: [
+      { beat: 0.2, dur: 3.6, midi: 57, vel: 0.34 }, // A3
+      { beat: 1.4, dur: 3.4, midi: 64, vel: 0.32 }, // E4
+      { beat: 2.5, dur: 3.2, midi: 71, vel: 0.28 }, // B4
+    ],
+  },
+  // 1: Pure nature silence — let the river, birds & steam breathe
+  { notes: null },
+  // 2: Soft F#m9 sigh
+  {
+    notes: [
+      { beat: 0.3, dur: 3.6, midi: 54, vel: 0.30 }, // F#3
+      { beat: 1.7, dur: 3.4, midi: 61, vel: 0.30 }, // C#4
+      { beat: 2.8, dur: 3.0, midi: 68, vel: 0.26 }, // G#4
+    ],
+    chime: { beat: 3.1, midi: 81, vel: 0.26 }, // single faint A5 bell
+  },
+  // 3: Tender Dmaj9 resonance
+  {
+    notes: [
+      { beat: 0.4, dur: 3.8, midi: 50, vel: 0.32 }, // D3
+      { beat: 1.8, dur: 3.4, midi: 61, vel: 0.28 }, // C#4
+      { beat: 2.9, dur: 3.2, midi: 66, vel: 0.26 }, // F#4
+    ],
+  },
+  // 4: Pure nature silence
+  { notes: null },
+  // 5: Pure nature silence (long open 11-second nature window!)
+  { notes: null },
+  // 6: Gentle C#m7 float
+  {
+    notes: [
+      { beat: 0.2, dur: 3.6, midi: 61, vel: 0.30 }, // C#4
+      { beat: 1.6, dur: 3.4, midi: 64, vel: 0.28 }, // E4
+      { beat: 2.8, dur: 3.2, midi: 71, vel: 0.26 }, // B4
+    ],
+  },
+  // 7: Soft Bm9 resting note
+  {
+    notes: [
+      { beat: 0.5, dur: 3.6, midi: 59, vel: 0.30 }, // B3
+      { beat: 2.0, dur: 3.4, midi: 66, vel: 0.26 }, // F#4
+    ],
+    chime: { beat: 2.6, midi: 85, vel: 0.24 }, // single faint C#6 bell
+  },
+  // 8: Pure nature silence
+  { notes: null },
+  // 9: Warm D/E suspension
+  {
+    notes: [
+      { beat: 0.3, dur: 3.8, midi: 52, vel: 0.30 }, // E3
+      { beat: 1.5, dur: 3.4, midi: 62, vel: 0.28 }, // D4
+      { beat: 2.7, dur: 3.2, midi: 69, vel: 0.28 }, // A4
+    ],
+  },
+  // 10: Quiet Amaj7 home arrival (in harmony with A-major whistle!)
+  {
+    notes: [
+      { beat: 0.2, dur: 4.0, midi: 57, vel: 0.32 }, // A3
+      { beat: 1.8, dur: 3.6, midi: 64, vel: 0.28 }, // E4
+    ],
+    chime: { beat: 2.9, midi: 88, vel: 0.22 }, // faint distant E6 chime
+  },
+  // 11: Pure nature silence
+  { notes: null },
+];
+
+export function createCozyMusic(variant: SceneVariant = 'classic'): CozyMusicSystem {
+  const isTrainAmbient = variant === 'train';
   let ctx: AudioContext | null = null;
   let ownsCtx = false;
   let musicMaster: GainNode | null = null;
@@ -102,16 +187,18 @@ export function createCozyMusic(): CozyMusicSystem {
   let nextBarTime = 0;
   let barIndex = 0;
   let lastViolinMidi = 74; // D5
-  const rng = makeRng(202612);
+  const rng = makeRng(isTrainAmbient ? 202684 : 202612);
 
-  // Gentle 68 BPM waltz / pastoral 6/8 bar (~4.6 seconds per 6-beat bar — spacious & unhurried!)
-  const BEAT_SEC = 0.76;
-  const BEATS_PER_BAR = 6;
+  // Classic/Modern: 68 BPM pastoral 6/8 bar (~4.56 s per 6-beat bar)
+  // Train:          slow, spacious ambient phrasing (~5.6 s per 4-beat bar with frequent silent bars)
+  const BEAT_SEC = isTrainAmbient ? 1.4 : 0.76;
+  const BEATS_PER_BAR = isTrainAmbient ? 4 : 6;
   const BAR_SEC = BEAT_SEC * BEATS_PER_BAR;
-  const TARGET_GAIN = 0.34; // Cozy, warm ambient level tucked gracefully under nature & birds!
-  // Music enters after the nature beds have started their swell, and rises more slowly.
-  const ENTRY_DELAY_SEC = 1.2;
-  const ENTRY_SWELL_SEC = 3.0;
+  // Tucked gently FAR behind the 3D river, waterfalls, birds & steam so nature always stays front and center!
+  const TARGET_GAIN = isTrainAmbient ? 0.15 : 0.20;
+  // Music enters softly well after the nature beds have opened
+  const ENTRY_DELAY_SEC = isTrainAmbient ? 2.4 : 1.5;
+  const ENTRY_SWELL_SEC = 3.8;
   const MUTE_OUT_SEC = 0.3;
   const MUTE_IN_SEC = 0.6;
 
@@ -123,7 +210,8 @@ export function createCozyMusic(): CozyMusicSystem {
 
     const warmLP = audioCtx.createBiquadFilter();
     warmLP.type = 'lowpass';
-    warmLP.frequency.value = 3800; // silky felt/acoustic top roll-off
+    // Soft, muted velvet top roll-off so music blends into valley air and never distracts from nature
+    warmLP.frequency.value = isTrainAmbient ? 2800 : 3400;
     warmLP.Q.value = 0.45;
 
     const comp = audioCtx.createDynamicsCompressor();
@@ -136,11 +224,12 @@ export function createCozyMusic(): CozyMusicSystem {
     musicMaster = audioCtx.createGain();
     musicMaster.gain.value = 0; // silent until start()
 
+    // Deeper hall reverb ratio on train ambient so notes feel soft and distant behind the nature bed
     dryBus = audioCtx.createGain();
-    dryBus.gain.value = 0.56;
+    dryBus.gain.value = isTrainAmbient ? 0.36 : 0.52;
 
     wetBus = audioCtx.createGain();
-    wetBus.gain.value = 0.54;
+    wetBus.gain.value = isTrainAmbient ? 0.72 : 0.56;
 
     const reverb = audioCtx.createConvolver();
     reverb.buffer = float32ToStereoAudioBuffer(audioCtx, raw.hallReverbL, raw.hallReverbR, raw.sampleRate);
@@ -375,6 +464,99 @@ export function createCozyMusic(): CozyMusicSystem {
     sub.start(tStart); sub.stop(stopAt);
   }
 
+  /** Plays a single faint, reverberant celesta bell chime floating softly behind nature. */
+  function scheduleCelesta(
+    audioCtx: AudioContext,
+    midi: number,
+    tStart: number,
+    dur: number,
+    vel: number,
+    panVal: number
+  ) {
+    if (!dryBus || !wetBus || !hammerBuf) return;
+    const f0 = midiToHz(midi);
+
+    const pan = audioCtx.createStereoPanner ? audioCtx.createStereoPanner() : null;
+    if (pan) pan.pan.value = Math.max(-0.45, Math.min(0.45, panVal));
+
+    const o1 = audioCtx.createOscillator();
+    o1.type = 'sine';
+    o1.frequency.setValueAtTime(f0, tStart);
+
+    const o2 = audioCtx.createOscillator();
+    o2.type = 'sine';
+    o2.frequency.setValueAtTime(f0 * 2.001, tStart);
+    const g2 = audioCtx.createGain();
+    g2.gain.setValueAtTime(0.16 * vel, tStart);
+    g2.gain.exponentialRampToValueAtTime(0.0001, tStart + dur * 0.40);
+
+    const env = audioCtx.createGain();
+    const peak = 0.055 * vel;
+    env.gain.setValueAtTime(0.0001, tStart);
+    env.gain.linearRampToValueAtTime(peak, tStart + 0.012);
+    env.gain.exponentialRampToValueAtTime(peak * 0.36, tStart + Math.min(0.45, dur * 0.28));
+    env.gain.exponentialRampToValueAtTime(0.0001, tStart + dur);
+
+    o1.connect(env);
+    o2.connect(g2); g2.connect(env);
+
+    // Mostly wet reverb so the chime sounds distant and dreamlike, never sharp!
+    const cDry = audioCtx.createGain();
+    cDry.gain.value = 0.42;
+    const cWet = audioCtx.createGain();
+    cWet.gain.value = 1.85;
+    if (pan) {
+      env.connect(pan);
+      pan.connect(cDry); cDry.connect(dryBus);
+      pan.connect(cWet); cWet.connect(wetBus);
+    } else {
+      env.connect(cDry); cDry.connect(dryBus);
+      env.connect(cWet); cWet.connect(wetBus);
+    }
+
+    const stopAt = tStart + dur + 0.08;
+    o1.start(tStart); o1.stop(stopAt);
+    o2.start(tStart); o2.stop(tStart + dur * 0.44);
+  }
+
+  /** Schedules one slow, ultra-sparse ambient bar for `?scene=train` (mostly silence + drifting felt piano). */
+  function scheduleTrainAmbientBar(audioCtx: AudioContext, tBar: number, idx: number) {
+    const phrase = TRAIN_AMBIENT_CYCLE[idx % TRAIN_AMBIENT_CYCLE.length];
+    if (!phrase.notes) return; // Pure open nature & steam silence!
+
+    const nowGuard = audioCtx.currentTime + 0.01;
+    // Occasionally skip an extra bar on later cycles so the ambient flow stays organic and never loops stiffly
+    if (idx >= TRAIN_AMBIENT_CYCLE.length && rng() < 0.22) return;
+
+    for (let i = 0; i < phrase.notes.length; i++) {
+      const n = phrase.notes[i];
+      // Sometimes let the final note dissolve into silence for extra breathing room
+      if (i === phrase.notes.length - 1 && rng() < 0.25) continue;
+      const rubato = (rng() - 0.5) * 0.14;
+      const tNote = Math.max(nowGuard, tBar + n.beat * BEAT_SEC + rubato);
+      scheduleFeltPiano(
+        audioCtx,
+        n.midi,
+        tNote,
+        n.dur * BEAT_SEC,
+        n.vel * (0.85 + rng() * 0.24)
+      );
+    }
+
+    if (phrase.chime && rng() < 0.72) {
+      const c = phrase.chime;
+      const tChime = Math.max(nowGuard, tBar + c.beat * BEAT_SEC + (rng() - 0.5) * 0.12);
+      scheduleCelesta(
+        audioCtx,
+        c.midi,
+        tChime,
+        BEAT_SEC * 2.8,
+        c.vel * (0.85 + rng() * 0.22),
+        (rng() - 0.5) * 0.55
+      );
+    }
+  }
+
   /** Schedules one full 6-beat pastoral bar (felt piano arpeggio + cello anchor + lyrical violin phrases). */
   function scheduleBar(audioCtx: AudioContext, tBar: number, idx: number) {
     const chord = PROGRESSION[idx % PROGRESSION.length];
@@ -535,7 +717,11 @@ export function createCozyMusic(): CozyMusicSystem {
       nextBarTime = ctx.currentTime + 0.15;
     }
     while (nextBarTime < lookahead) {
-      scheduleBar(ctx, nextBarTime, barIndex);
+      if (isTrainAmbient) {
+        scheduleTrainAmbientBar(ctx, nextBarTime, barIndex);
+      } else {
+        scheduleBar(ctx, nextBarTime, barIndex);
+      }
       nextBarTime += BAR_SEC;
       barIndex++;
     }

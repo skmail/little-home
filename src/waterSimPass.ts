@@ -261,7 +261,7 @@ export class WaterSimulation {
 
           // 1. Semi-Lagrangian advection of wave height & velocity along river current
           //    Guarded against advecting from dry banks/rocks so boundaries stay silky clean!
-          vec2 advOff = flow * (uSubDt * 0.52 * uSimBounds.z);
+          vec2 advOff = flow * (uSubDt * 0.84 * uSimBounds.z);
           vec2 srcUv = clamp(vUv - advOff, uTexel, vec2(1.0) - uTexel);
           float srcOpen = texture2D(tFlowObs, srcUv).b;
           vec2 safeUv = mix(vUv, srcUv, smoothstep(0.08, 0.38, srcOpen));
@@ -293,28 +293,16 @@ export class WaterSimulation {
           // CFL-safe wave speed squared (c^2 <= 0.24 for 2D explicit grid)
           vel += lap * 0.21;
 
-          // 3. Physical Wave Sources:
-          //    A) Waterfall plunges & wet boulder bow-wave boiling!
+          // 3. Physical Wave Sources (kept ultra-smooth & quiet -> zero Nyquist bullseye ringing around rocks!):
+          //    A) Gentle waterfall plunge agitation
           if (emit > 0.01) {
-            float n1 = sNoise(worldXZ * 3.8 + vec2(uTime * 2.4, -uTime * 3.1));
-            float n2 = sNoise(worldXZ * 7.6 - vec2(uTime * 3.9,  uTime * 2.7));
-            float impulse = ((n1 - 0.5) * 0.65 + (n2 - 0.5) * 0.55) * emit;
-            vel += impulse * 0.28;
+            float n1 = sNoise(worldXZ * 3.4 + vec2(uTime * 1.6, -uTime * 2.1));
+            float n2 = sNoise(worldXZ * 6.8 - vec2(uTime * 2.3,  uTime * 1.9));
+            float impulse = ((n1 - 0.5) * 0.60 + (n2 - 0.5) * 0.40) * emit;
+            vel += impulse * 0.075;
           }
 
-          //    B) Subtle continuous river-bed riffle & sheltered cove breathing ripples
-          if (flowSpd > 0.08) {
-            float riffle = sin(worldXZ.x * 5.2 + worldXZ.y * 4.4 - uTime * 3.8)
-                         * cos(worldXZ.x * 3.7 - worldXZ.y * 6.1 + uTime * 2.9);
-            vel += riffle * 0.0055 * clamp(flowSpd, 0.0, 1.2);
-          } else {
-            // Very delicate concentric breathing ripple in the calm emerald rock cove
-            vec2 dCove = worldXZ - vec2(-1.68, 5.42);
-            float rC = length(dCove);
-            if (rC < 0.22) {
-              vel += sin(uTime * 3.1) * exp(-rC * rC * 55.0) * 0.018;
-            }
-          }
+          //    B) Quiet river & serene cove (no periodic sine riffles -> zero artificial standing patterns!)
 
           //    C) Live Interactive First-Person Wading Bow-Wave, Wake & Splash Bursts!
           float playerFoamInject = 0.0;
@@ -334,21 +322,21 @@ export class WaterSimulation {
             }
           }
 
-          // Viscous damping + gentle spatial viscosity (eliminates 2*dx Nyquist staircase ripples at shorelines!)
-          float damp = mix(0.976, 0.948, smoothstep(0.0, 0.9, flowSpd));
-          vel = clamp(vel * damp, -0.42, 0.42);
+          // Smooth viscous damping eliminates all concentric PDE grid-ringing artifacts around boulders!
+          float damp = mix(0.955, 0.925, smoothstep(0.0, 0.9, flowSpd));
+          vel = clamp(vel * damp, -0.22, 0.22);
           float hAvg = (hL + hR + hD + hU) * 0.25;
-          h = clamp((mix(h, hAvg, 0.08) + vel) * 0.990, -0.72, 0.72);
+          h = clamp((mix(h, hAvg, 0.14) + vel) * 0.980, -0.35, 0.35);
           // Smooth edge sponge right along banks so no edge ringing ever accumulates
           float edgeSponge = smoothstep(0.03, 0.22, openW);
           h *= edgeSponge;
           vel *= edgeSponge;
 
           // 4. Advected Turbulent Foam Concentration (B channel):
-          //    Foam rides the surface current with gentle cross-stream curl dispersion & natural bubble decay!
-          float curlN = sNoise(worldXZ * 2.1 + vec2(uTime * 0.32, -uTime * 0.26)) - 0.5;
-          vec2 perpFlow = vec2(-flow.y, flow.x) * (curlN * 0.42);
-          vec2 foamAdv = (flow + perpFlow) * (uSubDt * 0.88 * uSimBounds.z);
+          //    Foam rides the surface current briskly with gentle cross-stream curl dispersion & natural bubble decay!
+          float curlN = sNoise(worldXZ * 2.4 + vec2(uTime * 0.52, -uTime * 0.44)) - 0.5;
+          vec2 perpFlow = vec2(-flow.y, flow.x) * (curlN * 0.45);
+          vec2 foamAdv = (flow + perpFlow) * (uSubDt * 1.48 * uSimBounds.z);
           vec2 fUv = clamp(vUv - foamAdv, uTexel, vec2(1.0) - uTexel);
           float fOpen = texture2D(tFlowObs, fUv).b;
           vec2 safeFUv = mix(vUv, fUv, smoothstep(0.06, 0.32, fOpen));
@@ -361,15 +349,14 @@ export class WaterSimulation {
             texture2D(tState, clamp(safeFUv + vec2(0.0, uTexel.y), uTexel, vec2(1.0) - uTexel)).b +
             texture2D(tState, clamp(safeFUv - vec2(0.0, uTexel.y), uTexel, vec2(1.0) - uTexel)).b
           ) * 0.25;
-          float foam = mix(fC, fDiff, 0.18);
+          float foam = mix(fC, fDiff, 0.14);
 
-          // Spawn aerated foam at waterfall plunges, boulder collisions, breaking crests & player wakes
-          float emitNoise = 0.45 + 0.85 * sNoise(worldXZ * 5.2 + vec2(-uTime * 1.6, uTime * 2.1));
-          float crestSpawn = smoothstep(0.08, 0.28, abs(lap)) * 0.16 * smoothstep(0.18, 0.65, flowSpd);
-          foam += (emit * 0.18 * emitNoise + crestSpawn + playerFoamInject);
+          // Spawn soft aerated foam strictly at waterfall plunges & player wakes (clean & restrained!)
+          float emitNoise = 0.42 + 0.85 * sNoise(worldXZ * 4.8 + vec2(-uTime * 1.4, uTime * 1.8));
+          foam += (emit * 0.095 * emitNoise + playerFoamInject);
 
-          // Natural bubble-pop decay (keeps deep turquoise clear stretches between lacy whitewater trails!)
-          float foamDecay = mix(0.950, 0.978, smoothstep(0.05, 0.85, flowSpd));
+          // Gentle natural bubble dissipation so clear quiet turquoise water dominates the river
+          float foamDecay = mix(0.925, 0.952, smoothstep(0.05, 0.85, flowSpd));
           foam = clamp(foam * foamDecay, 0.0, 1.0) * smoothstep(0.02, 0.14, openW);
 
           // Smoothed curvature in A channel for real-time wave-focused submerged caustics

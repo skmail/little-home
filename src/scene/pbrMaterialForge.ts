@@ -920,8 +920,8 @@ function forgeNaturalStone(S: number): RawPBRMaterialData {
   const height = new Float32Array(S * S);
   const crackMask = new Float32Array(S * S);
 
-  // Sparse, delicate organic mineral hairline fractures (NEVER regular mortar crosses!)
-  carveWrappedCracks(crackMask, S, 18, 12703, 28, 86, 1.35);
+  // Continuous organic mineral hairline fractures & weathered cleavage cracks (zero dotted aliasing up close!)
+  carveWrappedCracks(crackMask, S, 24, 12703, 24, 92, 1.65);
 
   for (let y = 0; y < S; y++) {
     const v0 = y / S;
@@ -929,7 +929,7 @@ function forgeNaturalStone(S: number): RawPBRMaterialData {
     for (let x = 0; x < S; x++) {
       const u0 = x / S;
 
-      // Broad sedimentary strata & weathered rock cleavage planes
+      // Broad sedimentary strata & sharp weathered rock cleavage planes
       const warpU = (tileFbm(u0, v0, 4, 2, 1301) - 0.5) * 0.14;
       const warpV = (tileFbm(u0, v0, 4, 2, 1427) - 0.5) * 0.14;
       const su = ((u0 + warpU) % 1 + 1) % 1;
@@ -937,49 +937,58 @@ function forgeNaturalStone(S: number): RawPBRMaterialData {
 
       const broadRock = tileFbm(su, sv, 4, 3, 1543);
       const cleavage = tileRidged(su, sv, 8, 3, 1669);
+      const sharpFacet = tileRidged(su, sv, 16, 2, 1721);
       const strata = 0.5 + 0.5 * Math.sin((su * 3.0 + sv * 5.0 + broadRock * 1.8) * Math.PI * 2);
       const medFracture = tileFbm(u0, v0, 16, 3, 1789);
       const microPore = tileFbm(u0, v0, 48, 2, 1913);
       const fineGrit = tileNoise(u0 * 128, v0 * 128, 128, 2053);
-      const crack = crackMask[rowOff + x] * 0.78;
+      const crystalSpeck = tileNoise(u0 * 256, v0 * 256, 256, 2179);
+      const crack = crackMask[rowOff + x] * 0.62;
 
-      // Composite stone elevation with realistic rough cleavage terraces & micro-pitting
+      // Composite stone elevation with realistic rough cleavage terraces, spalled facets & crisp crystalline micro-pitting
       const hVal = clamp01(
-        0.56
-        + (broadRock - 0.5) * 0.28
-        + (cleavage - 0.5) * 0.24
-        + (strata - 0.5) * 0.08
-        + (medFracture - 0.5) * 0.16
-        + (microPore - 0.5) * 0.10
-        + (fineGrit - 0.5) * 0.045
-        - crack * 0.34
+        0.54
+        + (broadRock - 0.5) * 0.26
+        + (cleavage - 0.5) * 0.30
+        + (sharpFacet - 0.5) * 0.20
+        + (strata - 0.5) * 0.10
+        + (medFracture - 0.5) * 0.20
+        + (microPore - 0.5) * 0.14
+        + (fineGrit - 0.5) * 0.075
+        + (crystalSpeck - 0.5) * 0.045
+        - crack * 0.30
       );
       height[rowOff + x] = hVal;
 
-      // Natural warm-grey weathered fieldstone / limestone palette (harmonized with cottage & castle stone!)
-      const warmShift = (tileFbm(u0, v0, 4, 2, 2311) - 0.48) * 0.16;
-      const baseTone = 0.27 + broadRock * 0.16 + (strata - 0.5) * 0.045;
-      let r = baseTone * (1.03 + warmShift);
-      let g = baseTone * (1.00 + warmShift * 0.52);
-      let b = baseTone * (0.93 - warmShift * 0.65);
+      // Natural weathered alpine granite & river fieldstone palette (cool slate shadows + warm mineral highlights!)
+      const warmShift = (tileFbm(u0, v0, 4, 2, 2311) - 0.48) * 0.18;
+      const baseTone = 0.26 + broadRock * 0.16 + (strata - 0.5) * 0.055;
+      let r = baseTone * (1.02 + warmShift);
+      let g = baseTone * (1.00 + warmShift * 0.48);
+      let b = baseTone * (0.95 - warmShift * 0.62);
 
-      const texMul = 0.78 + cleavage * 0.26 + (medFracture - 0.5) * 0.26 + (microPore - 0.5) * 0.20 + (fineGrit - 0.5) * 0.14;
-      r *= texMul; g *= texMul; b *= texMul;
+      // Crystalline quartz/biotite mineral flecks (fine sharp 256px grit, NEVER blurry polka dots!)
+      const quartz = smooth(0.76, 0.94, crystalSpeck) * 0.18;
+      const biotite = smooth(0.74, 0.94, 1 - crystalSpeck) * 0.22;
+      const texMul = (0.72 + cleavage * 0.32 + sharpFacet * 0.16 + (medFracture - 0.5) * 0.26 + (microPore - 0.5) * 0.22 + (fineGrit - 0.5) * 0.16) * (1 - biotite);
+      r = r * texMul + quartz * 0.22;
+      g = g * texMul + quartz * 0.22;
+      b = b * texMul + quartz * 0.21;
 
-      // Faint powdery silvery-sage crustose lichen specks on weathered stone ridges
+      // Subtle crustose silvery-sage & warm-ochre lichen patches on weathered dry stone ridges
       const lichenN = tileFbm(u0, v0, 8, 3, 2741) * tileFbm(u0, v0, 24, 2, 2897);
-      const lichen = smooth(0.46, 0.68, lichenN) * 0.26;
-      r = r * (1 - lichen) + 0.44 * lichen;
-      g = g * (1 - lichen) + 0.45 * lichen;
-      b = b * (1 - lichen) + 0.39 * lichen;
+      const lichen = smooth(0.45, 0.68, lichenN) * 0.28;
+      r = r * (1 - lichen) + 0.42 * lichen;
+      g = g * (1 - lichen) + 0.44 * lichen;
+      b = b * (1 - lichen) + 0.37 * lichen;
 
-      // Darken hairline mineral cracks slightly with warm dusty earth
-      r = r * (1 - crack * 0.52) + 0.095 * crack * 0.35;
-      g = g * (1 - crack * 0.52) + 0.090 * crack * 0.35;
-      b = b * (1 - crack * 0.52) + 0.078 * crack * 0.35;
+      // Deepen hairline mineral cracks & crevices with dark earthy shadow
+      r = r * (1 - crack * 0.62) + 0.080 * crack * 0.32;
+      g = g * (1 - crack * 0.62) + 0.078 * crack * 0.32;
+      b = b * (1 - crack * 0.62) + 0.068 * crack * 0.32;
 
-      const cavityAO = clamp01((0.68 + 0.32 * cleavage) * (0.82 + 0.18 * microPore) * (1 - crack * 0.55));
-      const rough = clamp01(0.76 + (0.5 - microPore) * 0.18 + crack * 0.16 + lichen * 0.12);
+      const cavityAO = clamp01((0.60 + 0.40 * cleavage) * (0.78 + 0.22 * sharpFacet) * (0.82 + 0.18 * microPore) * (1 - crack * 0.64));
+      const rough = clamp01(0.76 + (0.5 - microPore) * 0.18 + crack * 0.16 + lichen * 0.12 - quartz * 0.24);
 
       const idx = (rowOff + x) * 4;
       albedo[idx] = toSrgbByte(r * 1.42);
@@ -994,7 +1003,7 @@ function forgeNaturalStone(S: number): RawPBRMaterialData {
     }
   }
 
-  const normalBytes = buildNormalFromHeight(height, S, 2.75);
+  const normalBytes = buildNormalFromHeight(height, S, 3.45);
   return { size: S, albedo, normal: normalBytes, pack };
 }
 

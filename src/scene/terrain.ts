@@ -99,9 +99,9 @@ export function getRiverSample(x: number, z: number): RiverSample {
   const c2 = Math.exp(-Math.pow((t - 0.75) / 0.032, 2));
   const slope = clamp(c1 * 0.95 + c2 * 1.0, 0, 1);
 
-  // Open rock-rimmed front-left eddy pool around (-1.92, 4.45)
+  // Open rock-rimmed front-left eddy pool around (-1.65, 5.45) with smooth natural bank roll-off
   const ed = Math.hypot((x - LAYOUT.eddy.x) * 0.95, (z - LAYOUT.eddy.z) * 1.12);
-  const inEddy = 1 - smoothstep(0.62, 1.02, ed);
+  const inEddy = 1 - smoothstep(0.58, 1.12, ed);
 
   return { dist, t, halfWidth, waterY, slope, inEddy };
 }
@@ -704,8 +704,8 @@ export function buildTerrain(
 ): THREE.Group {
   const group = new THREE.Group();
 
-  // --- A. Top Terrain Surface (Polar grid: 68 rings x 180 angular segments — EXACT match with skirt!) ---
-  const rings = 68;
+  // --- A. Top Terrain Surface (Polar grid: 112 rings x 180 angular segments — EXACT match with skirt!) ---
+  const rings = 112;
   const segs = RIM_SEGS;
   const vertCount = (rings + 1) * (segs + 1);
   const positions = new Float32Array(vertCount * 3);
@@ -884,16 +884,26 @@ export function buildTerrain(
 
   const topMat = track(new THREE.MeshStandardMaterial({
     vertexColors: true,
-    map: textures.terrainDetail,
     roughness: 0.92,
     metalness: 0.0,
   }));
-  // Infinite-zoom procedural micro-turf, sandy path grit, wet glossy shoreline margins & prismatic riverbed caustics!
+  // True world-space triplanar PBR turf/moss/steep-bank loam + 3D isotropic micro-grit + wet shoreline & riverbed caustics!
+  // Eliminates ALL planar XZ UV stretching on steep riverbanks & cliffs!
   topMat.onBeforeCompile = (shader) => {
     shader.uniforms.uWaterTime = WATER_ENV_UNIFORMS.uWaterTime;
     shader.uniforms.uWaterNight = WATER_ENV_UNIFORMS.uWaterNight;
+    shader.uniforms.uTurfNorm = { value: textures.pbr.mossyRoof.normal };
+    shader.uniforms.uTurfPack = { value: textures.pbr.mossyRoof.pack };
+    shader.uniforms.uBankAlbedo = { value: textures.pbr.naturalStone.albedo };
+    shader.uniforms.uBankNorm = { value: textures.pbr.naturalStone.normal };
+    shader.uniforms.uBankPack = { value: textures.pbr.naturalStone.pack };
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', `#include <common>\nattribute float aWetness;\nvarying vec3 vTerWp;\nvarying float vWet;`)
+      .replace('#include <common>', `#include <common>\nattribute float aWetness;\nvarying vec3 vTerWp;\nvarying vec3 vTerWn;\nvarying float vWet;`)
+      .replace(
+        '#include <beginnormal_vertex>',
+        `#include <beginnormal_vertex>
+        vTerWn = normalize(mat3(modelMatrix) * objectNormal);`
+      )
       .replace(
         '#include <worldpos_vertex>',
         `#include <worldpos_vertex>
@@ -906,10 +916,38 @@ export function buildTerrain(
         `#include <common>
         uniform float uWaterTime;
         uniform float uWaterNight;
+        uniform sampler2D uTurfNorm;
+        uniform sampler2D uTurfPack;
+        uniform sampler2D uBankAlbedo;
+        uniform sampler2D uBankNorm;
+        uniform sampler2D uBankPack;
         varying vec3 vTerWp;
+        varying vec3 vTerWn;
         varying float vWet;
         float tHash(vec2 p){ p=fract(p*vec2(127.1,311.7)); p+=dot(p,p+34.53); return fract(p.x*p.y); }
         float tNoise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f); return mix(mix(tHash(i),tHash(i+vec2(1,0)),f.x),mix(tHash(i+vec2(0,1)),tHash(i+vec2(1,1)),f.x),f.y); }
+        float tHash3(vec3 p){ p=fract(p*vec3(0.1031,0.1030,0.0973)); p+=dot(p,p.yxz+33.33); return fract((p.x+p.y)*p.z); }
+        float tNoise3(vec3 p){
+          vec3 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
+          return mix(
+            mix(mix(tHash3(i),tHash3(i+vec3(1,0,0)),f.x), mix(tHash3(i+vec3(0,1,0)),tHash3(i+vec3(1,1,0)),f.x), f.y),
+            mix(mix(tHash3(i+vec3(0,0,1)),tHash3(i+vec3(1,0,1)),f.x), mix(tHash3(i+vec3(0,1,1)),tHash3(i+vec3(1,1,1)),f.x), f.y),
+            f.z);
+        }
+        vec3 sampleTerTriRGB(sampler2D tex, vec3 wp, vec3 w, float sc) {
+          return texture2D(tex, wp.zy * sc).rgb * w.x
+               + texture2D(tex, wp.xz * sc).rgb * w.y
+               + texture2D(tex, wp.xy * sc).rgb * w.z;
+        }
+        vec3 sampleTerTriNormal(sampler2D nMap, vec3 wp, vec3 wn, vec3 w, float sc, float str) {
+          vec3 tx = texture2D(nMap, wp.zy * sc).xyz * 2.0 - 1.0;
+          vec3 ty = texture2D(nMap, wp.xz * sc).xyz * 2.0 - 1.0;
+          vec3 tz = texture2D(nMap, wp.xy * sc).xyz * 2.0 - 1.0;
+          vec3 nx = vec3(wn.x, tx.y * str + wn.y, tx.x * str + wn.z);
+          vec3 ny = vec3(ty.x * str + wn.x, wn.y, ty.y * str + wn.z);
+          vec3 nz = vec3(tz.x * str + wn.x, tz.y * str + wn.y, wn.z);
+          return normalize(nx * w.x + ny * w.y + nz * w.z);
+        }
         vec3 bedCausticPrism(vec2 p, float t){
           vec2 p1 = p + vec2(t * 0.22, -t * 0.42);
           vec2 p2 = mat2(0.80, -0.60, 0.60, 0.80) * p * 1.38 + vec2(-t * 0.28, t * 0.20);
@@ -932,25 +970,79 @@ export function buildTerrain(
       .replace(
         '#include <map_fragment>',
         `#include <map_fragment>
+        vec3 terWn = normalize(vTerWn);
+        vec3 terTriW = pow(abs(terWn), vec3(4.5));
+        terTriW /= max(terTriW.x + terTriW.y + terTriW.z, 1e-4);
+
+        // True 3D isotropic micro-grain (ZERO vertical stretching on steep riverbanks or hills!)
         float tPix = max(length(fwidth(vTerWp)), 1e-5);
-        float tW1 = 1.0 - smoothstep(0.07, 0.22, tPix * 28.0);
-        float tW2 = 1.0 - smoothstep(0.07, 0.22, tPix * 96.0);
-        float tW3 = 1.0 - smoothstep(0.07, 0.22, tPix * 240.0);
-        float tG1 = tW1 > 0.01 ? tNoise(vTerWp.xz * 26.0) : 0.5;
-        float tG2 = tW2 > 0.01 ? tNoise(vTerWp.xz * 88.0 + vec2(3.1, 7.4)) : 0.5;
-        float tG3 = tW3 > 0.01 ? tNoise(vTerWp.xz * 220.0 + vec2(9.2, 1.8)) : 0.5;
-        float tPebble = smoothstep(0.76, 0.90, tG2) * tW2 * 0.22;
-        float tH = tG1 * 0.35 * tW1 + tG2 * 0.24 * tW2 + tG3 * 0.14 * tW3 + tPebble * 0.20;
-        diffuseColor.rgb *= (1.0 + (tG1 - 0.5) * 0.22 * tW1 + (tG2 - 0.5) * 0.18 * tW2 + (tG3 - 0.5) * 0.14 * tW3);
-        diffuseColor.rgb += vec3(0.12, 0.11, 0.08) * tPebble;
-        // Organic capillary wet-earth bank margin + submerged wet riverbed cobbles (skipped on dry meadow pixels!)
+        float tW1 = 1.0 - smoothstep(0.07, 0.22, tPix * 24.0);
+        float tW2 = 1.0 - smoothstep(0.07, 0.22, tPix * 84.0);
+        float tW3 = 1.0 - smoothstep(0.07, 0.22, tPix * 210.0);
+        float tG1 = tW1 > 0.01 ? tNoise3(vTerWp * 22.0) : 0.5;
+        float tG2 = tW2 > 0.01 ? tNoise3(vTerWp * 78.0 + vec3(3.1, 5.7, 7.4)) : 0.5;
+        float tG3 = tW3 > 0.01 ? tNoise3(vTerWp * 195.0 + vec3(9.2, 4.3, 1.8)) : 0.5;
+        float tMacro = tNoise3(vTerWp * 3.8 + vec3(1.4, 2.7, -3.1));
+
+        // 1. Dual-Octave Triplanar PBR Shaggy Turf / Moss Relief (razor-sharp even at 0.35m macro distance!)
+        vec3 turfPack = sampleTerTriRGB(uTurfPack, vTerWp, terTriW, 1.05);
+        vec3 turfPackFine = sampleTerTriRGB(uTurfPack, vTerWp + vec3(0.37, 0.19, 0.61), terTriW, 3.20);
+        float turfAO = mix(turfPack.g, turfPackFine.g, 0.48 * tW1);
+        float turfHeight = mix(turfPack.b, turfPackFine.b, 0.48 * tW1);
+        float turfRough = clamp(mix(turfPack.r, turfPackFine.r, 0.40), 0.78, 0.98);
+
+        // Preserve warm storybook vertex colors while adding crisp tufted cavity AO & tactile soil/turf grit!
+        vec3 turfCol = diffuseColor.rgb * mix(0.62, 1.10, turfAO);
+        turfCol *= (1.0 + (tG1 - 0.5) * 0.34 * tW1 + (tG2 - 0.5) * 0.30 * tW2 + (tG3 - 0.5) * 0.22 * tW3);
+        float tClod = smoothstep(0.62, 0.86, tG1) * tW1;
+        turfCol = mix(turfCol, turfCol * vec3(0.76, 0.72, 0.62), tClod * 0.34);
+        float tPebble = smoothstep(0.72, 0.88, tG2) * tW2 * 0.28;
+        turfCol += vec3(0.11, 0.10, 0.07) * tPebble;
+
+        // 2. Steep Bank / Hillside Exposed Rocky Earth, Clay-Shale & Mossy Overhang (ZERO stretched green grass!)
+        // Naturally breaks into dark pebbly bank loam & stratified earth with organic ragged root/moss transition!
+        float slopeRaw = 1.0 - max(0.0, terWn.y);
+        float ragged = (tMacro - 0.5) * 0.20 + (turfHeight - 0.5) * 0.12 + (tG1 - 0.5) * 0.06 * tW1;
+        float bankMask = smoothstep(0.09, 0.42, slopeRaw + ragged);
+        vec3 bankPack = vec3(0.92, 0.85, 0.5);
+        vec3 bankCol = turfCol;
+        if (bankMask > 0.005) {
+          vec3 bAlb = sampleTerTriRGB(uBankAlbedo, vTerWp, terTriW, 1.65);
+          vec3 bAlbFine = sampleTerTriRGB(uBankAlbedo, vTerWp + vec3(0.41, 0.23, 0.77), terTriW, 4.10);
+          bankPack = mix(
+            sampleTerTriRGB(uBankPack, vTerWp, terTriW, 1.65),
+            sampleTerTriRGB(uBankPack, vTerWp + vec3(0.41, 0.23, 0.77), terTriW, 4.10),
+            0.46 * tW1
+          );
+          float bLum = dot(mix(bAlb, bAlbFine, 0.44 * tW1), vec3(0.299, 0.587, 0.114));
+          // Natural damp river-bank earth & rocky loam palette harmonizing seamlessly with granite riverbankStones!
+          vec3 darkLoam = vec3(0.085, 0.068, 0.044);
+          vec3 warmShale = vec3(0.27, 0.24, 0.19);
+          bankCol = mix(darkLoam, warmShale, smoothstep(0.12, 0.74, bLum)) * mix(0.54, 1.18, bankPack.g);
+          // Crisp embedded river gravel & fine mineral sand specks inside the exposed bank earth
+          float bankPeb = smoothstep(0.70, 0.86, tG2) * tW2;
+          bankCol = mix(bankCol, vec3(0.34, 0.31, 0.26), bankPeb * 0.52);
+          bankCol *= (1.0 + (tG1 - 0.5) * 0.28 * tW1 + (tG3 - 0.5) * 0.22 * tW3);
+          // Velvety dark forest moss creeping organically down from the upper grassy bank lip
+          float mossCreep = smoothstep(0.08, 0.36, bankMask) * (1.0 - smoothstep(0.48, 0.88, bankMask)) * smoothstep(0.28, 0.72, tMacro + (turfHeight - 0.5) * 0.50);
+          vec3 rimMoss = vec3(0.11, 0.17, 0.048) * mix(0.68, 1.18, turfAO);
+          bankCol = mix(bankCol, rimMoss, mossCreep * 0.68);
+        }
+
+        diffuseColor.rgb = mix(turfCol, bankCol, bankMask);
+        float terRoughFinal = mix(turfRough, clamp(bankPack.r + 0.08, 0.76, 0.98), bankMask);
+        float tH = tG1 * 0.36 * tW1 + tG2 * 0.28 * tW2 + tG3 * 0.18 * tW3 + tPebble * 0.24;
+
+        // Organic capillary wet-earth bank margin + submerged horizontal riverbed cobbles!
+        // Note: planar XZ riverbed cobbles are masked strictly to horizontal floor (terWn.y > 0.52) so they NEVER stretch vertically up steep banks!
         float wetMask = 0.0;
         if (vWet > 0.01) {
-          float wetNoise = tNoise(vTerWp.xz * 5.5 + vec2(1.7, -2.9));
+          float wetNoise = tNoise3(vTerWp * 5.2 + vec3(1.7, 2.3, -2.9));
           wetMask = smoothstep(0.08, 0.82, vWet + (wetNoise - 0.5) * 0.24 * smoothstep(0.0, 0.35, vWet));
-          float bedMask = smoothstep(0.45, 0.95, vWet);
-          vec3 wetSilt = vec3(0.12, 0.15, 0.11) * (0.85 + 0.30 * tG1);
-          vec3 wetEdgeCol = mix(diffuseColor.rgb * 0.58, wetSilt, 0.34);
+          float flatFloorMask = smoothstep(0.52, 0.84, terWn.y);
+          float bedMask = smoothstep(0.45, 0.95, vWet) * flatFloorMask;
+          // Damp capillary darkening preserves 100% of our crisp triplanar bank loam on steep wet walls!
+          vec3 wetEdgeCol = diffuseColor.rgb * mix(0.56, 0.46, bankMask);
           vec3 wetFinal = wetEdgeCol;
           if (bedMask > 0.01) {
             float cobW1 = 1.0 - smoothstep(0.07, 0.22, tPix * 8.5);
@@ -986,15 +1078,31 @@ export function buildTerrain(
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-        roughnessFactor = mix(roughnessFactor, 0.38, wetMask * 0.85);`
+        roughnessFactor = mix(terRoughFinal, 0.34, wetMask * 0.85);`
       )
       .replace(
         '#include <normal_fragment_maps>',
         `#include <normal_fragment_maps>
-        if (tW1 > 0.01) normal = tPerturb(-vViewPosition, normal, tH, 0.016);`
+        {
+          // True dual-octave triplanar PBR Whiteout normal mapping (matching riverbankStones sharpness at macro zoom!)
+          float nFade = 1.0 - smoothstep(0.08, 0.30, tPix * 10.0);
+          vec3 nTurfCoarse = sampleTerTriNormal(uTurfNorm, vTerWp, terWn, terTriW, 1.05, 0.82 * nFade);
+          vec3 nTurfFine = sampleTerTriNormal(uTurfNorm, vTerWp + vec3(0.37, 0.19, 0.61), terWn, terTriW, 3.20, 0.68 * tW1);
+          vec3 nTurfMicro = sampleTerTriNormal(uBankNorm, vTerWp + vec3(0.19, 0.53, 0.29), terWn, terTriW, 4.60, 0.42 * tW1);
+          vec3 nTurfW = normalize(mix(mix(nTurfCoarse, nTurfFine, 0.48 * tW1), nTurfMicro, 0.28 * tW1));
+          vec3 nFinalW = nTurfW;
+          if (bankMask > 0.005) {
+            vec3 nBankCoarse = sampleTerTriNormal(uBankNorm, vTerWp, terWn, terTriW, 1.65, 1.15 * nFade);
+            vec3 nBankFine = sampleTerTriNormal(uBankNorm, vTerWp + vec3(0.41, 0.23, 0.77), terWn, terTriW, 4.10, 0.78 * tW1);
+            vec3 nBankW = normalize(mix(nBankCoarse, nBankFine, 0.42 * tW1));
+            nFinalW = normalize(mix(nTurfW, nBankW, bankMask));
+          }
+          normal = normalize((viewMatrix * vec4(nFinalW, 0.0)).xyz);
+          if (tW1 > 0.01) normal = tPerturb(-vViewPosition, normal, tH, mix(0.036, 0.046, bankMask));
+        }`
       );
   };
-  topMat.customProgramCacheKey = () => 'terrain_micro_wet_v2';
+  topMat.customProgramCacheKey = () => 'terrain_triplanar_pbr_v5';
   const topMesh = new THREE.Mesh(topGeo, topMat);
   topMesh.castShadow = true;
   topMesh.receiveShadow = true;

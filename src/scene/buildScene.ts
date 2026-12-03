@@ -124,39 +124,51 @@ export interface BuildSceneOptions {
 function getDayLightPreset(variant: SceneVariant) {
   if (variant === 'train') {
     return {
-      keyColor: 0xffe0ad,
-      keyIntensity: 5.35,
+      keyColor: 0xffe9ce,
+      keyIntensity: 5.85,
       keyPosition: [16.4, 15.2, -2.6] as [number, number, number],
-      hemiSky: 0x9ab8d4,
-      hemiGround: 0x262118,
-      hemiIntensity: 0.32,
-      fillColor: 0x98b6d2,
-      fillIntensity: 0.42,
+      hemiSky: 0x8eb8e2,
+      hemiGround: 0x221d16,
+      hemiIntensity: 0.28,
+      fillColor: 0x8bb4de,
+      fillIntensity: 0.38,
       fillPosition: [-10.5, 7.2, 14.5] as [number, number, number],
-      bounceColor: 0xffd09c,
+      bounceColor: 0xffd8b4,
       bounceIntensity: 0.0,
-      bouncePosition: [9.0, 3.2, 13.5] as [number, number, number],
-      envIntensity: 0.20,
-    };
-  }
-  if (variant === 'modern') {
-    return {
-      keyColor: 0xffe2b4,
-      keyIntensity: 5.8,
-      keyPosition: [16.4, 15.4, -2.4] as [number, number, number],
-      hemiSky: 0x9ec0de,
-      hemiGround: 0x16170f,
-      hemiIntensity: 0.31,
-      fillColor: 0x9ab8d8,
-      fillIntensity: 0.44,
-      fillPosition: [-10.5, 7.2, 14.5] as [number, number, number],
-      bounceColor: 0xffd6a6,
-      bounceIntensity: 0.38,
       bouncePosition: [9.0, 3.2, 13.5] as [number, number, number],
       envIntensity: 0.19,
     };
   }
-  return SCENE_PARAMS.lights;
+  if (variant === 'modern') {
+    return {
+      keyColor: 0xffebd2,
+      keyIntensity: 6.10,
+      keyPosition: [16.4, 15.4, -2.4] as [number, number, number],
+      hemiSky: 0x90bce4,
+      hemiGround: 0x1a1a14,
+      hemiIntensity: 0.28,
+      fillColor: 0x8db6e0,
+      fillIntensity: 0.39,
+      fillPosition: [-10.5, 7.2, 14.5] as [number, number, number],
+      bounceColor: 0xffdcb8,
+      bounceIntensity: 0.34,
+      bouncePosition: [9.0, 3.2, 13.5] as [number, number, number],
+      envIntensity: 0.18,
+    };
+  }
+  return {
+    ...SCENE_PARAMS.lights,
+    keyColor: 0xffe9ce,
+    keyIntensity: 6.65,
+    hemiSky: 0x8ab8e4,
+    hemiGround: 0x1e1b14,
+    hemiIntensity: 0.26,
+    fillColor: 0x88b2e0,
+    fillIntensity: 0.38,
+    bounceColor: 0xffd8b4,
+    bounceIntensity: 0.32,
+    envIntensity: 0.16,
+  };
 }
 
 export async function buildSceneAsync(

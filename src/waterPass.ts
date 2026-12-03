@@ -107,6 +107,8 @@ export class WaterBackdropRenderPass extends Pass {
       'millTailraceStream',
       'millPondWater',
       'waterfallCap',
+      'waterfallCurtains3D',
+      'waterfallPlungeBoil3D',
       'particleField',
       'waterfallSpray3D',
     ]);

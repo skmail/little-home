@@ -806,8 +806,8 @@ export function createShingledMossRoofSlab(
 
       const mBroad = fbm2D(u * 3.8 + seed * 0.13, v * 3.2 - seed * 0.07, 4, seed);
       const mDetail = ridged2D(u * 18.0 + 2.1, v * 16.0 - 1.3, 3, seed + 29);
-      const eaveBoost = isGolden ? (0.14 - Math.abs(v - 0.48) * 0.18) : (0.12 * v + 0.04);
-      const rawMoss = (mBroad * 0.78 + mDetail * 0.22 + eaveBoost - (isGolden ? 0.38 : 0.48)) * 3.4;
+      const eaveBoost = isGolden ? (0.10 - Math.abs(v - 0.50) * 0.16) : (0.12 * v + 0.04);
+      const rawMoss = (mBroad * 0.78 + mDetail * 0.22 + eaveBoost - (isGolden ? 0.45 : 0.48)) * 3.2;
       const mossK = Math.max(0, Math.min(1, rawMoss));
 
       const mossMicro = fbm2D(u * 34.0, v * 34.0, 2, seed + 53);
@@ -817,14 +817,15 @@ export function createShingledMossRoofSlab(
       pos.setY(i, y);
 
       if (ny > 0.5) {
-        const shShade = (isGolden ? 0.56 : 0.36) + h1 * 0.20 - (1 - rowT) * 0.12;
-        const sr = shShade * 1.06;
-        const sg = shShade * 0.98;
-        const sb = shShade * 0.88;
+        const shShade = (isGolden ? 0.28 : 0.30) + h1 * 0.14 - (1 - rowT) * 0.08;
+        const sr = shShade * 1.04;
+        const sg = shShade * 0.94;
+        const sb = shShade * 0.84;
 
-        const mr = isGolden ? (0.48 + 0.24 * mossMicro) : (0.20 + 0.14 * mossMicro);
-        const mg = isGolden ? (0.58 + 0.22 * mossMicro) : (0.34 + 0.18 * mossMicro);
-        const mb = isGolden ? (0.14 + 0.06 * mossMicro) : (0.09 + 0.06 * mossMicro);
+        // Deep natural weathered forest-moss & aged cedar-slate palette (never glowing phosphor under direct sun!)
+        const mr = isGolden ? (0.14 + 0.08 * mossMicro) : (0.16 + 0.10 * mossMicro);
+        const mg = isGolden ? (0.20 + 0.09 * mossMicro) : (0.26 + 0.12 * mossMicro);
+        const mb = isGolden ? (0.07 + 0.03 * mossMicro) : (0.08 + 0.04 * mossMicro);
 
         colors[i * 3] = sr * (1 - mossK) + mr * mossK;
         colors[i * 3 + 1] = sg * (1 - mossK) + mg * mossK;

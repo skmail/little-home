@@ -23,10 +23,10 @@ export const WATER_PARAMS = {
   mid: 0x0b818c,      // crystal jewel-turquoise river body
   shallow: 0x56d8c6,  // sunlit clear aquamarine shallows
   foam: 0xf7fcfc,     // crisp aerated ivory seafoam
-  roughness: 0.036,
-  bump: 0.215,
-  flowSpeed: 0.34,    // world-space capillary flow-map cycle rate
-  fallSpeed: 1.85,    // rushing vertical waterfall curtain travel
+  roughness: 0.028,
+  bump: 0.14,         // quiet, silky, natural liquid-glass micro-ripples (zero stripes or chop!)
+  flowSpeed: 0.36,    // calm, natural flowing river drift
+  fallSpeed: 2.65,    // natural smooth falling waterfall flow
 };
 
 // Shared live water environment uniforms (read by water.ts, waterSimPass.ts, and submerged riverbed caustics in terrain.ts!)
@@ -135,11 +135,10 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
         if (uHasWaterSim > 0.5) {
           vec2 simUvV = clamp((wpPre.xz - uWaterSimBounds.xy) * uWaterSimBounds.z, vec2(0.004), vec2(0.996));
           float simH = texture2D(tWaterSim, simUvV).r;
-          simDisp = clamp(simH, -0.45, 0.45) * 0.038;
+          simDisp = clamp(simH, -0.25, 0.25) * 0.006;
         }
-        float wA = sin(dot(wpPre.xz, vec2(3.1, 2.2)) - uTime * 2.3) * cos(dot(wpPre.xz, vec2(-2.4, 3.5)) + uTime * 1.6);
-        float swell = wA * (0.0035 + aTurb * 0.009) * aFlow;
-        float dy = (simDisp + swell) * (1.0 - aFall) * rimCalm * bankFeather;
+        // Quiet, flat, glass-smooth river surface (zero periodic sine waves or geometry wobble!)
+        float dy = simDisp * (1.0 - aFall) * rimCalm * bankFeather;
         transformed.y += dy;
         wpPre.y += dy;
         vWorldPos = wpPre;
@@ -235,32 +234,51 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
           return vec2(froth, fine);
         }
 
-        // Seamless world-space anisotropic capillary wavelet sum (4 rotated Gerstner-like harmonic wave trains!)
-        // Zero value-noise grid blotches, zero UV stretching, silky analytic gradients!
-        vec3 evalCapillaryWaves(vec2 p, float t, float fineW, float flowAmt) {
-          // 4 non-orthogonal capillary directions aligned gently across the stream
-          const vec2 D0 = vec2( 0.86,  0.51);
-          const vec2 D1 = vec2(-0.62,  0.78);
-          const vec2 D2 = vec2( 0.34, -0.94);
-          const vec2 D3 = vec2(-0.95, -0.31);
+        // Smooth 2D gradient noise with analytic (value, d/dx, d/dy) — ZERO periodic sine stripes or grid patterns!
+        vec3 wNoiseGrad(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          vec2 du = 6.0 * f * (1.0 - f);
+          float a = wHash(i);
+          float b = wHash(i + vec2(1.0, 0.0));
+          float c = wHash(i + vec2(0.0, 1.0));
+          float d = wHash(i + vec2(1.0, 1.0));
+          float k0 = a;
+          float k1 = b - a;
+          float k2 = c - a;
+          float k3 = a - b - c + d;
+          float val = k0 + k1 * u.x + k2 * u.y + k3 * u.x * u.y;
+          vec2 grad = du * vec2(k1 + k3 * u.y, k2 + k3 * u.x);
+          return vec3(val, grad);
+        }
 
-          float a0 = dot(p, D0) * 10.5 - t * 2.8;
-          float a1 = dot(p, D1) * 14.2 - t * 3.4 + 1.3;
-          float a2 = dot(p, D2) * 21.5 + t * 4.1 + 2.7;
-          float a3 = dot(p, D3) * 29.0 - t * 4.8 + 4.1;
+        // Organic, stripe-free quiet river water micro-surface (multi-octave rotated fBM with analytic gradients!)
+        // Drifts smoothly via flow-map advection — looks purely like real quiet clear water, ZERO stripes!
+        vec3 evalCapillaryWaves(vec2 p, vec2 flowDir, float t, float fineW, float flowAmt) {
+          // Two rotated isotropic octaves + gentle slow drift -> 100% organic liquid surface, zero stripes!
+          const mat2 R1 = mat2( 0.80, -0.60,  0.60,  0.80);
+          const mat2 R2 = mat2(-0.52,  0.85, -0.85, -0.52);
 
-          // Slightly sharpened trochoidal wave peaks (0.5 + 0.5*sin)^1.35 -> realistic rounded troughs, crisp crests!
-          float s0 = sin(a0), c0 = cos(a0);
-          float s1 = sin(a1), c1 = cos(a1);
-          float s2 = sin(a2), c2 = cos(a2);
-          float s3 = sin(a3), c3 = cos(a3);
+          vec2 drift1 = flowDir * (-t * mix(0.06, 0.22, flowAmt));
+          vec2 drift2 = vec2(-flowDir.y, flowDir.x) * (t * 0.08) + flowDir * (-t * mix(0.09, 0.30, flowAmt));
 
-          float h = s0 * 0.36 + s1 * 0.28 + (s2 * 0.20 + s3 * 0.16) * fineW;
-          vec2 grad = D0 * (c0 * 0.36 * 1.00)
-                    + D1 * (c1 * 0.28 * 1.20)
-                    + (D2 * (c2 * 0.20 * 1.45) + D3 * (c3 * 0.16 * 1.65)) * fineW;
-          float amp = mix(0.24, 0.92, flowAmt);
-          return vec3(0.5 + h * 0.42, grad * amp);
+          vec3 o1 = wNoiseGrad(p * 3.6 + drift1);
+          vec3 o2 = wNoiseGrad((R1 * p) * 7.4 + drift2 + vec2(4.7, -3.1));
+          vec3 o3 = fineW > 0.02
+            ? wNoiseGrad((R2 * p) * 14.5 - drift1 * 1.4 + vec2(-2.9, 6.3))
+            : vec3(0.5, 0.0, 0.0);
+
+          // Rotate gradients back to world XZ (explicit transpose for zero-cost universal GLSL safety)
+          const mat2 R1T = mat2( 0.80,  0.60, -0.60,  0.80);
+          const mat2 R2T = mat2(-0.52, -0.85,  0.85, -0.52);
+          vec2 g1 = o1.yz * 0.50;
+          vec2 g2 = (R1T * o2.yz) * 0.34;
+          vec2 g3 = (R2T * o3.yz) * (0.20 * fineW);
+
+          float h = o1.x * 0.52 + o2.x * 0.32 + o3.x * (0.16 * fineW) + 0.08 * (1.0 - fineW);
+          float amp = mix(0.32, 0.82, flowAmt);
+          return vec3(h, (g1 + g2 + g3) * amp);
         }
 
         // Single-pass world-space prismatic caustic web (R/G/B chromatic dispersion, zero pow()!)
@@ -289,19 +307,20 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
         // (prevents steep downward-curving waterfall backsides from showing through from upstream!)
         if (!gl_FrontFacing && (cameraPosition.y > vWorldPos.y + 0.02 || vFall > 0.12)) discard;
 
-        // Discard strictly buried tuck-under wings (already below terrain) using static vDepth -> zero flickering shoreline cutout!
-        if (vDepth < -0.004 && vFall < 0.01) discard;
+        // Discard strictly buried tuck-under wings (already below terrain) — including along waterfall flanks so
+        // water NEVER pokes out of grassy side banks as a sharp rectangular glass corner!
+        if (vDepth < -0.004) discard;
 
         float turb = clamp(vTurb, 0.0, 1.0);
         float flowMask = clamp(vFlow, 0.0, 1.0);
 
-        // Distance-adaptive anti-aliasing in world space (eliminates far-distance shimmer cleanly!)
+        // Distance-adaptive anti-aliasing in world space (keeps lively surface ripples readable even from diorama orbit!)
         vec2 wFw = fwidth(vWorldXZ);
         float worldPix = max(wFw.x, wFw.y);
-        float fineRippleW = 1.0 - smoothstep(0.015, 0.065, worldPix);
-        float waterBumpFade = 1.0 - smoothstep(0.035, 0.140, worldPix);
-        float foamDetailW = 1.0 - smoothstep(0.014, 0.060, worldPix);
-        float causticFade = 1.0 - smoothstep(0.025, 0.110, worldPix);
+        float fineRippleW = 1.0 - smoothstep(0.022, 0.095, worldPix);
+        float waterBumpFade = 1.0 - smoothstep(0.060, 0.220, worldPix);
+        float foamDetailW = 1.0 - smoothstep(0.018, 0.075, worldPix);
+        float causticFade = 1.0 - smoothstep(0.028, 0.125, worldPix);
 
         // 1. SAMPLE REAL-TIME GPU SHALLOW-WATER FLUID SIMULATION (height, velocity, advected foam, curvature!)
         vec2 simUv = clamp((vWorldXZ - uWaterSimBounds.xy) * uWaterSimBounds.z, vec2(0.004), vec2(0.996));
@@ -328,22 +347,24 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
           simGrad = vec2(hR - hL, hU - hD) * 4.2;
         }
         float localSpd = length(localFlow);
+        vec2 flowDir = localSpd > 0.03 ? (localFlow / localSpd) : vec2(-0.32, 0.95);
 
-        // 2. WORLD-SPACE FLOW-ALIGNED CAPILLARY WAVELETS (dual-phase flow-map advection -> zero UV seam!)
+        // 2. WORLD-SPACE FLOW-ADVECTED ORGANIC MICRO-RIPPLES (dual-phase flow-map -> zero UV seam, zero stripes!)
         float ph = uTime * uFlowSpeed;
         float ph0 = fract(ph);
         float ph1 = fract(ph + 0.5);
         float phMix = abs(2.0 * ph0 - 1.0); // smooth triangle blend (constant amplitude, zero pulsing!)
-        vec2 adv0 = vWorldXZ - localFlow * (ph0 * 0.58);
-        vec2 adv1 = vWorldXZ - localFlow * (ph1 * 0.58) + vec2(2.37, -1.83);
+        vec2 adv0 = vWorldXZ - localFlow * (ph0 * 0.72);
+        vec2 adv1 = vWorldXZ - localFlow * (ph1 * 0.72) + vec2(2.37, -1.83);
 
-        vec3 cap0 = evalCapillaryWaves(adv0, uTime, fineRippleW, max(flowMask * 0.55, clamp(localSpd, 0.0, 1.0)));
-        vec3 cap1 = evalCapillaryWaves(adv1, uTime + 1.3, fineRippleW, max(flowMask * 0.55, clamp(localSpd, 0.0, 1.0)));
+        float flowAmt = max(flowMask * 0.55, clamp(localSpd * 0.95, 0.0, 1.0));
+        vec3 cap0 = evalCapillaryWaves(adv0, flowDir, uTime, fineRippleW, flowAmt);
+        vec3 cap1 = evalCapillaryWaves(adv1, flowDir, uTime + 1.3, fineRippleW, flowAmt);
         vec3 cap = mix(cap0, cap1, phMix);
 
-        // Combine real simulated macro/meso wave gradients with crisp world-space micro-capillaries
-        float relief = clamp(mix(cap.x + simH * 0.45, 0.5, vFall * 0.85), 0.0, 1.0);
-        vec2 wAnalyticGrad = (simGrad * 1.42 + cap.yz * 0.64) * (1.0 - vFall * 0.78);
+        // Combine ultra-smooth PDE wakes with organic stripe-free liquid micro-ripples
+        float relief = clamp(mix(cap.x + simH * 0.14, 0.5, vFall * 0.85), 0.0, 1.0);
+        vec2 wAnalyticGrad = (simGrad * 0.24 + cap.yz * 0.95) * (1.0 - vFall * 0.75);
 
         // 3. REALISTIC ORGANIC DEPTH & SPECTRAL BEER-LAMBERT WATER VOLUME
         //    Keep dEff clean & static-anchored at the shoreline (wave wobble fades to 0 near banks -> zero zoom flicker!)
@@ -360,23 +381,21 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
         // Deep velvety sapphire-indigo at Night
         body *= mix(vec3(1.0), vec3(0.20, 0.30, 0.44), uNight);
 
-        // 4. WAVE-FOCUSED CHROMATIC SUBMERGED CAUSTICS (modulated by real simulated surface curvature!)
+        // 4. SOFT SUNLIT SUBMERGED CAUSTICS (clean natural water clarity, zero PDE ring halos!)
         vec3 vWorldDir = normalize(cameraPosition - vWorldPos);
         if (causticFade > 0.01 && vFall < 0.75) {
-          vec2 refrXZ = (vWorldXZ - vWorldDir.xz * (dEff * 0.42) + wAnalyticGrad * (0.04 + dEff * 0.07)) * 3.9;
-          float cT = uTime * mix(0.55, 1.05, flowMask);
+          vec2 refrXZ = (vWorldXZ - vWorldDir.xz * (dEff * 0.42) + wAnalyticGrad * (0.03 + dEff * 0.05)) * 3.9;
+          float cT = uTime * mix(0.45, 0.85, flowMask);
           vec3 prismCaustic = evalCausticPrism(refrXZ, cT) * vec3(0.94, 1.10, 1.18) * spectralTrans;
-          // Real simulated wave crests focus extra bright shimmering caustic rings onto the riverbed!
-          float waveFocus = 1.0 + clamp(-simCurv * 0.85, -0.35, 1.15);
           // Fade caustics smoothly to 0 right at the 0..14cm bank edge (thin puddles don't focus light!)
           float causticDepthFade = smoothstep(0.02, 0.16, dEff);
-          float causticVis = (1.0 - vFall) * causticFade * causticDepthFade * mix(0.36, 0.48, 1.0 - flowMask) * mix(1.0, 0.30, uNight);
-          body += prismCaustic * waveFocus * causticVis;
+          float causticVis = (1.0 - vFall) * causticFade * causticDepthFade * mix(0.26, 0.34, 1.0 - flowMask) * mix(1.0, 0.28, uNight);
+          body += prismCaustic * causticVis;
         }
 
-        // 5. SIMULATION-DRIVEN FLOW-ADVECTED TURBULENT FROTH (Photorealistic wispy river foam, zero starburst!)
-        float foamEnergy = clamp(simFoam * 1.05 + turb * 0.34 * flowMask, 0.0, 1.0);
-        foamEnergy *= smoothstep(0.05, 0.28, foamEnergy + turb * 0.20);
+        // 5. QUIET, CLEAN AERATED FOAM (strictly localized to waterfall plunges & turbulent rocks, zero stripes!)
+        float foamEnergy = clamp(simFoam * 0.82 + turb * 0.22 * flowMask, 0.0, 1.0);
+        foamEnergy *= smoothstep(0.08, 0.34, foamEnergy + turb * 0.14);
 
         float frothMask = 0.0;
         float microBub = 0.5;
@@ -388,20 +407,19 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
           microBub = fr.y;
         }
 
-        // Tier A: Soft translucent submerged aerated aqua-turquoise micro-bubble cloud under rapids & wakes
+        // Tier A: Soft translucent submerged aerated aqua-turquoise veil under waterfall plunges
         float aeratedVeil = clamp(
-          smoothstep(0.14, 0.80, foamEnergy) * (0.34 + 0.56 * frothMask) * flowMask,
-          0.0, 0.64
+          smoothstep(0.22, 0.86, foamEnergy) * (0.22 + 0.44 * frothMask) * flowMask,
+          0.0, 0.46
         );
-        vec3 veilCol = mix(uShallow, uFoam, 0.54) * mix(vec3(1.0), vec3(0.24, 0.34, 0.50), uNight);
+        vec3 veilCol = mix(uShallow, uFoam, 0.46) * mix(vec3(1.0), vec3(0.24, 0.34, 0.50), uNight);
         body = mix(body, veilCol, aeratedVeil);
 
-        // Tier B: Soft feathered flow-sheared whitewater froth & wispy trailing foam ribbons (zero cartoon webs!)
-        float frothAA = max(0.18, fwidth(frothMask) * 1.4);
-        float frothThresh = mix(0.88, 0.28, smoothstep(0.14, 0.88, foamEnergy));
-        float foam = smoothstep(frothThresh - frothAA, frothThresh + frothAA, frothMask) * smoothstep(0.12, 0.44, foamEnergy) * 0.90;
-        // Denser aerated froth right in churning waterfall plunge cores
-        foam = max(foam, smoothstep(0.80, 0.99, foamEnergy * (0.68 + 0.46 * frothMask)) * 0.92);
+        // Tier B: Soft organic whitewater froth strictly where waterfalls plunge & swirl (clean crystal river everywhere else!)
+        float frothAA = max(0.16, fwidth(frothMask) * 1.4);
+        float frothThresh = mix(0.92, 0.50, smoothstep(0.20, 0.94, foamEnergy));
+        float foam = smoothstep(frothThresh - frothAA, frothThresh + frothAA, frothMask) * smoothstep(0.18, 0.54, foamEnergy) * 0.72;
+        foam = max(foam, smoothstep(0.88, 1.0, foamEnergy * (0.45 + 0.62 * frothMask)) * 0.68);
 
         // Delicate zoom-stable shoreline foam (only where rapids churn, smoothly anti-aliased by worldPix -> zero 1px flicker!)
         float shorePxFade = 1.0 - smoothstep(0.028, 0.095, worldPix);
@@ -410,25 +428,28 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
         float shoreLace = smoothstep(0.46, 0.84, frothMask);
         foam = max(foam, shoreBand * shoreLace * (1.0 - vFall) * flowMask * smoothstep(0.20, 0.58, turb) * shorePxFade * 0.52);
 
-        // 6. TRANSLUCENT LAYERED WATERFALL SHEETS (Replaces Solid White Plastic Slab!)
+        // 6. SMOOTH TRANSLUCENT WATERFALL BACKING (Seamless brink transition, zero sharp horizontal crease!)
         if (vFall > 0.01) {
-          vec2 sp = vec2(vRiverUV.x * 7.8, vRiverUV.y * 1.15);
+          vec2 sp = vec2(vRiverUV.x * 7.6, vRiverUV.y * 1.35);
           float sA = wNoiseY(vec2(sp.x, sp.y - uFallScroll), ${FALL_WRAP}.0);
-          float sB = wNoiseY(vec2(sp.x * 2.3 + 4.1, sp.y * 1.9 - uFallScroll * 1.85), ${FALL_WRAP * 2}.0);
-          float sC = wNoiseY(vec2(sp.x * 4.8 - 2.3, sp.y * 2.8 - uFallScroll * 2.5), ${FALL_WRAP * 3}.0);
+          float sB = wNoiseY(vec2(sp.x * 2.4 + 4.1, sp.y * 2.0 - uFallScroll * 1.75), ${FALL_WRAP * 2}.0);
+          float sC = wNoiseY(vec2(sp.x * 4.8 - 2.3, sp.y * 2.9 - uFallScroll * 2.40), ${FALL_WRAP * 3}.0);
           float strands = sA * 0.46 + sB * 0.34 + sC * 0.20;
 
-          // Distinct rushing aerated ribbons separated by crystal sunlit aquamarine liquid sheets!
-          float ribbonTh = mix(0.60, 0.34, turb);
-          float ribbonW = max(0.12, fwidth(strands) * 1.2);
-          float waterfallFoam = smoothstep(ribbonTh, ribbonTh + ribbonW, strands) * smoothstep(0.0, 0.28, vFall) * 0.88;
-          // Subtle vertical rush ridges perturb the falling water normal for liquid specular streaks!
-          wAnalyticGrad += vec2((sB - 0.5) * 1.4, (sC - 0.5) * 0.5) * vFall;
-          // Translucent sunlit aquamarine-jade liquid core glowing between the white strands!
-          vec3 fallCore = mix(vec3(0.10, 0.54, 0.58), vec3(0.28, 0.78, 0.78), smoothstep(0.28, 0.72, strands))
-                        * mix(1.0, 0.36, uNight);
-          body = mix(body, fallCore, vFall * 0.72);
-          foam = max(foam * (1.0 - vFall * 0.65), waterfallFoam);
+          // Smooth C1 blend across the curving brink so upper turquoise river flows seamlessly into the cascade!
+          float fallBlend = smoothstep(0.03, 0.72, vFall);
+          float ribbonTh = mix(0.68, 0.48, turb);
+          float ribbonW = max(0.16, fwidth(strands) * 1.4);
+          // Delicate aerated crest shimmer softening the geometric turn from flat river into vertical fall
+          float crestSoft = smoothstep(0.04, 0.32, vFall) * (1.0 - smoothstep(0.32, 0.78, vFall));
+          float crestFroth = smoothstep(0.46, 0.80, strands) * crestSoft * 0.36;
+          float waterfallFoam = max(smoothstep(ribbonTh, ribbonTh + ribbonW, strands) * fallBlend * 0.56, crestFroth);
+          wAnalyticGrad += vec2((sB - 0.5) * 1.1, (sC - 0.5) * 0.45) * fallBlend;
+          // Gentle shift into rich sunlit emerald-teal liquid depth (no sudden dark horizontal bar at the lip!)
+          vec3 fallCore = mix(uMid * vec3(0.80, 0.94, 0.97), uShallow * vec3(0.86, 0.97, 0.99), smoothstep(0.22, 0.78, strands))
+                        * mix(1.0, 0.34, uNight);
+          body = mix(body, fallCore, fallBlend * 0.50);
+          foam = max(foam * (1.0 - fallBlend * 0.65), waterfallFoam);
         }
 
         // 7. EXTRA FINE INTERACTIVE WADING CAPILLARY COLLAR (complements the real PDE bow-wave & V-wake!)
@@ -480,14 +501,15 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
 
         float frontRimFade = vWorldXZ.y > 0.0 ? (1.0 - smoothstep(uClipRadius - 0.22, uClipRadius - 0.01, length(vWorldXZ))) : 1.0;
         if (uHasWaterBackdrop > 0.5) {
-          // Resolution-independent smooth shoreline alpha (always >=2px soft, never driven by 520px depth texel snaps!)
+          // Resolution-independent smooth shoreline alpha (always feathered by modelEdge, even on waterfall flanks!)
           float softDepthEdge = smoothstep(0.0, max(0.068, worldPix * 1.8), wPhysThick);
           float shoreAlpha = modelEdge * mix(1.0, softDepthEdge, wValidDepth * 0.55);
-          diffuseColor.a = clamp(max(shoreAlpha, max(foam * 0.96, smoothstep(0.02, 0.18, vFall))) * frontRimFade, 0.0, 1.0);
+          float fallAlpha = smoothstep(0.04, 0.32, vFall) * modelEdge;
+          diffuseColor.a = clamp(max(shoreAlpha, max(foam * 0.96 * modelEdge, fallAlpha)) * frontRimFade, 0.0, 1.0);
         } else {
           float clearAlpha = (1.0 - exp(-dEff * 2.05)) * modelEdge * mix(0.68, 0.76, flowMask);
           float turbidAlpha = clamp(clearAlpha + aeratedVeil * 0.38, 0.0, 0.90);
-          diffuseColor.a = clamp(max(turbidAlpha, max(foam * 0.96, max(vFall * 0.96, shoreBand * 0.45))) * frontRimFade, 0.0, 1.0);
+          diffuseColor.a = clamp(max(turbidAlpha, max(foam * 0.96 * modelEdge, max(vFall * 0.92 * modelEdge, shoreBand * 0.45))) * frontRimFade, 0.0, 1.0);
         }`
       )
       .replace(
@@ -562,14 +584,14 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
             vec3 refrAtten = refrCol * glassTrans * mix(vec3(1.0), vec3(0.32, 0.42, 0.54), uNight);
             vec3 transmitted = mix(refrAtten, litWaterBody, bodyBlend);
 
-            // B) Continuous Zero-Crossing Secant SSR (8 steps, ZERO step-slice contour stripes!)
-            //    Tracks prevDz and ONLY hits on a genuine front-surface crossing (prevDz <= 0 && dz > 0),
-            //    then linearly interpolates the exact sub-pixel UV crossing -> 100% smooth liquid reflections!
+            // B) Continuous Zero-Crossing Secant SSR (smoothly faded across waterfall brink -> zero horizontal seam!)
             vec3 ssrCol = skyReflCol;
             float ssrVis = 0.0;
-            if (clearWaterMask > 0.14 && vFall < 0.25 && uNight < 0.92) {
+            float ssrFallFade = 1.0 - smoothstep(0.02, 0.48, vFall);
+            if (clearWaterMask > 0.14 && ssrFallFade > 0.01 && uNight < 0.92) {
               vec3 fragViewPos = -vViewPosition;
-              vec3 simRippleW = vec3(simGrad.x, 0.0, simGrad.y) * (uBump * 0.38 * waterBumpFade);
+              vec2 ssrGrad = simGrad * 0.18 + cap.yz * 0.36;
+              vec3 simRippleW = vec3(ssrGrad.x, 0.0, ssrGrad.y) * (uBump * 0.48 * waterBumpFade);
               vec3 simViewN = normalize((viewMatrix * vec4(normalize(vec3(-simRippleW.x, 1.0, -simRippleW.z)), 0.0)).xyz);
               vec3 viewRefl = reflect(normalize(fragViewPos), simViewN);
               // Only march rays heading away from or gently along the camera (skip rays pointing straight back at camera)
@@ -617,7 +639,7 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
                     float distFade = 1.0 - smoothstep(0.45, 1.0, frac);
                     float entryConf = 1.0 - smoothstep(maxJump * 0.55, maxJump, dz);
                     ssrCol = min(softRefl, vec3(2.8)) * mix(vec3(0.92, 0.96, 0.98), vec3(0.80, 0.86, 0.95), uNight);
-                    ssrVis = edgeFade * distFade * entryConf * thinReject;
+                    ssrVis = edgeFade * distFade * entryConf * thinReject * ssrFallFade;
                     break;
                   }
                   prevUv = rayUv;
@@ -640,14 +662,14 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
             reflectedLight.indirectSpecular += skyReflCol * fresnel * mix(0.85, 0.65, uNight);
           }
 
-          // 3. Crisp Sun Sparkle Glints on Live Simulated Wave Crests (zero night white hotspots!)
+          // 3. Crisp Sun Sparkle Glints on Live Travelling Wave Crests (zero night white hotspots!)
           vec3 vWorldDirL = normalize(cameraPosition - vWorldPos);
           vec3 reflDir = reflect(-vWorldDirL, worldWaterN);
           float sunAlignW = max(dot(reflDir, normalize(uSunDir)), 0.0);
-          float broadGlint = pow(sunAlignW, 160.0) * 0.42;
-          float diamondSparkle = pow(sunAlignW, 760.0) * 1.95;
-          vec3 glintCol = vec3(1.50, 1.38, 1.10);
-          reflectedLight.directSpecular += glintCol * (broadGlint + diamondSparkle) * (1.0 - foam * 0.88) * waterBumpFade * modelEdge * (1.0 - uNight);
+          float broadGlint = pow(sunAlignW, 95.0) * 0.48;
+          float diamondSparkle = pow(sunAlignW, 520.0) * 2.35;
+          vec3 glintCol = vec3(1.50, 1.38, 1.12);
+          reflectedLight.directSpecular += glintCol * (broadGlint + diamondSparkle) * (1.0 - foam * 0.86) * waterBumpFade * modelEdge * (1.0 - uNight);
           reflectedLight.directSpecular *= mix(1.0, 0.38, uNight) * modelEdge;
 
           // 4. Backlit Aquamarine-Emerald Subsurface Volume Scatter (glows cleanly through wave crests & falls!)
@@ -682,7 +704,7 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
         }`
       );
   };
-  material.customProgramCacheKey = () => 'water_sim_glass_v9';
+  material.customProgramCacheKey = () => 'water_sim_glass_v13';
 
   return {
     material,

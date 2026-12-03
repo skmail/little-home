@@ -249,9 +249,9 @@ export function buildArchitecture(
 
   const roofMat = applyTriplanarPBR(
     track(new THREE.MeshStandardMaterial({
-      color: 0xffffff,
+      color: 0xc8c2b6,
       vertexColors: true,
-      roughness: 0.93,
+      roughness: 0.95,
       metalness: 0.0,
     })),
     {
@@ -260,11 +260,11 @@ export function buildArchitecture(
       topScaleRatio: 1.0,
       bumpStrength: 0.96,
       pbrNormalScale: 1.15,
-      pbrGain: 0.84,
-      topMoss: 0.10,
+      pbrGain: 0.58,
+      topMoss: 0.06,
       mossSlope: 0.52,
       microGrain: 0.26,
-      mossColor: [0.22, 0.27, 0.05],
+      mossColor: [0.11, 0.15, 0.04],
       pbrSet: textures.pbr.mossyRoof,
     }
   );
@@ -605,10 +605,10 @@ export function buildArchitecture(
         vec3 H = normalize(VtoEye + normalize(vec3(-5.5, 10.5, 5.5)));
         float spec = pow(max(dot(N, H), 0.0), 84.0) * (0.65 + 0.55 * wave2);
 
-        // Warm golden fireplace & curtained interior blooms brighter like cozy lanterns as night falls!
-        float nightBoost = mix(1.0, 1.72, uNight);
-        vec3 col = mix(interior * nightBoost, skyRefl, fresnel * mix(0.34, 0.22, uNight))
-                 + vec3(1.0, 0.96, 0.88) * spec * mix(0.44, 0.18, uNight);
+        // Subtle natural indoor hearth warmth behind shaded glass panes in daylight, glowing rich amber at night!
+        float nightBoost = mix(1.12, 1.76, uNight);
+        vec3 col = mix(interior * nightBoost, skyRefl, fresnel * mix(0.32, 0.22, uNight))
+                 + vec3(1.0, 0.96, 0.88) * spec * mix(0.42, 0.18, uNight);
         gl_FragColor = vec4(col, 1.0);
       }
     `,
@@ -728,9 +728,9 @@ export function buildArchitecture(
           fDummy.rotation.set((mRng() - 0.5) * 0.25, mRng() * Math.PI * 2, (mRng() - 0.5) * 0.25);
           fDummy.scale.set(sc, sc * 0.42, sc);
           fDummy.updateMatrix();
-          const hue = isGolden ? (0.19 + mRng() * 0.04) : (0.23 + mRng() * 0.05);
-          const sat = isGolden ? (0.48 + mRng() * 0.18) : (0.42 + mRng() * 0.16);
-          const lum = isGolden ? (0.24 + mRng() * 0.15) : (0.13 + mRng() * 0.11);
+          const hue = isGolden ? (0.21 + mRng() * 0.04) : (0.24 + mRng() * 0.05);
+          const sat = isGolden ? (0.38 + mRng() * 0.14) : (0.38 + mRng() * 0.14);
+          const lum = isGolden ? (0.14 + mRng() * 0.09) : (0.12 + mRng() * 0.09);
           pts.push({ mat: fDummy.matrix.clone(), col: new THREE.Color().setHSL(hue, sat, lum) });
         }
         if (pts.length > 0) {
@@ -1092,7 +1092,18 @@ export function buildArchitecture(
       metalness: 0.02,
       envMapIntensity: 0.42,
     })),
-    { procMode: 'rock', scale: 2.2, bumpStrength: 0.92, topMoss: 0.34, mossSlope: 0.56, wetY: pondWaterY + 0.14, microGrain: 0.34 }
+    {
+      procMode: 'rock',
+      scale: 1.85,
+      bumpStrength: 1.05,
+      pbrNormalScale: 0.98,
+      pbrGain: 1.16,
+      topMoss: 0.34,
+      mossSlope: 0.56,
+      wetY: pondWaterY + 0.14,
+      microGrain: 0.34,
+      pbrSet: textures.pbr.naturalStone,
+    }
   );
   const millWaterMat = water.material;
 
@@ -2854,11 +2865,22 @@ export function buildArchitecture(
   const cragMat = applyTriplanarPBR(
     track(new THREE.MeshStandardMaterial({
       color: 0xaab0b8,
-      roughness: 0.72,
+      roughness: 0.74,
       metalness: 0.03,
       envMapIntensity: 0.55,
     })),
-    { procMode: 'rock', scale: 1.45, bumpStrength: 1.25, topMoss: 0.44, mossSlope: 0.65, microGrain: 0.44, mossColor: [0.13, 0.24, 0.04] }
+    {
+      procMode: 'rock',
+      scale: 1.35,
+      bumpStrength: 1.20,
+      pbrNormalScale: 1.05,
+      pbrGain: 1.18,
+      topMoss: 0.44,
+      mossSlope: 0.65,
+      microGrain: 0.38,
+      mossColor: [0.13, 0.24, 0.04],
+      pbrSet: textures.pbr.naturalStone,
+    }
   );
   // Flanking angular grey granite cliff shoulders on LEFT & RIGHT of the castle gateway path (center path cleft stays 100% open!)
   const cragSpecs: Array<[number, number, number, number, number, number, number]> = [
@@ -2910,14 +2932,17 @@ export function buildArchitecture(
     })),
     {
       procMode: 'rock',
-      scale: 3.6,
-      bumpStrength: 1.15,
+      scale: 2.4,
+      bumpStrength: 1.10,
+      pbrNormalScale: 0.96,
+      pbrGain: 1.16,
       topMoss: 0.24,
       mossSlope: 0.78,
-      microGrain: 0.45,
+      microGrain: 0.38,
       mossColor: [0.16, 0.25, 0.05],
       groundBlend: 0.92,
       groundBlendHeight: 0.055,
+      pbrSet: textures.pbr.naturalStone,
     }
   );
   castle.updateMatrixWorld(true);

@@ -213,6 +213,13 @@ const lensPass = new LensBlurPass(
 );
 composer.addPass(lensPass);
 
+const HERO_FOCUS_POOL =
+  sceneVariant === 'train'
+    ? new THREE.Vector4(0.35, 0.20, 5.1, 1.0)     // high central viaduct, steam locomotive, coaches & waterfall
+    : sceneVariant === 'modern'
+      ? new THREE.Vector4(-0.95, 0.65, 5.5, 1.0)  // cantilevered glass/timber villa, arched bridge & turquoise bend
+      : new THREE.Vector4(-1.35, 0.95, 5.3, 1.0); // cozy village cottages, grandfather, mill wheel & stone bridge
+
 const CinematicGradeShader = new THREE.ShaderMaterial({
   uniforms: {
     ...lensPass.uniforms,
@@ -221,9 +228,10 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
     tDiffuse: { value: null },
     tDof: { value: lensPass.texture },
     uExposure: { value: SCENE_PARAMS.tone.exposure },
-    uVignette: { value: isCapture ? 0.0 : isFirstPerson ? 0.08 : 0.14 },
+    uVignette: { value: isCapture ? 0.09 : isFirstPerson ? 0.11 : 0.17 },
     uLiveOptics: { value: isCapture ? 0.0 : 1.0 },
     uModernLook: sharedModernLookUniform,
+    uHeroFocus: { value: HERO_FOCUS_POOL },
     uDofScale: { value: isFirstPerson ? 0.0 : 1.0 },
     uTime: { value: 0.0 },
     uNight: sharedNightUniform,
@@ -251,6 +259,7 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
     uniform float uVignette;
     uniform float uLiveOptics;
     uniform float uModernLook;
+    uniform vec4 uHeroFocus;
     uniform float uDofScale;
     uniform float uTime;
     uniform float uNight;
@@ -368,21 +377,30 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
         c = mix(c, purkinjeCol, rodMask);
       }
 
-      // Spectral AgX Inset blend (stronger in highlights -> creamy photochemical dye rolloff without hue skew!)
+      // True photochemical AgX Spectral Inset/Outset (realistic film dye rolloff, ZERO cartoon neon!)
       float peak = max(c.r, max(c.g, c.b));
-      float insetMix = mix(0.32, 0.72, smoothstep(0.45, 2.2, peak)) * dioramaMask;
+      float insetMix = mix(0.24, 0.66, smoothstep(0.50, 2.2, peak)) * dioramaMask;
       vec3 cInset = AGX_INSET * c;
       c = mix(c, cInset, insetMix);
 
-      // Deep-toe cinema RRT+ODT S-curve (velvety dark shadows in Day, slightly lifted midnight latitude at Night!)
+      // Deep-toe cinema RRT+ODT S-curve (photographic shadow anchor in Day, luminous midnight latitude at Night!)
       c = CINEMA_IN * c;
       vec3 a = c * (c + 0.0245786) - 0.000090537;
       vec3 b = c * (0.983729 * c + 0.4329510) + 0.238081;
       vec3 lin = clamp(CINEMA_OUT * (a / b), 0.0, 1.0);
 
-      // Partial AgX Outset restores jewel midtone chroma while keeping highlights silky pastel-cream!
-      float outsetMix = insetMix * (1.0 - smoothstep(0.55, 0.98, max(lin.r, max(lin.g, lin.b))) * 0.65);
-      lin = clamp(mix(lin, AGX_OUTSET * lin, outsetMix * 0.82), 0.0, 1.0);
+      // Clean AgX Outset restores authentic film print chroma in midtones while keeping highlights silky & natural
+      float outsetMix = insetMix * (1.0 - smoothstep(0.60, 0.98, max(lin.r, max(lin.g, lin.b))) * 0.58);
+      lin = clamp(mix(lin, AGX_OUTSET * lin, outsetMix * 0.90), 0.0, 1.0);
+
+      // Subtle Kodak Portra photographic chroma & clean shadow contrast (strictly realistic, zero artificial tint!)
+      if (dioramaMask > 0.005) {
+        float linLum = dot(lin, vec3(0.2126, 0.7152, 0.0722));
+        float satGain = mix(1.06, 1.08, nightAmt);
+        vec3 satLin = max(mix(vec3(linLum), lin, satGain), vec3(0.0));
+        vec3 punchLin = mix(satLin, satLin * satLin * (3.0 - 2.0 * satLin), mix(0.06, 0.04, nightAmt));
+        lin = clamp(mix(lin, punchLin, dioramaMask), 0.0, 1.0);
+      }
 
       // Subtle Vision3 500T shadow/midtone latitude lift ONLY at Night (keeps Day 100% rich deep-toe!)
       if (nightAmt > 0.01) {
@@ -461,7 +479,7 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
           vec3 amp = sqrt(clamp(min(mn, max(vec3(0.0), 2.0 - mx)) / max(mx, vec3(1e-4)), 0.0, 1.0));
           vec3 wCas = amp * mix(-0.135, -0.175, uModernLook);
           vec3 casCol = clamp((col + (rgbNW + rgbNE + rgbSW + rgbSE) * wCas) / max(vec3(1.0) + 4.0 * wCas, vec3(0.25)), mn * 0.84, mx * 1.16);
-          col = mix(col, casCol, focusSharpMask * mix(0.72, 0.82, uModernLook));
+          col = mix(col, casCol, focusSharpMask * mix(0.62, 0.70, uModernLook));
         }
       }
 
@@ -518,31 +536,31 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
         col += vec3(0.68, 0.46, 0.22) * sunAlign * depthSpan * heightFog * 0.022 * (1.0 - uNight * 0.85) * dioramaMask;
 
         if (uModernLook > 0.5) {
-          float farDepth = smoothstep(vFocusBand.z + 1.2, vFocusBand.z + 15.0, viewZ);
-          float aerialAmt = clamp(farDepth * 0.048, 0.0, 0.055) * dioramaMask;
+          float farDepth = smoothstep(vFocusBand.z + 2.5, vFocusBand.z + 18.0, viewZ);
+          float aerialAmt = clamp(farDepth * 0.024, 0.0, 0.028) * dioramaMask;
           vec3 aerialCol = mix(
-            mix(vec3(0.24, 0.30, 0.37), vec3(0.44, 0.40, 0.35), clamp(sunSide * 0.50 + sunAlign * 0.45, 0.0, 1.0)),
-            vec3(0.05, 0.09, 0.18),
+            mix(vec3(0.18, 0.28, 0.40), vec3(0.42, 0.36, 0.28), clamp(sunSide * 0.50 + sunAlign * 0.45, 0.0, 1.0)),
+            vec3(0.04, 0.08, 0.18),
             uNight
           );
           col = mix(col, aerialCol, aerialAmt * mix(1.0, 0.65, uNight));
         }
       }
 
-      // 3b. True 3D Heterogeneous Multi-Density Volumetric Fog (applied BEFORE DoF, matching LensBlurPass.prefilter!)
-      //     Depth-aware bilateral upsample + deep atmospheric linear HDR mist palette + DoF blur separation!
+      // 3b. Crisp 3D Heterogeneous Atmospheric Mist (trimmed in Daylight so colors NEVER look faded or dusty!)
       vec4 volSample = (dioramaMask > 0.001)
         ? sampleVolBilateral(vUv, viewZ / uCamFar)
         : texture2D(tVolumetric, vUv);
       if (dioramaMask > 0.001 && volSample.a > 0.002) {
         float sunF = pow(max(dot(viewRay, uSunDir), 0.0), 2.8);
         float litRatio = clamp(volSample.r / max(volSample.a * 1.15 + 0.08, 0.08), 0.0, 1.0);
-        vec3 coolFog = mix(vec3(0.15, 0.23, 0.33), vec3(0.035, 0.070, 0.155), uNight);
-        vec3 warmFog = mix(vec3(0.50, 0.44, 0.35), vec3(0.105, 0.195, 0.365), uNight);
+        vec3 coolFog = mix(vec3(0.12, 0.22, 0.36), vec3(0.032, 0.068, 0.165), uNight);
+        vec3 warmFog = mix(vec3(0.54, 0.42, 0.26), vec3(0.105, 0.195, 0.385), uNight);
         vec3 hFogCol = mix(coolFog, warmFog, clamp(litRatio * 0.68 + sunF * 0.42, 0.0, 1.0));
         float fogDofGuard = 1.0 - smoothstep(0.005, 0.026, max(0.0, pixelCoc)) * 0.65 * uDofScale;
-        float fpFogBoost = mix(1.10, 1.0, uDofScale);
-        float fogAlpha = clamp(volSample.a * mix(0.84, 0.72, uNight) * fogDofGuard * fpFogBoost * dioramaMask, 0.0, 0.48);
+        float fpFogBoost = mix(1.05, 1.0, uDofScale);
+        // Keep delicate depth separation in valley hollows WITHOUT throwing a grey veil over the hero!
+        float fogAlpha = clamp(volSample.a * mix(0.32, 0.54, uNight) * fogDofGuard * fpFogBoost * dioramaMask, 0.0, mix(0.18, 0.32, uNight));
         col = mix(col, hFogCol, fogAlpha);
       }
 
@@ -565,64 +583,69 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
       // Soften post-DoF grade weight gently on heavily far-blurred silhouettes so zero tonal step appears against sky!
       float gradeMask = dioramaMask * (1.0 - farMix * 0.48 * uDofScale);
 
-      // 4b & 5. Physical Optical Bloom, Halation, Split-Tone, Local Clarity & Kodak 2383 Grade (strictly gated to diorama pixels!)
+      // 4b & 5. Golden Hero Spotlight Pool, Physical Bloom/Halation & Vivid Print Color Grade (ALL 3 SCENES!)
       if (dioramaMask > 0.001) {
-        if (uModernLook > 0.5) {
-          vec3 dofWide = 0.5 * (
-            texture2D(tDof, clamp(vUv + vec2(uTexelSize.x * 5.5, uTexelSize.y * 3.5), vec2(0.001), vec2(0.999))).rgb +
-            texture2D(tDof, clamp(vUv - vec2(uTexelSize.x * 5.5, uTexelSize.y * 3.5), vec2(0.001), vec2(0.999))).rgb
-          );
-          vec3 tightHi = max(dofC.rgb - vec3(mix(0.92, 0.52, uNight)), vec3(0.0));
-          vec3 wideHi  = max(dofWide  - vec3(mix(0.88, 0.48, uNight)), vec3(0.0));
-          vec3 giHi    = max(gi       - vec3(mix(0.82, 0.40, uNight)), vec3(0.0));
-          vec3 veil = (tightHi * 0.065 + wideHi * 0.055 + giHi * 0.045) * mix(1.0, 1.45, uNight);
-          float hiPeak = max(wideHi.r, max(wideHi.g, wideHi.b));
-          vec3 halation = vec3(1.0, 0.44, 0.15) * (hiPeak * 0.065) * mix(1.0, 1.35, uNight);
-          col += (veil + halation) * dioramaMask;
+        // A) Cloud-Break Golden Hero Sunlight Pool (creates an instant cinematic Point of Attention!)
+        //    Warm sunlit brilliance on the hero centerpiece; richer cool-emerald cloud shade framing the outer edges.
+        //    In First-Person mode (uDofScale < 0.5), shifts smoothly to a subtle center-weighted optical focus pool!
+        float heroDist = length((worldPos.xz - uHeroFocus.xy) / max(uHeroFocus.z, 1.0));
+        float worldPool = 1.0 - smoothstep(0.58, 1.48, heroDist);
+        float fpCenterPool = 1.0 - smoothstep(0.22, 0.88, radDist);
+        float poolWeight = mix(0.28, 1.0, uDofScale) * uHeroFocus.w * (1.0 - uNight * 0.65);
+        float poolFactor = mix(fpCenterPool, worldPool, uDofScale);
+        // Subtle physically believable studio/cloud-break light falloff (natural focal hierarchy, zero fake spotlight!)
+        vec3 poolGain = mix(vec3(0.83, 0.85, 0.90), vec3(1.09, 1.07, 1.04), poolFactor);
+        col *= mix(vec3(1.0), poolGain, poolWeight * gradeMask);
 
-          float flareCorner = smoothstep(0.12, 1.18, vUv.x * 0.65 + vUv.y * 0.60);
-          col += vec3(1.0, 0.78, 0.46) * (flareCorner * flareCorner) * 0.028 * (1.0 - uNight * 0.92) * dioramaMask;
-        }
+        // B) Subtle Physical Optical Bloom & Film Halation (strictly on true HDR speculars & glowing windows!)
+        vec3 dofWide = 0.5 * (
+          texture2D(tDof, clamp(vUv + vec2(uTexelSize.x * 5.5, uTexelSize.y * 3.5), vec2(0.001), vec2(0.999))).rgb +
+          texture2D(tDof, clamp(vUv - vec2(uTexelSize.x * 5.5, uTexelSize.y * 3.5), vec2(0.001), vec2(0.999))).rgb
+        );
+        vec3 tightHi = max(dofC.rgb - vec3(mix(0.92, 0.50, uNight)), vec3(0.0));
+        vec3 wideHi  = max(dofWide  - vec3(mix(0.88, 0.46, uNight)), vec3(0.0));
+        vec3 giHi    = max(gi       - vec3(mix(0.82, 0.38, uNight)), vec3(0.0));
+        vec3 veil = (tightHi * 0.056 + wideHi * 0.046 + giHi * 0.036) * mix(0.75, 1.45, uNight);
+        float hiPeak = max(wideHi.r, max(wideHi.g, wideHi.b));
+        vec3 halation = vec3(1.0, 0.52, 0.24) * (hiPeak * 0.044) * mix(0.65, 1.35, uNight);
+        col += (veil + halation) * dioramaMask;
 
+        // C) Natural Photographic Film Split-Tone + Clean Shadow Anchor (Kodak 2383 / Portra realism!)
         float lum = dot(col, lumaW);
         float shadowW = 1.0 - smoothstep(0.02, 0.24, lum);
-        float highW = smoothstep(0.32, 1.15, lum);
-        vec3 splitTone = mix(vec3(1.0), mix(vec3(0.92, 0.96, 1.07), vec3(0.86, 0.93, 1.10), uModernLook), shadowW * mix(0.58, 0.72, uModernLook));
-        splitTone *= mix(vec3(1.0), mix(vec3(1.04, 1.01, 0.96), vec3(1.06, 1.01, 0.93), uModernLook), highW * mix(0.45, 0.56, uModernLook));
+        float highW = smoothstep(0.30, 1.12, lum);
+        vec3 splitTone = mix(vec3(1.0), vec3(0.89, 0.94, 1.07), shadowW * 0.62);
+        splitTone *= mix(vec3(1.0), vec3(1.03, 1.01, 0.97), highW * 0.45);
         vec3 graded = col * splitTone;
-        float toe = mix(mix(0.87, 0.82, uModernLook), mix(1.06, 1.08, uModernLook), smoothstep(0.025, 0.44, lum));
+        float toe = mix(0.84, 1.07, smoothstep(0.025, 0.44, lum));
         graded *= toe;
 
-        if (uModernLook > 0.5) {
-          float localAvgLum = max(dot(gi, lumaW), 0.02);
-          float microRel = clamp((lum - localAvgLum) / (localAvgLum + 0.16), -0.35, 0.35);
-          graded *= 1.0 + microRel * 0.11 * (1.0 - dofMix * 0.75);
+        // D) Crisp Natural Micro-Contrast Clarity (tactile stonework, foliage & miniature depth)
+        float localAvgLum = max(dot(gi, lumaW), 0.02);
+        float microRel = clamp((lum - localAvgLum) / (localAvgLum + 0.16), -0.32, 0.32);
+        graded *= 1.0 + microRel * 0.11 * (1.0 - dofMix * 0.75);
 
-          // Custom 6-Vector Botanical & Material Print Grade (DaVinci Color Slice style — kills uniform CG RGB hues!):
-          //   1. Chlorophyll Split: shaded foliage -> deep alpine pine-emerald; sunlit leaf tips -> warm living leaf-gold!
-          float greenDom = clamp((graded.g - max(graded.r, graded.b)) * 2.4, 0.0, 1.0);
-          float leafSun = smoothstep(0.08, 0.42, lum);
-          vec3 folGrade = mix(vec3(0.91, 1.01, 1.07), vec3(1.07, 1.02, 0.89), leafSun);
-          graded *= mix(vec3(1.0), folGrade, greenDom * 0.42);
+        // E) Restrained Photographic Print Color Separation (true-to-life natural hues, ZERO cartoon neon!)
+        float greenDom = clamp((graded.g - max(graded.r * 0.94, graded.b)) * 2.2, 0.0, 1.0);
+        float leafSun = smoothstep(0.08, 0.44, lum);
+        vec3 folGrade = mix(vec3(0.92, 1.01, 1.03), vec3(0.98, 1.01, 0.95), leafSun);
+        graded *= mix(vec3(1.0), folGrade, greenDom * 0.26);
 
-          //   2. Warm Cedar Timber / Terracotta / Sunlit Stone enrichment (protects cool alpine water & sky!)
-          float warmDom = clamp((graded.r - graded.b) * 1.9, 0.0, 1.0) * (1.0 - greenDom * 0.75);
-          graded *= mix(vec3(1.0), vec3(1.045, 1.005, 0.945), warmDom * 0.34);
+        float warmDom = clamp((graded.r - graded.b) * 1.8, 0.0, 1.0) * (1.0 - greenDom * 0.75);
+        graded *= mix(vec3(1.0), vec3(1.035, 0.995, 0.96), warmDom * 0.26);
 
-          //   3. Jewel Plitvice Water / Sky Cyan purity preservation
-          float cyanDom = clamp((min(graded.g, graded.b) - graded.r) * 2.2, 0.0, 1.0);
-          graded *= mix(vec3(1.0), vec3(0.93, 1.03, 1.06), cyanDom * 0.30);
+        float cyanDom = clamp((min(graded.g, graded.b) - graded.r) * 2.0, 0.0, 1.0);
+        graded *= mix(vec3(1.0), vec3(0.94, 1.02, 1.05), cyanDom * 0.24);
 
-          //   4. Intelligent Film Vibrance (gently lifts pale desaturated midtones while taming neon oversaturation!)
-          float gLum = dot(graded, lumaW);
-          float cMax = max(graded.r, max(graded.g, graded.b));
-          float cMin = min(graded.r, min(graded.g, graded.b));
-          float sat = (cMax - cMin) / max(cMax, 1e-4);
-          float vibBoost = (1.0 - smoothstep(0.18, 0.78, sat)) * smoothstep(0.03, 0.22, gLum) * 0.16;
-          graded = mix(vec3(gLum), graded, 1.0 + vibBoost);
-        }
+        // Single restrained photographic film vibrance (lifts muted midtones naturally while protecting realistic hues)
+        float gLum = dot(graded, lumaW);
+        float cMax = max(graded.r, max(graded.g, graded.b));
+        float cMin = min(graded.r, min(graded.g, graded.b));
+        float sat = (cMax - cMin) / max(cMax, 1e-4);
+        float vibBoost = (1.0 - smoothstep(0.16, 0.74, sat)) * smoothstep(0.03, 0.22, gLum) * 0.15;
+        graded = max(mix(vec3(gLum), graded, 1.0 + vibBoost), vec3(0.0));
 
-        col = mix(col, graded, gradeMask * (1.0 - uNight * 0.85));
+        col = mix(col, graded, gradeMask * (1.0 - uNight * 0.72));
       }
 
       // 5b. Custom UE5 Multi-Scale Local Exposure + First-Person Eye Adaptation + 3D Shadow-Map Volumetric Light Shafts!
@@ -751,9 +774,9 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
         }
       }
 
-      // 7. Optical Vignette in linear space (subtle natural 35mm cinema lens falloff on modern even in captures!)
-      float vigStrength = max(uVignette, uModernLook * 0.11);
-      col *= clamp(1.0 - dot(d, d) * vigStrength * 2.2, 0.76, 1.0);
+      // 7. Subtle Natural 35mm Optical Vignette (clean studio backdrop, natural lens edge falloff)
+      float vigStrength = max(uVignette, 0.13);
+      col *= clamp(1.0 - dot(d, d) * vigStrength * 2.1, 0.74, 1.0);
 
       // 7. Custom Dual-Stock Cinema Tonemapper (Deep-Toe Filmic Day <-> AgX Vision3 Night) + Exact sRGB OETF!
       vec3 srgb = customFilmicCinemaToSRGB(col, uNight, dioramaMask);
@@ -1029,7 +1052,7 @@ if (!isCapture) {
   setLoaderProgress(99, 'Opening the soundscape…');
   await nextPaintFrame();
   const sa = createSpatialAudio(sceneVariant, controlMode);
-  const cm = createCozyMusic();
+  const cm = createCozyMusic(sceneVariant);
   spatialAudio = sa;
   cozyMusic = cm;
   void sa.prepare().then(() => cm.prepare(sa.getContext() ?? undefined));

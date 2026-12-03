@@ -127,24 +127,23 @@ const RUSTLE_MAX_VOICES = 12;
 const RUSTLE_PUSH_TRAVEL = 0.45;
 const RUSTLE_BACK_TRAVEL = 0.3;
 
-// Steam train (?scene=train). Level per voice before distance; the chuff pattern is the uneven
-// beat of one wheel turn (two cylinders, valves never set quite evenly): chuff-chuff-chuff-chuff.
-const CHUFF_GAIN = 0.55;
-const CHUFF_BEAT_LEVEL = [1, 0.8, 0.93, 0.74];
-const CLACK_GAIN = 0.11;
-// Steady beds under the events: the train rolling (heard from the part of the train nearest the
-// listener, so it fades like a line, not a point) and a soft steam hiss at the engine.
-const ROLL_GAIN = 0.075;
-const ROLL_ROLLOFF = 0.7;
-const HISS_GAIN = 0.06;
-const WHISTLE_GAIN = 0.3;
-// A warning peep is a short blow of the same whistle, a little softer than the tunnel blow.
-const PEEP_GAIN = 0.24;
-const BRAKE_GAIN = 0.1;
-const CLANK_GAIN = 0.07;
-const SQUEAK_GAIN = 0.05;
-// Squeaks per second at full curve pressure; each car in a tight curve squeaks now and then.
-const SQUEAK_RATE = 1.6;
+// Cozy Storybook / Ghibli Steam (?scene=train): pillowy slow steam breathing over a warm low
+// wooden/iron bridge rumble, nostalgic mellow A-major brass whistle, minimal percussion (zero ticking!).
+const CHUFF_GAIN = 0.36;
+const CHUFF_BEAT_LEVEL = [1.0, 0.78, 0.90, 0.74];
+const CLACK_GAIN = 0.042;
+// Steady warm beds under the soft steam breathing: deep bridge/carriage rumble + velvety boiler whisper.
+const ROLL_GAIN = 0.115;
+const ROLL_ROLLOFF = 0.65;
+const HISS_GAIN = 0.032;
+const WHISTLE_GAIN = 0.30;
+// A polite warm brass toot for a walker on the line.
+const PEEP_GAIN = 0.22;
+const BRAKE_GAIN = 0.085;
+// Silenced in Cozy Storybook direction (no metallic rod ticking or piercing curve squeals!).
+const CLANK_GAIN = 0.0;
+const SQUEAK_GAIN = 0.0;
+const SQUEAK_RATE = 0.0;
 // In the tunnel the chimney is heard through rock and out of the portals: the top closes to this
 // and the bore's air boom (a peak at the chuff's body) and its echo come up.
 const TUNNEL_TOP_HZ = 750;
@@ -1225,7 +1224,7 @@ export function createSpatialAudio(
         lastChuff = pickVariant(chuffBank.length, lastChuff);
         playTrainVoice(chuffBank[lastChuff], CHUFF_GAIN * CHUFF_BEAT_LEVEL[ev[o + 5] & 3], when, locoIn, null, false);
       } else if (kind === TRAIN_EVENT.clank) {
-        if (clankBank.length === 0) continue;
+        if (CLANK_GAIN <= 0 || clankBank.length === 0) continue;
         lastClank = pickVariant(clankBank.length, lastClank);
         playTrainVoice(clankBank[lastClank], CLANK_GAIN, when, locoIn, null, false);
       } else if (kind === TRAIN_EVENT.whistle) {
@@ -1249,9 +1248,9 @@ export function createSpatialAudio(
       }
     }
 
-    // Flange squeaks: random, more often the harder the tightest car is pressed into its curve.
+    // Flange squeaks: silenced when SQUEAK_GAIN <= 0 or SQUEAK_RATE <= 0.
     const sq = TRAIN_SOUND.squeal;
-    if (sq <= 0 || squeakBank.length === 0) {
+    if (sq <= 0 || SQUEAK_GAIN <= 0 || SQUEAK_RATE <= 0 || squeakBank.length === 0) {
       nextSqueakAt = 0;
     } else if (nextSqueakAt === 0) {
       nextSqueakAt = time + 0.3 + nextRand() / (SQUEAK_RATE * sq);

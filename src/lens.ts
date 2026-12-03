@@ -617,11 +617,11 @@ export class LensBlurPass extends Pass {
             if (vFog.a > 0.002) {
               float sunA = pow(max(dot(viewRay, uSunDir), 0.0), 2.8);
               float litRatio = clamp(vFog.r / max(vFog.a * 1.15 + 0.08, 0.08), 0.0, 1.0);
-              vec3 coolF = mix(vec3(0.15, 0.23, 0.33), vec3(0.035, 0.070, 0.155), uNight);
-              vec3 warmF = mix(vec3(0.50, 0.44, 0.35), vec3(0.105, 0.195, 0.365), uNight);
+              vec3 coolF = mix(vec3(0.12, 0.22, 0.36), vec3(0.032, 0.068, 0.165), uNight);
+              vec3 warmF = mix(vec3(0.54, 0.42, 0.26), vec3(0.105, 0.195, 0.385), uNight);
               vec3 hFogCol = mix(coolF, warmF, clamp(litRatio * 0.68 + sunA * 0.42, 0.0, 1.0));
               float fogDofGuard = 1.0 - smoothstep(0.005, 0.026, max(0.0, coc)) * 0.65 * step(0.01, uDofStrength);
-              avg = mix(avg, hFogCol, clamp(vFog.a * mix(0.84, 0.72, uNight) * fogDofGuard * dioramaMask, 0.0, 0.44));
+              avg = mix(avg, hFogCol, clamp(vFog.a * mix(0.32, 0.54, uNight) * fogDofGuard * dioramaMask, 0.0, mix(0.18, 0.32, uNight)));
             }
           }
 

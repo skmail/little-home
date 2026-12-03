@@ -3065,12 +3065,11 @@ export function buildSteamTrain(
     return Number.isNaN(bestS) ? Infinity : Math.max(0, bestS - sNose - w.radius);
   };
 
-  // Sound: four exhaust beats per driving-wheel turn (two double-acting cylinders), and a clack
-  // from every axle as it crosses a rail joint. Rails are ~9 m (2.8 units) long, a whole number
-  // of them round the loop so the joints stay put as the train laps.
-  const railCount = Math.round(trackSys.trackLength / 2.8);
+  // Sound: slow, hypnotic Ghibli steam-breathing cadence (~2.7 plush breaths/s at cruise) and wide
+  // rail-joint spacing (~28 m / 8.5 units, one soft carriage sway per car) so it NEVER ticks!
+  const railCount = Math.max(3, Math.round(trackSys.trackLength / 8.5));
   const railLen = trackSys.trackLength / railCount;
-  const BEAT = Math.PI * 0.5;
+  const BEAT = Math.PI * 1.35;
   let lastBeat = Math.floor(distTraveled / driveR / BEAT);
   let lastHalfBeat = Math.floor(distTraveled / driveR / BEAT - 0.5);
   // Arc position of the lead car's centre, unwrapped so joint indices only ever count up.
@@ -3214,15 +3213,17 @@ export function buildSteamTrain(
       TRAIN_SOUND.squeal = 0;
       TRAIN_SOUND.carCount = Math.min(cars.length, TRAIN_SOUND.carDeck.length);
       for (let i = 0; i < cars.length; i++) {
-        for (let k = 0; k < 2; k++) {
-          const sAxle = arcBase + distTraveled - cars[i].arcOffset + (k === 0 ? 1 : -1) * cars[i].halfWheelbase;
+        // One soft, muffled carriage sway per car (instead of 2 axles rattling separately -> minimal percussion!)
+        {
+          const sAxle = arcBase + distTraveled - cars[i].arcOffset;
           const j = Math.floor(sAxle / railLen);
-          if (j === lastJoint[i * 2 + k]) continue;
-          lastJoint[i * 2 + k] = j;
-          const uJ = (((j % railCount) + railCount) % railCount) / railCount;
-          trackSys.trackCurve.getPointAt(uJ, jointPos);
-          drive.clacks++;
-          pushTrainEvent(TRAIN_EVENT.clack, agoOf(sAxle - j * railLen), jointPos.x, jointPos.y + RAIL_TOP_OFFSET, jointPos.z, trackSys.deckAtU(uJ));
+          if (j !== lastJoint[i * 2]) {
+            lastJoint[i * 2] = j;
+            const uJ = (((j % railCount) + railCount) % railCount) / railCount;
+            trackSys.trackCurve.getPointAt(uJ, jointPos);
+            drive.clacks++;
+            pushTrainEvent(TRAIN_EVENT.clack, agoOf(sAxle - j * railLen), jointPos.x, jointPos.y + RAIL_TOP_OFFSET, jointPos.z, trackSys.deckAtU(uJ));
+          }
         }
         if (i < TRAIN_BODY.count) {
           // The car's body box in the world: centre, heading, and its height range widened by any grade.
