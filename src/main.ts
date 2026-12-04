@@ -16,6 +16,7 @@ import { bakeFlowObstacleTextureAsync } from './waterSimPass';
 import { createSliceYield, nextPaintFrame } from './frameYield';
 import { passWarmJobs, sceneWarmJobs, warmProgramsAsync } from './shaderWarmup';
 import { HybridShadowSystem, installHybridPCSSShadowChunk } from './scene/hybridShadows';
+import { installLightRangeSkip } from './scene/lightLoop';
 import { getControlMode, getSceneVariant, SCENE_PARAMS, type SceneVariant } from './scene/params';
 import { createFirstPersonController, type FirstPersonHandle } from './firstPerson';
 import { installDebugCopy } from './debugInfo';
@@ -23,6 +24,7 @@ import { updateProceduralFavicon } from './favicon';
 
 // Install our custom 1-tap early-out Contact-Hardening PCSS shadow shader chunk BEFORE materials compile!
 installHybridPCSSShadowChunk();
+installLightRangeSkip();
 updateProceduralFavicon(false);
 
 declare global {
@@ -36,6 +38,8 @@ declare global {
     __RENDER_FRAME__?: () => void;
     __STEP_FRAME__?: (now: number) => void;
     __COMPOSER__?: EffectComposer;
+    __THREE__?: typeof THREE;
+    __HYBRID_SHADOWS__?: { update: (r: THREE.WebGLRenderer, rebuild?: boolean) => void };
     __SET_CAMERA__?: (px: number, py: number, pz: number, tx: number, ty: number, tz: number, fov?: number) => void;
     __SET_NIGHT__?: (e: number) => void;
     __FP__?: FirstPersonHandle;
@@ -1296,6 +1300,9 @@ if (isCapture || isProbe) {
   // switch single passes off for a removal A/B.
   window.__STEP_FRAME__ = (now: number) => frame(now);
   window.__COMPOSER__ = composer;
+  // Probes build their own counter materials and targets with the page's three.js.
+  window.__THREE__ = THREE;
+  window.__HYBRID_SHADOWS__ = hybridShadows;
 }
 window.__GEN_TIME_MS__ = +genTimeMs.toFixed(1);
 window.__CPU_FRAME_MS__ = [];

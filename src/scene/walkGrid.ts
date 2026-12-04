@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { SCENE_PARAMS } from './params';
 import { getIslandRadiusAtAngle, getTerrainHeight } from './terrain';
 
 /**
@@ -90,11 +91,39 @@ function isSoftWindVegetation(mesh: THREE.Mesh): boolean {
   return (bb.max.y - bb.min.y) * sy * mesh.matrixWorld.getMaxScaleOnAxis() < SOFT_WIND_MAX_HEIGHT;
 }
 
-export function buildWalkGrid(
+type WalkGridOptions = { terrainMeshes: THREE.Object3D[]; waterMaterial: THREE.Material; ignoreSubtrees: string[] };
+
+/** The walk grid built in one go (the synchronous scene build). */
+export function buildWalkGrid(renderer: THREE.WebGLRenderer, scene: THREE.Scene, opts: WalkGridOptions): WalkGrid {
+  const steps = buildWalkGridSteps(renderer, scene, opts);
+  for (;;) {
+    const r = steps.next();
+    if (r.done) return r.value;
+  }
+}
+
+/** The walk grid with a repaint between stages, so the loader does not freeze on it (~115 ms in one
+ * task on the desktop before, measured 2026-12-04). */
+export async function buildWalkGridAsync(
   renderer: THREE.WebGLRenderer,
   scene: THREE.Scene,
-  opts: { terrainMeshes: THREE.Object3D[]; waterMaterial: THREE.Material; ignoreSubtrees: string[] }
-): WalkGrid {
+  opts: WalkGridOptions,
+  yieldFrame: () => Promise<void>
+): Promise<WalkGrid> {
+  const steps = buildWalkGridSteps(renderer, scene, opts);
+  for (;;) {
+    const r = steps.next();
+    if (r.done) return r.value;
+    await yieldFrame();
+  }
+}
+
+/** Each `yield` is a point where the async build may repaint; nothing renders the scene meanwhile. */
+function* buildWalkGridSteps(
+  renderer: THREE.WebGLRenderer,
+  scene: THREE.Scene,
+  opts: WalkGridOptions
+): Generator<void, WalkGrid, void> {
   scene.updateMatrixWorld(true);
 
   // ---- 1. Choose which meshes are solid for walking ----
@@ -171,19 +200,39 @@ export function buildWalkGrid(
   rt.dispose();
   heightMat.dispose();
 
+  yield;
+
   // ---- 3. Blocked mask in grid space (gi = column along +x, gj = row along +z) ----
   const clear = new Float32Array(GRID * GRID);
   const BIG = 1e6;
+  // getIslandRadiusAtAngle() is the base radius plus three sines of amplitude 0.08 + 0.05 + 0.03, so
+  // only cells in that band need its atan2 and trig to tell inside from outside (same answer).
+  const rIn = SCENE_PARAMS.island.radius - ISLAND_MARGIN - 0.17;
+  const rOut = SCENE_PARAMS.island.radius - ISLAND_MARGIN + 0.17;
+  // Yields once 12 ms of rows have run: a few times on the desktop, more on a slow phone (fixed
+  // 128-row slices froze a 4x throttled CPU for ~83 ms each, measured 2026-12-04).
+  let sliceStart = performance.now();
   for (let gj = 0; gj < GRID; gj++) {
+    if (performance.now() - sliceStart > 12) {
+      yield;
+      sliceStart = performance.now();
+    }
     const z = -HALF + (gj + 0.5) * CELL;
     const topRow = GRID - 1 - gj; // top-down image is flipped in z
     for (let gi = 0; gi < GRID; gi++) {
       const x = -HALF + (gi + 0.5) * CELL;
       const idx = gj * GRID + gi;
-      const rIsland = getIslandRadiusAtAngle(Math.atan2(z, x)) - ISLAND_MARGIN;
-      if (x * x + z * z > rIsland * rIsland) {
+      const r2 = x * x + z * z;
+      if (r2 > rOut * rOut) {
         clear[idx] = 0;
         continue;
+      }
+      if (r2 >= rIn * rIn) {
+        const rIsland = getIslandRadiusAtAngle(Math.atan2(z, x)) - ISLAND_MARGIN;
+        if (r2 > rIsland * rIsland) {
+          clear[idx] = 0;
+          continue;
+        }
       }
       const ti = (topRow * GRID + gi) * 4;
       const bi = (gj * GRID + gi) * 4;

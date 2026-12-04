@@ -1,11 +1,14 @@
 import * as THREE from 'three';
-import { distanceToPolyline, fbm2D, mulberry32, ridged2D, smoothstep } from './noise';
+import { distanceToPolyline, mulberry32 } from './noise';
+import { type PaintCanvas, toHtmlCanvas } from './paintCanvas';
+import { takePaint } from './paintBake';
 import { HEADRACE, LAYOUT, MILL_POND, MODERN_BROOK, TAILRACE, insideFootprint } from './layout';
 import { createSoilMaterial, getIslandRadiusAtAngle, getPathMask, getRiverSample, getSoilWallPoint, getTerrainHeight, getTurfLipPoint } from './terrain';
 import { applyWindSway } from './wind';
 import { isInsideTrainMountain2D, isNearTrainTrack2D } from './trainTrack';
 import type { ProceduralTextureSet } from './textures';
 import type { SceneVariant } from './params';
+import { BACKDROP_RENDER_ORDER } from './drawOrder';
 
 // Tiers per unit height of the removed classic pine; only its random-stream draw count still uses it.
 const OLD_CLASSIC_PINE_TIERS_PER_UNIT = 6.4;
@@ -357,74 +360,9 @@ function createBotanicalLeafClusterGeo(size = 0.46): THREE.BufferGeometry {
  * Procedural deeply-furrowed mossy oak/beech bark texture + bump map (256x256, ~1.5 ms, seamlessly tileable).
  * Replaces smooth sawmill plank wood on broadleaf tree trunks with real fissured forest bark & subtle lichen!
  */
-function createOakBarkTextures(): { map: THREE.CanvasTexture; bump: THREE.CanvasTexture } {
-  const S = 256;
-  const colCanvas = document.createElement('canvas');
-  colCanvas.width = S;
-  colCanvas.height = S;
-  const colCtx = colCanvas.getContext('2d')!;
-  const colImg = colCtx.createImageData(S, S);
-
-  const bmpCanvas = document.createElement('canvas');
-  bmpCanvas.width = S;
-  bmpCanvas.height = S;
-  const bmpCtx = bmpCanvas.getContext('2d')!;
-  const bmpImg = bmpCtx.createImageData(S, S);
-
-  const tau = Math.PI * 2;
-  for (let y = 0; y < S; y++) {
-    const v = y / S;
-    for (let x = 0; x < S; x++) {
-      const u = x / S;
-      // Seamless toroidal coordinates so bark wraps cleanly around trunks & limbs with zero seam!
-      const cx = Math.cos(u * tau) * 1.85;
-      const sx = Math.sin(u * tau) * 1.85;
-      const cy = Math.cos(v * tau) * 0.65;
-      const sy = Math.sin(v * tau) * 0.65;
-
-      // Vertical anastomosing oak bark fissures + secondary flaky bark plates
-      const warp = (fbm2D(cx * 1.4 + 3.1, sy * 2.2 + cy * 1.1, 2, 131) - 0.5) * 0.65;
-      const ridge1 = ridged2D(cx * 3.1 + warp, sy * 1.6 + cy * 1.6 + sx * 0.35, 3, 271);
-      const ridge2 = ridged2D(sx * 5.8 - warp * 0.8, cy * 3.4 - sy * 2.2, 2, 409);
-      const grain = fbm2D(cx * 9.0 + sx * 4.5, cy * 6.5 + sy * 6.5, 2, 557);
-      const lichen = smoothstep(0.68, 0.86, fbm2D(cx * 4.2 - 1.9, cy * 4.2 + sy * 4.2 + 2.4, 3, 733));
-      const moss = smoothstep(0.60, 0.82, fbm2D(sx * 3.2 + 4.8, sy * 2.6 + cy * 2.6 - 1.3, 3, 887));
-
-      const furrow = Math.min(1, Math.max(0, ridge1 * 0.68 + ridge2 * 0.24 + grain * 0.14));
-      const plate = Math.pow(furrow, 1.35);
-
-      // Deep dark charcoal-umber crevices -> warm weathered grey-brown oak bark ridges
-      let r = 34 + plate * 68 + (grain - 0.5) * 16;
-      let g = 27 + plate * 56 + (grain - 0.5) * 14;
-      let b = 22 + plate * 45 + (grain - 0.5) * 11;
-
-      // Subtle damp forest moss in deeper fissures
-      const mossAmt = moss * (1 - plate * 0.65) * 0.52;
-      r = r * (1 - mossAmt) + 46 * mossAmt;
-      g = g * (1 - mossAmt) + 66 * mossAmt;
-      b = b * (1 - mossAmt) + 28 * mossAmt;
-
-      // Delicate pale-sage alpine bark lichen specks on raised plates
-      const lichAmt = lichen * plate * 0.36;
-      r = r * (1 - lichAmt) + 126 * lichAmt;
-      g = g * (1 - lichAmt) + 132 * lichAmt;
-      b = b * (1 - lichAmt) + 114 * lichAmt;
-
-      const idx = (y * S + x) * 4;
-      colImg.data[idx] = Math.min(255, Math.max(0, r));
-      colImg.data[idx + 1] = Math.min(255, Math.max(0, g));
-      colImg.data[idx + 2] = Math.min(255, Math.max(0, b));
-      colImg.data[idx + 3] = 255;
-
-      const hVal = Math.min(255, Math.max(0, Math.round(plate * 230 + grain * 25)));
-      bmpImg.data[idx] = hVal;
-      bmpImg.data[idx + 1] = hVal;
-      bmpImg.data[idx + 2] = hVal;
-      bmpImg.data[idx + 3] = 255;
-    }
-  }
-  colCtx.putImageData(colImg, 0, 0);
-  bmpCtx.putImageData(bmpImg, 0, 0);
+function createOakBarkTextures(painted: PaintCanvas[]): { map: THREE.CanvasTexture; bump: THREE.CanvasTexture } {
+  const colCanvas = toHtmlCanvas(painted[0]);
+  const bmpCanvas = toHtmlCanvas(painted[1]);
 
   const map = new THREE.CanvasTexture(colCanvas);
   map.wrapS = THREE.RepeatWrapping;
@@ -1929,12 +1867,33 @@ function createBotanicalFlowerGeos(): {
   return { stemGeo, centerGeo, blossomGeo };
 }
 
-export function buildVegetation(
+type VegetationArgs = [
+  scene: THREE.Scene,
+  textures: ProceduralTextureSet,
+  track: <T extends { dispose: () => void }>(obj: T) => T,
+  variant?: SceneVariant,
+];
+
+/** The vegetation built in one go (the synchronous scene build). */
+export function buildVegetation(...args: VegetationArgs): void {
+  const steps = buildVegetationSteps(...args);
+  while (!steps.next().done);
+}
+
+/** The vegetation with a repaint between sections: one ~130 ms task on a 4x throttled CPU before
+ * (measured 2026-12-04). */
+export async function buildVegetationAsync(yieldFrame: () => Promise<void>, ...args: VegetationArgs): Promise<void> {
+  const steps = buildVegetationSteps(...args);
+  while (!steps.next().done) await yieldFrame();
+}
+
+/** Each `yield` sits between sections; the sections draw from one random stream in the same order. */
+function* buildVegetationSteps(
   scene: THREE.Scene,
   textures: ProceduralTextureSet,
   track: <T extends { dispose: () => void }>(obj: T) => T,
   variant: SceneVariant = 'classic'
-): void {
+): Generator<void, void, void> {
   const isModern = variant === 'modern';
   const isTrain = variant === 'train';
   const rng = mulberry32(90210);
@@ -2101,6 +2060,8 @@ export function buildVegetation(
     }
   }
 
+  yield;
+
   // =========================================================================
   // 2. FEATHERY DECIDUOUS TREES (Crossed leaf-cluster alpha sprigs!)
   // =========================================================================
@@ -2163,7 +2124,7 @@ export function buildVegetation(
   );
 
   // Deeply-furrowed weathered mossy oak/beech bark material + 2 distinct gnarled 3-order species skeletons!
-  const oakBarkTex = createOakBarkTextures();
+  const oakBarkTex = createOakBarkTextures(takePaint({ type: 'oakBark' }));
   track(oakBarkTex.map);
   track(oakBarkTex.bump);
   const decTreeMat = applyWindSway(
@@ -2254,6 +2215,8 @@ export function buildVegetation(
       }
     }
   }
+
+  yield;
 
   // =========================================================================
   // 3. LUSH GROUND SHRUBS & MOSS (added to the SAME foliageSprigs InstancedMesh -> 0 extra draw calls!)
@@ -2541,6 +2504,8 @@ export function buildVegetation(
   foliageInst.instanceMatrix.needsUpdate = true;
   if (foliageInst.instanceColor) foliageInst.instanceColor.needsUpdate = true;
   scene.add(foliageInst);
+
+  yield;
 
   // =========================================================================
   // 4. FINE GRASS TUFTS, LUSH FERNS & VIVID WILDFLOWERS
@@ -2839,6 +2804,8 @@ export function buildVegetation(
   if (flowerInst.instanceColor) flowerInst.instanceColor.needsUpdate = true;
   scene.add(stemInst, centerInst, flowerInst);
 
+  yield;
+
   // =========================================================================
   // 4b. BOTANICAL DIVERSITY: WILDFLOWER SPIRES, RIVERBANK REEDS/CATTAILS & WOODLAND MUSHROOMS
   // =========================================================================
@@ -3012,6 +2979,8 @@ export function buildVegetation(
   mushInst.instanceMatrix.needsUpdate = true;
   if (mushInst.instanceColor) mushInst.instanceColor.needsUpdate = true;
   scene.add(mushInst);
+
+  yield;
 
   // =========================================================================
   // 5. CHUNKY 3D EARTH CLODS, ROOTS & EMBEDDED STONES ALONG CUTAWAY CLIFF (1 draw call!)
@@ -3211,6 +3180,7 @@ export function buildVegetation(
   }));
   const rootMesh = new THREE.Mesh(rootGeo, rootMat);
   rootMesh.name = 'soilWallRoots';
+  rootMesh.renderOrder = BACKDROP_RENDER_ORDER;
   rootMesh.receiveShadow = true;
   scene.add(rootMesh);
 }

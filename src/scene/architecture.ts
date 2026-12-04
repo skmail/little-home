@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+
 import { distanceToPolyline, fbm2D, mulberry32, smoothstep } from './noise';
 import { getHeadraceWaterY, getModernBrookWaterY, getTailraceWaterY, getTerrainHeight } from './terrain';
 import {
@@ -30,6 +30,7 @@ import { buildTrainMountain } from './trainMountain';
 import { buildSteamTrain } from './steamTrain';
 import type { ProceduralTextureSet } from './textures';
 import { getControlMode, type SceneVariant } from './params';
+import { mergeIndexed, mergePart } from './mergeParts';
 
 export interface SmokePlumeConfig {
   origin: THREE.Vector3;
@@ -163,7 +164,7 @@ function mergeStaticMeshesByMaterial(
     if (b.meshes.length < 2) continue;
     const geos: THREE.BufferGeometry[] = [];
     for (const m of b.meshes) {
-      const src = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone();
+      const src = mergePart(m.geometry);
       // Keep only consistent standard attributes so mergeGeometries never rejects mismatched extra attrs
       for (const attrName of Object.keys(src.attributes)) {
         if (attrName !== 'position' && attrName !== 'normal' && attrName !== 'uv' && attrName !== 'color') {
@@ -176,7 +177,7 @@ function mergeStaticMeshesByMaterial(
       geos.push(src);
       m.parent?.remove(m);
     }
-    const merged = mergeGeometries(geos, false);
+    const merged = mergeIndexed(geos, false);
     for (const g of geos) g.dispose();
     if (merged) {
       track(merged);
@@ -189,14 +190,39 @@ function mergeStaticMeshesByMaterial(
   }
 }
 
-export function buildArchitecture(
+export function buildArchitecture(...args: Parameters<typeof buildArchitectureSteps>): ArchitectureRefs {
+  const steps = buildArchitectureSteps(...args);
+  for (;;) {
+    const r = steps.next();
+    if (r.done) return r.value;
+  }
+}
+
+/**
+ * The same build, handing the main thread back at each stage boundary so the loader repaints: the
+ * train's track, mountain and locomotive took 412 ms in one block (desktop, measured 2026-12-04).
+ */
+export async function buildArchitectureAsync(
+  yieldFrame: () => Promise<void>,
+  ...args: Parameters<typeof buildArchitectureSteps>
+): Promise<ArchitectureRefs> {
+  const steps = buildArchitectureSteps(...args);
+  for (;;) {
+    const r = steps.next();
+    if (r.done) return r.value;
+    await yieldFrame();
+  }
+}
+
+/** buildArchitecture as stages: each `yield` is a point where the async build may repaint. */
+function* buildArchitectureSteps(
   scene: THREE.Scene,
   textures: ProceduralTextureSet,
   track: <T extends { dispose: () => void }>(obj: T) => T,
   water: WaterMaterial,
   particles: ParticleField,
   variant: SceneVariant = 'classic'
-): ArchitectureRefs {
+): Generator<void, ArchitectureRefs, void> {
   const isModern = variant === 'modern';
   const isTrain = variant === 'train';
   const isNonClassic = isModern || isTrain;
@@ -1119,6 +1145,9 @@ export function buildArchitecture(
   const wmW = 1.70;
 
   if (!isNonClassic) {
+  // Repaint points for the async build: the classic "Carving river" step froze ~67 ms (measured 2026-12-04).
+  yield;
+
   // =========================================================================
   // 1. MAIN TWO-STORY STONE COTTAGE
   // =========================================================================
@@ -1146,6 +1175,8 @@ export function buildArchitecture(
   mhBand.castShadow = true;
   mhBand.receiveShadow = true;
   mainHouse.add(mhBand);
+
+  yield; // a repaint point (each half ~50 ms on a 4x throttled CPU, measured 2026-12-04)
 
   // Handcrafted stepped 3D stone-block chimney flush with left gable wall!
   addStoneChimneyTier(mainHouse, -mhW * 0.5 - 0.04, 0.68, 0.0, 0.48, 1.38, 0.58, 701, false);
@@ -1176,6 +1207,8 @@ export function buildArchitecture(
   scene.add(mainHouse);
   mainHouse.updateMatrixWorld(true);
   chimney1Top = new THREE.Vector3(-mhW * 0.5 - 0.02, 2.25, 0.0).applyMatrix4(mainHouse.matrixWorld);
+
+  yield;
 
   // =========================================================================
   // 2. FRONT-LEFT SMALLER COTTAGE (continuous stone gable + mitered timber bargeboards + ivy!)
@@ -1269,6 +1302,10 @@ export function buildArchitecture(
   fenceMatrices.forEach((m, i) => fenceInst.setMatrixAt(i, m));
   fenceInst.instanceMatrix.needsUpdate = true;
   scene.add(fenceInst);
+
+  // A repaint point between sections, so the loader never freezes for the whole village (measured
+  // 2026-12-04: one 150 ms task on the desktop). Nothing is drawn yet; the output is the same.
+  yield;
 
   // =========================================================================
   // 3. WATERMILL + DETAILED SPOKED WOODEN WATERWHEEL
@@ -1631,7 +1668,7 @@ export function buildArchitecture(
       g.translate(px, py, pz);
       return g;
     });
-    const gWoodMerged = track(mergeGeometries(gWoodGeos, false)!);
+    const gWoodMerged = track(mergeIndexed(gWoodGeos, false)!);
     gWoodGeos.forEach((g) => g.dispose());
     const gWoodMesh = new THREE.Mesh(gWoodMerged, frameWoodMat);
     gWoodMesh.castShadow = true;
@@ -2052,6 +2089,9 @@ export function buildArchitecture(
   scene.add(villageGlow);
   } // end if (!isModern) village props & yard
 
+  // Repaint point (see above).
+  yield;
+
   // =========================================================================
   // 4. CONTINUOUS SCULPTED 3D STONE-ARCH BRIDGE (watertight displaced masonry — ZERO brick gaps or black voids!)
   // =========================================================================
@@ -2205,6 +2245,9 @@ export function buildArchitecture(
 
   let castleRef: THREE.Group | null = null;
   if (!isNonClassic) {
+  // Repaint point (see above).
+  yield;
+
   // =========================================================================
   // 5. CONTINUOUS SCULPTED 3D STONE RUINED CASTLE + OPEN COBBLED COURTYARD + MOSSY CRAG
   // =========================================================================
@@ -2271,6 +2314,8 @@ export function buildArchitecture(
   keepRightMesh.castShadow = true;
   keepRightMesh.receiveShadow = true;
   castle.add(keepRightMesh);
+  yield; // a repaint point (each half ~50 ms on a 4x throttled CPU, measured 2026-12-04)
+
   // Rear & left keep walls (full height, forming a hollow sunlit upper chamber behind the lancet windows!)
   addSculptedWall(keepX, keepH * 0.5, keepZ - keepD * 0.5 + kt * 0.5, keepW, keepH, kt, { courseH: 0.072, mossTop: 0.42, relief: 0.016 });
   addSculptedWall(keepX - keepW * 0.5 + kt * 0.5, keepH * 0.5, keepZ, kt, keepH, keepD - kt * 1.9, { courseH: 0.072, mossTop: 0.42, relief: 0.016 });
@@ -2296,6 +2341,9 @@ export function buildArchitecture(
   addSculptedWall(keepX, beltY, keepZ - keepD * 0.5 - ov + beltT * 0.5, keepW + ov * 2, beltH, beltT, { courseH: 0.064, mossTop: 0.22, relief: 0.016 });
   addSculptedWall(keepX - keepW * 0.5 - ov + beltT * 0.5, beltY, keepZ, beltT, beltH, keepD - kt * 1.7, { courseH: 0.064, mossTop: 0.22, relief: 0.016 });
   addSculptedWall(keepX + keepW * 0.5 + ov - beltT * 0.5, beltY, keepZ, beltT, beltH, keepD - kt * 1.7, { courseH: 0.064, mossTop: 0.22, relief: 0.016 });
+
+  // Repaint points in the castle: one ~83 ms task before (measured 2026-12-04).
+  yield;
 
   // Ancient fractured weathered monolithic limestone slabs for coping stones, quoins & sills (ZERO tiled mortar grid!)
   const copingStoneMat = applyTriplanarPBR(
@@ -2506,6 +2554,8 @@ export function buildArchitecture(
   addSculptedWall(-0.96, 1.32, -0.06, 0.26, 0.20, 0.26, { courseH: 0.068, ruinTop: true, mossTop: 0.55, relief: 0.012 });
   addSculptedWall(-0.96, 1.18, 0.46, 0.28, 0.24, 0.30, { courseH: 0.068, ruinTop: false, mossTop: 0.50, relief: 0.012 });
   addCopingCap(-0.96, 1.31, 0.46, 0.31, 0.040, 0.33, -0.02, 0.015);
+  yield;
+
   // Upper stone wall-walk landing behind left curtain parapet
   addSculptedWall(-0.68, 0.58, -0.42, 0.34, 0.96, 0.44, { courseH: 0.072, mossTop: 0.46, relief: 0.012 });
 
@@ -2772,6 +2822,8 @@ export function buildArchitecture(
   if (breachMossInst.instanceColor) breachMossInst.instanceColor.needsUpdate = true;
   castle.add(breachMossInst);
 
+  yield;
+
   // Right ruined curtain wall with REAL HOLLOW ARCHED WINDOW cut through the 28cm thick stone wall!
   const rightCurtainGeo = track(createSculptedArchWall(
     1.38, 1.16, 0.28, 0, 0, 887, undefined,
@@ -2996,6 +3048,8 @@ export function buildArchitecture(
   scene.add(castle);
   } // end if (!isModern) castle
 
+  yield;
+
   // Static draw-call batching: collapse repeated static building/bridge/castle/wheel parts by material (>50% fewer draw calls!)
   mergeStaticMeshesByMaterial(bridge, track);
   if (!isNonClassic) {
@@ -3055,12 +3109,14 @@ export function buildArchitecture(
   const modernNightHandlers: Array<(nightE: number) => void> = [];
   let villagerSeat: THREE.Object3D | undefined;
 
+  if (isNonClassic) yield;
   if (isModern) {
-    const modernBldg = buildModernBuilding(scene, textures, track, water, particles);
+    const modernBldg = yield* buildModernBuilding(scene, textures, track, water, particles);
     modernUpdaters.push(modernBldg.update);
     modernNightHandlers.push(modernBldg.setNight);
+    yield;
 
-    const rocket = buildRocketTower(scene, textures, track);
+    const rocket = yield* buildRocketTower(scene, textures, track);
     modernUpdaters.push(rocket.update);
     modernNightHandlers.push(rocket.setNight);
     villagerSeat = rocket.balconySeat;
@@ -3076,9 +3132,11 @@ export function buildArchitecture(
       seedBase: 733,
     });
   } else if (isTrain) {
-    const trainTrack = buildTrainTrack(scene, textures, track);
-    buildTrainMountain(scene, textures, track, trainTrack);
-    const steamTrain = buildSteamTrain(scene, textures, track, trainTrack);
+    const trainTrack = yield* buildTrainTrack(scene, textures, track);
+    yield;
+    yield* buildTrainMountain(scene, textures, track, trainTrack);
+    yield;
+    const steamTrain = yield* buildSteamTrain(scene, textures, track, trainTrack);
     modernUpdaters.push(steamTrain.update);
     modernNightHandlers.push(trainTrack.setNight);
     modernNightHandlers.push(steamTrain.setNight);

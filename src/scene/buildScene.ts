@@ -4,17 +4,20 @@ import { SCENE_PARAMS, type SceneVariant } from './params';
 import { createProceduralTextures, type ProceduralTextureSet } from './textures';
 import { createProceduralTexturesAsync } from './textureLoader';
 import { sculptJobsForVariant } from './sculptJobs';
-import { sculptsReady, startSculptBake } from './sculptBake';
+import { sculptsReady, startSculptBake, takeSculpt } from './sculptBake';
+import { paintJobsForVariant } from './paintJobs';
+import { paintsReady, startPaintBake, takePaint } from './paintBake';
+import { splitTwoPassTransparent } from './transparentTwoPass';
 import { buildPlateAndTable } from './plateAndTable';
 import { buildTerrain, getTerrainHeight, setTerrainVariant } from './terrain';
-import { buildRiver } from './river';
-import { buildArchitecture } from './architecture';
-import { buildVegetation } from './vegetation';
+import { buildRiver, buildRiverAsync } from './river';
+import { buildArchitecture, buildArchitectureAsync } from './architecture';
+import { buildVegetation, buildVegetationAsync } from './vegetation';
 import { createWaterMaterial } from './water';
 import { createParticleField } from './particles';
 import { buildLifeAndAtmosphere } from './life';
 import { buildFarmyardAnimals, FARMYARD_GROUP_NAME } from './farmyard';
-import { buildWalkGrid } from './walkGrid';
+import { buildWalkGrid, buildWalkGridAsync } from './walkGrid';
 import { WIND_UNIFORMS } from './wind';
 
 export interface BuiltScene {
@@ -184,6 +187,7 @@ export async function buildSceneAsync(
 
   // The sculpt worker runs beside the texture worker; its meshes are taken at the sculpting step.
   startSculptBake(sculptJobsForVariant(variant));
+  startPaintBake(paintJobsForVariant(variant));
 
   // Phase 1 (0 -> 54%): Off-screen Web Worker generates all 38 procedural textures & PBR triplets (0 ms main-thread freeze!)
   onProgress?.(2, 'Starting procedural texture forge…');
@@ -193,6 +197,10 @@ export async function buildSceneAsync(
 
   onProgress?.(56, 'Lighting stoneware studio…');
   await maybeYield();
+  // The train's engineer is sculpted while the railway is built, before the life step, so every
+  // sculpt must be in by now. The worker started with the texture forge and usually finished first.
+  await sculptsReady();
+  await paintsReady();
 
   return assembleBuiltScene(aspect, renderer, textures, onProgress, maybeYield, variant);
 }
@@ -212,9 +220,19 @@ async function assembleBuiltScene(
   renderer: THREE.WebGLRenderer,
   textures: ProceduralTextureSet,
   onProgress?: (pct: number, label: string) => void,
-  maybeYield: () => Promise<void> = async () => {},
+  paintYield: () => Promise<void> = async () => {},
   variant: SceneVariant = 'classic'
 ): Promise<BuiltScene> {
+  let sliceStart = performance.now();
+  const maybeYield = async () => {
+    await paintYield();
+    sliceStart = performance.now();
+  };
+  // The section repaint points inside the builders paint only once 8 ms of work ran since the last
+  // paint: a fast CPU runs several sections a frame, a slow one still paints between them.
+  const sliceYield = async () => {
+    if (performance.now() - sliceStart >= 8) await maybeYield();
+  };
   const isModern = variant === 'modern';
   const isTrain = variant === 'train';
   const isNonClassic = isModern || isTrain;
@@ -289,7 +307,15 @@ async function assembleBuiltScene(
 
   const groundStart = scene.children.length;
   const plateTable = buildPlateAndTable(scene, textures, track);
-  buildTerrain(scene, textures, track);
+  buildTerrain(
+    scene,
+    textures,
+    track,
+    takePaint({ type: 'terrainGround', variant })[0],
+    takeSculpt({ type: 'terrainTop', variant }),
+    takeSculpt({ type: 'terrainSkirt', variant }),
+    takeSculpt({ type: 'terrainLip', variant })
+  );
   const groundObjects = scene.children.slice(groundStart);
 
   onProgress?.(
@@ -306,8 +332,9 @@ async function assembleBuiltScene(
   water.setLighting(0, key.position);
   track(water.material);
   const particles = createParticleField();
-  const river = buildRiver(scene, textures, track, water, particles);
-  const arch = buildArchitecture(scene, textures, track, water, particles, variant);
+  const river = await buildRiverAsync(sliceYield, scene, textures, track, water, particles);
+  await maybeYield();
+  const arch = await buildArchitectureAsync(sliceYield, scene, textures, track, water, particles, variant);
   particles.addMotes(180, SCENE_PARAMS.island.radius - 0.8, getTerrainHeight);
   particles.addLeaves(16, -7.0, -0.5, -7.0, -1.5, getTerrainHeight);
   particles.addFireflies(
@@ -324,11 +351,10 @@ async function assembleBuiltScene(
   onProgress?.(76, 'Planting forest, ferns & wildflowers…');
   await maybeYield();
 
-  buildVegetation(scene, textures, track, variant);
+  await buildVegetationAsync(sliceYield, scene, textures, track, variant);
 
   onProgress?.(84, isModern ? 'Sculpting sheep, birds & atmosphere…' : 'Sculpting sheep, birds & cottage life…');
   await maybeYield();
-  await sculptsReady();
 
   const life = buildLifeAndAtmosphere(
     scene,
@@ -348,12 +374,19 @@ async function assembleBuiltScene(
   onProgress?.(92, 'Mapping meadows & warming shaders…');
   await maybeYield();
 
-  const walkGrid = buildWalkGrid(renderer, scene, {
-    terrainMeshes: groundObjects,
-    waterMaterial: water.material,
-    ignoreSubtrees: ['sheepFlock', FARMYARD_GROUP_NAME],
-  });
+  const walkGrid = await buildWalkGridAsync(
+    renderer,
+    scene,
+    {
+      terrainMeshes: groundObjects,
+      waterMaterial: water.material,
+      ignoreSubtrees: ['sheepFlock', FARMYARD_GROUP_NAME],
+    },
+    sliceYield
+  );
   life.attachWalkGrid(walkGrid);
+  // After the walk grid, which finds the water by its material.
+  splitTwoPassTransparent(scene, track);
   farmyard.attachWalkGrid(walkGrid);
   if (import.meta.env.DEV) {
     Object.assign(window, {
@@ -465,7 +498,15 @@ function assembleBuiltSceneSync(
 
   const groundStart = scene.children.length;
   const plateTable = buildPlateAndTable(scene, textures, track);
-  buildTerrain(scene, textures, track);
+  buildTerrain(
+    scene,
+    textures,
+    track,
+    takePaint({ type: 'terrainGround', variant })[0],
+    takeSculpt({ type: 'terrainTop', variant }),
+    takeSculpt({ type: 'terrainSkirt', variant }),
+    takeSculpt({ type: 'terrainLip', variant })
+  );
   const groundObjects = scene.children.slice(groundStart);
 
   const water = createWaterMaterial(SCENE_PARAMS.island.radius - 0.02);
@@ -508,6 +549,8 @@ function assembleBuiltSceneSync(
     ignoreSubtrees: ['sheepFlock', FARMYARD_GROUP_NAME],
   });
   life.attachWalkGrid(walkGrid);
+  // After the walk grid, which finds the water by its material.
+  splitTwoPassTransparent(scene, track);
   farmyard.attachWalkGrid(walkGrid);
 
   return createLightingController({

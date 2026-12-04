@@ -15,6 +15,8 @@ import {
 } from './layout';
 import { setGlobalTerrainGroundMap } from './triplanarPBR';
 import { WATER_ENV_UNIFORMS } from './water';
+import { BACKDROP_RENDER_ORDER } from './drawOrder';
+import { PaintCanvas } from './paintCanvas';
 
 let activeTerrainVariant: SceneVariant = 'classic';
 export function setTerrainVariant(variant: SceneVariant): void {
@@ -697,14 +699,94 @@ export function createSoilMaterial(textures: ProceduralTextureSet, vertexColors:
   return mat;
 }
 
-export function buildTerrain(
-  scene: THREE.Scene,
-  textures: ProceduralTextureSet,
-  track: <T extends { dispose: () => void }>(obj: T) => T
-): THREE.Group {
-  const group = new THREE.Group();
+const TER_GRASS_SUN = new THREE.Color(0x6d7c22); // rich sunlit golden-olive meadow turf (matches reference depth!)
+const TER_GRASS_LUSH = new THREE.Color(0x3a4a14); // deep velvety forest-emerald shadow turf
+const TER_FOREST_MOSS = new THREE.Color(0x1a280c);
+const TER_PATH_OCHRE = new THREE.Color(0x9c7c4a); // rich earthy sandy-ochre village lane & footpath
+const TER_ROCK_GRAY = new THREE.Color(0x525652);
+const TER_RIVER_BED = new THREE.Color(0x0c2426);
+const TER_WET_BANK = new THREE.Color(0x202714);
 
-  // --- A. Top Terrain Surface (Polar grid: 112 rings x 180 angular segments — EXACT match with skirt!) ---
+/** Vertex colour of the terrain top at a point, written to `out`. Pure: it runs in a worker too. */
+function terrainColorAt(x: number, z: number, out: THREE.Color): void {
+  const n1 = fbm2D(x * 0.45 + 7, z * 0.45 - 5, 3, 313);
+  const n2 = fbm2D(x * 1.15 - 2, z * 1.15 + 9, 2, 419);
+
+  // Base grass variation (rich olive-moss + warm sunlit meadow)
+  out.copy(TER_GRASS_LUSH).lerp(TER_GRASS_SUN, smoothstep(0.28, 0.78, n1 * 0.75 + n2 * 0.25));
+
+  // Darker deep forest floor on back-left
+  const forestMask = 1 - smoothstep(1.8, 6.0, Math.hypot(x + 4.4, z + 3.6));
+  out.lerp(TER_FOREST_MOSS, forestMask * 0.68);
+
+  // Rocky gray crag under castle
+  const cragDist = Math.hypot((x - LAYOUT.crag.x) * 0.92, (z - LAYOUT.crag.z) * 0.95);
+  const rockMask = (1 - smoothstep(1.2, 3.4, cragDist)) * smoothstep(0.32, 0.68, ridged2D(x * 0.7, z * 0.7, 3, 55));
+  out.lerp(TER_ROCK_GRAY, rockMask * 0.82);
+
+  // Dirt footpath (warm sandy-ochre)
+  const pathM = getPathMask(x, z);
+  out.lerp(TER_PATH_OCHRE, pathM * (0.78 + 0.2 * n2));
+
+  // Wet dark banks and submerged bright limestone riverbed (river, eddy cove & brook/millrace)
+  const riv = getRiverSample(x, z);
+  let sideBedM = 0;
+  let sideWetM = 0;
+  if (activeTerrainVariant === 'modern' || activeTerrainVariant === 'train') {
+    const mbC = distanceToPolyline(x, z, MODERN_BROOK);
+    sideBedM = 1 - smoothstep(MODERN_BROOK_HALF_WIDTH * 0.42, MODERN_BROOK_HALF_WIDTH * 1.05, mbC.dist);
+    sideWetM = 1 - smoothstep(MODERN_BROOK_HALF_WIDTH * 0.72, MODERN_BROOK_HALF_WIDTH * 1.50, mbC.dist);
+  } else {
+    const pondD = Math.hypot(x - MILL_POND.x, z - MILL_POND.z);
+    const pondBedM = 1 - smoothstep(MILL_POND.r * 0.46, MILL_POND.r * 0.96, pondD);
+    const pondWetM = 1 - smoothstep(MILL_POND.r * 0.72, MILL_POND.r * 1.28, pondD);
+    const trC = distanceToPolyline(x, z, TAILRACE);
+    const tailBedM = 1 - smoothstep(TAILRACE_HALF_WIDTH * 0.45, TAILRACE_HALF_WIDTH * 1.05, trC.dist);
+    const tailWetM = 1 - smoothstep(TAILRACE_HALF_WIDTH * 0.72, TAILRACE_HALF_WIDTH * 1.48, trC.dist);
+    sideBedM = Math.max(pondBedM, tailBedM * 0.92);
+    sideWetM = Math.max(pondWetM, tailWetM);
+  }
+  const wetMask = Math.max(1 - smoothstep(riv.halfWidth * 0.72, riv.halfWidth * 1.38, riv.dist), sideWetM);
+  const bedMask = Math.max(1 - smoothstep(riv.halfWidth * 0.35, riv.halfWidth * 0.95, riv.dist), sideBedM);
+  out.lerp(TER_WET_BANK, wetMask * 0.55);
+  out.lerp(TER_RIVER_BED, Math.max(bedMask * 0.86, riv.inEddy * 0.85));
+}
+
+
+/**
+ * The 256x256 ground-blend map (RGB = terrain albedo, A = height / 3) of the active variant, painted
+ * pure so the paint worker can make it during the texture phase (~100 ms of the "Shaping porcelain
+ * plate & hills" freeze, measured 2026-12-04). Values are the same on either thread.
+ */
+export function paintTerrainGroundMap(): PaintCanvas {
+  const col = new THREE.Color();
+  const gSize = 256;
+  const gSpan = 18.4; // [-9.2, +9.2]
+  const gData = new Uint8ClampedArray(gSize * gSize * 4);
+  for (let iz = 0; iz < gSize; iz++) {
+    const wz = ((iz + 0.5) / gSize - 0.5) * gSpan;
+    const row = iz * gSize;
+    for (let ix = 0; ix < gSize; ix++) {
+      const wx = ((ix + 0.5) / gSize - 0.5) * gSpan;
+      terrainColorAt(wx, wz, col);
+      const hy = getTerrainHeight(wx, wz);
+      const idx = (row + ix) * 4;
+      // Match rendered terrain brightness (topMat multiplies vertex color by terrainDetail avg ~0.88)
+      gData[idx] = Math.round(clamp(col.r * 0.88, 0, 1) * 255);
+      gData[idx + 1] = Math.round(clamp(col.g * 0.88, 0, 1) * 255);
+      gData[idx + 2] = Math.round(clamp(col.b * 0.88, 0, 1) * 255);
+      gData[idx + 3] = Math.round(clamp(hy / 3.0, 0, 1) * 255);
+    }
+  }
+  return PaintCanvas.from(gSize, gSize, gData);
+}
+
+/**
+ * The terrain top's geometry (polar grid, with vertex colour, uv, wetness and normals) of the active
+ * variant. Pure, so the sculpt worker can build it during the texture phase; the same on either thread.
+ */
+export function buildTerrainTopGeometry(): THREE.BufferGeometry {
+  // Top Terrain Surface (Polar grid: 112 rings x 180 angular segments — EXACT match with skirt!) ---
   const rings = 112;
   const segs = RIM_SEGS;
   const vertCount = (rings + 1) * (segs + 1);
@@ -713,91 +795,7 @@ export function buildTerrain(
   const uvs = new Float32Array(vertCount * 2);
   const wetness = new Float32Array(vertCount);
 
-  const cGrassSun = new THREE.Color(0x6d7c22); // rich sunlit golden-olive meadow turf (matches reference depth!)
-  const cGrassLush = new THREE.Color(0x3a4a14); // deep velvety forest-emerald shadow turf
-  const cForestMoss = new THREE.Color(0x1a280c);
-  const cPathOchre = new THREE.Color(0x9c7c4a); // rich earthy sandy-ochre village lane & footpath
-  const cRockGray = new THREE.Color(0x525652);
-  const cRiverBed = new THREE.Color(0x0c2426);
-  const cWetBank = new THREE.Color(0x202714);
-  const tmp = new THREE.Color();
-  const tmpN = new THREE.Vector3();
-
-  // Vertex colour of the terrain top at a point, written to `tmp`.
-  const terrainColorAt = (x: number, z: number): void => {
-    const n1 = fbm2D(x * 0.45 + 7, z * 0.45 - 5, 3, 313);
-    const n2 = fbm2D(x * 1.15 - 2, z * 1.15 + 9, 2, 419);
-
-    // Base grass variation (rich olive-moss + warm sunlit meadow)
-    tmp.copy(cGrassLush).lerp(cGrassSun, smoothstep(0.28, 0.78, n1 * 0.75 + n2 * 0.25));
-
-    // Darker deep forest floor on back-left
-    const forestMask = 1 - smoothstep(1.8, 6.0, Math.hypot(x + 4.4, z + 3.6));
-    tmp.lerp(cForestMoss, forestMask * 0.68);
-
-    // Rocky gray crag under castle
-    const cragDist = Math.hypot((x - LAYOUT.crag.x) * 0.92, (z - LAYOUT.crag.z) * 0.95);
-    const rockMask = (1 - smoothstep(1.2, 3.4, cragDist)) * smoothstep(0.32, 0.68, ridged2D(x * 0.7, z * 0.7, 3, 55));
-    tmp.lerp(cRockGray, rockMask * 0.82);
-
-    // Dirt footpath (warm sandy-ochre)
-    const pathM = getPathMask(x, z);
-    tmp.lerp(cPathOchre, pathM * (0.78 + 0.2 * n2));
-
-    // Wet dark banks and submerged bright limestone riverbed (river, eddy cove & brook/millrace)
-    const riv = getRiverSample(x, z);
-    let sideBedM = 0;
-    let sideWetM = 0;
-    if (activeTerrainVariant === 'modern' || activeTerrainVariant === 'train') {
-      const mbC = distanceToPolyline(x, z, MODERN_BROOK);
-      sideBedM = 1 - smoothstep(MODERN_BROOK_HALF_WIDTH * 0.42, MODERN_BROOK_HALF_WIDTH * 1.05, mbC.dist);
-      sideWetM = 1 - smoothstep(MODERN_BROOK_HALF_WIDTH * 0.72, MODERN_BROOK_HALF_WIDTH * 1.50, mbC.dist);
-    } else {
-      const pondD = Math.hypot(x - MILL_POND.x, z - MILL_POND.z);
-      const pondBedM = 1 - smoothstep(MILL_POND.r * 0.46, MILL_POND.r * 0.96, pondD);
-      const pondWetM = 1 - smoothstep(MILL_POND.r * 0.72, MILL_POND.r * 1.28, pondD);
-      const trC = distanceToPolyline(x, z, TAILRACE);
-      const tailBedM = 1 - smoothstep(TAILRACE_HALF_WIDTH * 0.45, TAILRACE_HALF_WIDTH * 1.05, trC.dist);
-      const tailWetM = 1 - smoothstep(TAILRACE_HALF_WIDTH * 0.72, TAILRACE_HALF_WIDTH * 1.48, trC.dist);
-      sideBedM = Math.max(pondBedM, tailBedM * 0.92);
-      sideWetM = Math.max(pondWetM, tailWetM);
-    }
-    const wetMask = Math.max(1 - smoothstep(riv.halfWidth * 0.72, riv.halfWidth * 1.38, riv.dist), sideWetM);
-    const bedMask = Math.max(1 - smoothstep(riv.halfWidth * 0.35, riv.halfWidth * 0.95, riv.dist), sideBedM);
-    tmp.lerp(cWetBank, wetMask * 0.55);
-    tmp.lerp(cRiverBed, Math.max(bedMask * 0.86, riv.inEddy * 0.85));
-  };
-
-  // Bake 256x256 GPU Terrain Heightfield + Linear Albedo Ground-Blend Map (~5 ms!) for seamless rock/dirt transitions!
-  {
-    const gSize = 256;
-    const gSpan = 18.4; // [-9.2, +9.2]
-    const gData = new Uint8Array(gSize * gSize * 4);
-    for (let iz = 0; iz < gSize; iz++) {
-      const wz = ((iz + 0.5) / gSize - 0.5) * gSpan;
-      const row = iz * gSize;
-      for (let ix = 0; ix < gSize; ix++) {
-        const wx = ((ix + 0.5) / gSize - 0.5) * gSpan;
-        terrainColorAt(wx, wz);
-        const hy = getTerrainHeight(wx, wz);
-        const idx = (row + ix) * 4;
-        // Match rendered terrain brightness (topMat multiplies vertex color by terrainDetail avg ~0.88)
-        gData[idx] = Math.round(clamp(tmp.r * 0.88, 0, 1) * 255);
-        gData[idx + 1] = Math.round(clamp(tmp.g * 0.88, 0, 1) * 255);
-        gData[idx + 2] = Math.round(clamp(tmp.b * 0.88, 0, 1) * 255);
-        gData[idx + 3] = Math.round(clamp(hy / 3.0, 0, 1) * 255);
-      }
-    }
-    const groundMapTex = track(new THREE.DataTexture(gData, gSize, gSize, THREE.RGBAFormat));
-    groundMapTex.colorSpace = THREE.NoColorSpace;
-    groundMapTex.wrapS = THREE.ClampToEdgeWrapping;
-    groundMapTex.wrapT = THREE.ClampToEdgeWrapping;
-    groundMapTex.minFilter = THREE.LinearFilter;
-    groundMapTex.magFilter = THREE.LinearFilter;
-    groundMapTex.generateMipmaps = false;
-    groundMapTex.needsUpdate = true;
-    setGlobalTerrainGroundMap(groundMapTex);
-  }
+  const col = new THREE.Color();
 
   let ptr = 0;
   let uvPtr = 0;
@@ -821,7 +819,7 @@ export function buildTerrain(
       uvs[uvPtr] = (x + 9) / 18;
       uvs[uvPtr + 1] = (z + 9) / 18;
 
-      terrainColorAt(x, z);
+      terrainColorAt(x, z, col);
 
       // Compute damp shoreline wetness margin for capillary darkened wet-earth bank transition!
       const rivW = getRiverSample(x, z);
@@ -852,9 +850,9 @@ export function buildTerrain(
       }
       wetness[wetPtr++] = clamp(wBank, 0, 1);
 
-      colors[ptr] = tmp.r;
-      colors[ptr + 1] = tmp.g;
-      colors[ptr + 2] = tmp.b;
+      colors[ptr] = col.r;
+      colors[ptr + 1] = col.g;
+      colors[ptr + 2] = col.b;
 
       ptr += 3;
       uvPtr += 2;
@@ -874,13 +872,195 @@ export function buildTerrain(
     }
   }
 
-  const topGeo = track(new THREE.BufferGeometry());
+  const topGeo = new THREE.BufferGeometry();
   topGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   topGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   topGeo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   topGeo.setAttribute('aWetness', new THREE.BufferAttribute(wetness, 1));
   topGeo.setIndex(indices);
   topGeo.computeVertexNormals();
+  return topGeo;
+}
+
+// Quad strip indices, outward-facing. Rows run down the profile, columns run round the island.
+function stripIndices(rows: number, cols: number, keep?: (col: number) => boolean): number[] {
+  const idx: number[] = [];
+  const st = cols + 1;
+  for (let iy = 0; iy < rows; iy++) {
+    for (let is = 0; is < cols; is++) {
+      if (keep && !keep(is)) continue;
+      const a = iy * st + is;
+      const b = (iy + 1) * st + is;
+      const c = (iy + 1) * st + (is + 1);
+      const d = iy * st + (is + 1);
+      idx.push(a, d, b, b, d, c);
+    }
+  }
+  return idx;
+}
+// The first and last columns are the same place: give them one normal, or the light breaks there.
+function weldWrapNormals(geo: THREE.BufferGeometry, rows: number, cols: number): void {
+  const tmpN = new THREE.Vector3();
+  const nor = geo.attributes.normal as THREE.BufferAttribute;
+  for (let iy = 0; iy <= rows; iy++) {
+    const a = iy * (cols + 1);
+    const b = a + cols;
+    tmpN.set(nor.getX(a) + nor.getX(b), nor.getY(a) + nor.getY(b), nor.getZ(a) + nor.getZ(b)).normalize();
+    nor.setXYZ(a, tmpN.x, tmpN.y, tmpN.z);
+    nor.setXYZ(b, tmpN.x, tmpN.y, tmpN.z);
+  }
+}
+
+
+/** The cutaway soil wall under the rim. Pure (the sculpt worker builds it too). */
+export function buildTerrainSkirtGeometry(): THREE.BufferGeometry {
+  const tmp = new THREE.Color();
+  // The top ring lies on the outer edges of the top mesh (SOIL_SUB columns per rim segment), so the
+  // wall has no gap at the turf edge. The profile comes from sampleSoilWall().
+  const skirtRows = 12;
+  const skirtSegs = RIM_SEGS * SOIL_SUB;
+  const sVerts = (skirtRows + 1) * (skirtSegs + 1);
+  const sPos = new Float32Array(sVerts * 3);
+  const sCol = new Float32Array(sVerts * 3);
+  const sUvs = new Float32Array(sVerts * 2);
+  let sp = 0;
+  let suv = 0;
+
+  // Vertex-colour multipliers on the soil map. Neutral, not warm: the reference soil is a dark,
+  // low-saturation umber, and the warm key light adds the red.
+  const cSoilDark = new THREE.Color(0x6a6257);
+  const cSoilMid = new THREE.Color(0xd9cfc0);
+  const cSoilRoot = new THREE.Color(0xf2e6d2);
+  const rim = new THREE.Vector3();
+
+  for (let iy = 0; iy <= skirtRows; iy++) {
+    const fy = iy / skirtRows; // 0 = top terrain outer ring, 1 = foot in the plate well
+    for (let is = 0; is <= skirtSegs; is++) {
+      const ang = (is / skirtSegs) * TWO_PI;
+      rimPointAt(is / SOIL_SUB, rim);
+      const wall = sampleSoilWall(ang, fy);
+
+      sPos[sp] = rim.x + Math.cos(ang) * wall.offset;
+      sPos[sp + 2] = rim.z + Math.sin(ang) * wall.offset;
+      sPos[sp + 1] = soilWallY(rim.y, fy, sPos[sp], sPos[sp + 2]);
+
+      // Strata tone, pale root flecks, dark creases between clods, dark hollows, shade below the lip.
+      const nCol = wrapAng(ang, (a) => fbm2D(a * 24.0, fy * 8.0, 3, 941));
+      tmp.copy(cSoilDark).lerp(cSoilMid, smoothstep(-0.18, 0.16, wall.crag) * 0.9);
+      if (nCol > 0.62 && fy > 0.18 && fy < 0.85) {
+        tmp.lerp(cSoilRoot, (nCol - 0.62) * 1.8);
+      }
+      const lipShade = 0.5 + 0.5 * smoothstep(0.02, 0.34, fy);
+      const contactShade = 1 - smoothstep(0.78, 1.0, fy) * 0.3; // where the soil meets the plate
+      tmp.multiplyScalar((1 - 0.5 * wall.crease) * (1 - 0.45 * wall.hollow) * lipShade * contactShade);
+
+      sCol[sp] = tmp.r;
+      sCol[sp + 1] = tmp.g;
+      sCol[sp + 2] = tmp.b;
+
+      // The soil map has a painted moss band at its top edge (v near 1; canvas textures are flipped).
+      // The wall uses the part below it, top of the wall first: the lip is real geometry now.
+      sUvs[suv] = (is / skirtSegs) * 2.5;
+      sUvs[suv + 1] = (1 - fy) * 0.72;
+
+      sp += 3;
+      suv += 2;
+    }
+  }
+
+  const skirtGeo = new THREE.BufferGeometry();
+  skirtGeo.setAttribute('position', new THREE.BufferAttribute(sPos, 3));
+  skirtGeo.setAttribute('color', new THREE.BufferAttribute(sCol, 3));
+  skirtGeo.setAttribute('uv', new THREE.BufferAttribute(sUvs, 2));
+  skirtGeo.setIndex(stripIndices(skirtRows, skirtSegs));
+  skirtGeo.computeVertexNormals();
+  weldWrapNormals(skirtGeo, skirtRows, skirtSegs);
+
+  return skirtGeo;
+}
+
+/** The turf lip over the cut edge. Pure (the sculpt worker builds it too). */
+export function buildTerrainLipGeometry(): THREE.BufferGeometry {
+  const tmp = new THREE.Color();
+  const skirtSegs = RIM_SEGS * SOIL_SUB;
+  // One closed profile per column: it starts under the turf inside the rim, rises to a low mound,
+  // rolls over the edge, hangs down, and tucks back into the wall. It uses the terrain material, so
+  // the lip reads as the same turf.
+  const lipSegs = skirtSegs;
+  const lVerts = LIP_PTS * (lipSegs + 1);
+  const lPos = new Float32Array(lVerts * 3);
+  const lCol = new Float32Array(lVerts * 3);
+  const lUvs = new Float32Array(lVerts * 2);
+  const lipAlive = new Uint8Array(lipSegs + 1);
+  const cLipMoss = new THREE.Color(0x3d4a1c);
+  const cLipDry = new THREE.Color(0x7d7434);
+  const lipShade = [1, 1, 1, 0.95, 0.9, 0.78, 0.62, 0.5, 0.16]; // down the profile; the last is the underside
+  const profile = new Float32Array(LIP_PTS * 3);
+  for (let is = 0; is <= lipSegs; is++) {
+    const ang = (is / lipSegs) * TWO_PI;
+    const lip = lipProfileAt(ang, profile);
+    lipAlive[is] = lip.presence > 0.04 ? 1 : 0;
+    const dry = wrapAng(ang, (a) => fbm2D(a * SOIL_ARC * 2.6, 8.8, 2, 2231));
+    for (let j = 0; j < LIP_PTS; j++) {
+      const v = j * (lipSegs + 1) + is;
+      const x = profile[j * 3];
+      const z = profile[j * 3 + 2];
+      lPos.set([x, profile[j * 3 + 1], z], v * 3);
+      // The top keeps the terrain colour; the hanging part turns to dark moss with dry tips.
+      const k = Math.min(1, x * x + z * z > rimR2(ang) ? 1 : 0);
+      terrainColorAt(k ? Math.cos(ang) * Math.sqrt(rimR2(ang)) : x, k ? Math.sin(ang) * Math.sqrt(rimR2(ang)) : z, tmp);
+      const hang = smoothstep(2, 5, j);
+      tmp.lerp(cLipMoss, hang * 0.75);
+      tmp.lerp(cLipDry, hang * smoothstep(0.45, 0.8, dry) * 0.55);
+      tmp.multiplyScalar(lipShade[j]);
+      lCol.set([tmp.r, tmp.g, tmp.b], v * 3);
+      lUvs.set([(x + 9) / 18, (z + 9) / 18], v * 2);
+    }
+  }
+  const lipGeo = new THREE.BufferGeometry();
+  lipGeo.setAttribute('position', new THREE.BufferAttribute(lPos, 3));
+  lipGeo.setAttribute('color', new THREE.BufferAttribute(lCol, 3));
+  lipGeo.setAttribute('uv', new THREE.BufferAttribute(lUvs, 2));
+  lipGeo.setAttribute('aWetness', new THREE.BufferAttribute(new Float32Array(lVerts), 1));
+  // No lip at the river mouth: the water runs over the edge there.
+  lipGeo.setIndex(stripIndices(LIP_PTS - 1, lipSegs, (is) => lipAlive[is] === 1 && lipAlive[is + 1] === 1));
+  lipGeo.computeVertexNormals();
+  weldWrapNormals(lipGeo, LIP_PTS - 1, lipSegs);
+  return lipGeo;
+}
+
+export function buildTerrain(
+  scene: THREE.Scene,
+  textures: ProceduralTextureSet,
+  track: <T extends { dispose: () => void }>(obj: T) => T,
+  /** paintTerrainGroundMap() and the build*Geometry() results made in a worker, if any. */
+  groundMap?: PaintCanvas,
+  topGeometry?: THREE.BufferGeometry,
+  skirtGeometry?: THREE.BufferGeometry,
+  lipGeometry?: THREE.BufferGeometry
+): THREE.Group {
+  const group = new THREE.Group();
+
+  // --- A. Top Terrain Surface and its ground-blend map (made by buildTerrainTopGeometry and
+  // paintTerrainGroundMap, in workers when they ran) ---
+
+  const ground = groundMap ?? paintTerrainGroundMap();
+  const groundMapTex = track(new THREE.DataTexture(
+    new Uint8Array(ground.pixels!.buffer, ground.pixels!.byteOffset, ground.pixels!.length),
+    ground.width,
+    ground.height,
+    THREE.RGBAFormat
+  ));
+  groundMapTex.colorSpace = THREE.NoColorSpace;
+  groundMapTex.wrapS = THREE.ClampToEdgeWrapping;
+  groundMapTex.wrapT = THREE.ClampToEdgeWrapping;
+  groundMapTex.minFilter = THREE.LinearFilter;
+  groundMapTex.magFilter = THREE.LinearFilter;
+  groundMapTex.generateMipmaps = false;
+  groundMapTex.needsUpdate = true;
+  setGlobalTerrainGroundMap(groundMapTex);
+
+  const topGeo = track(topGeometry ?? buildTerrainTopGeometry());
 
   const topMat = track(new THREE.MeshStandardMaterial({
     vertexColors: true,
@@ -934,19 +1114,32 @@ export function buildTerrain(
             mix(mix(tHash3(i+vec3(0,0,1)),tHash3(i+vec3(1,0,1)),f.x), mix(tHash3(i+vec3(0,1,1)),tHash3(i+vec3(1,1,1)),f.x), f.y),
             f.z);
         }
+        // A plane whose blend weight is under 1/512 adds less than half an 8-bit level, so it is not
+        // fetched (on gentle ground two of the three planes). Where the skip starts, the plane's
+        // weight is ~1/512, so a neighbour-dependent mip choice there cannot show either.
+        const float TRI_SKIP = 0.001953125;
         vec3 sampleTerTriRGB(sampler2D tex, vec3 wp, vec3 w, float sc) {
-          return texture2D(tex, wp.zy * sc).rgb * w.x
-               + texture2D(tex, wp.xz * sc).rgb * w.y
-               + texture2D(tex, wp.xy * sc).rgb * w.z;
+          vec3 acc = vec3(0.0);
+          if (w.x > TRI_SKIP) acc += texture2D(tex, wp.zy * sc).rgb * w.x;
+          if (w.y > TRI_SKIP) acc += texture2D(tex, wp.xz * sc).rgb * w.y;
+          if (w.z > TRI_SKIP) acc += texture2D(tex, wp.xy * sc).rgb * w.z;
+          return acc;
         }
         vec3 sampleTerTriNormal(sampler2D nMap, vec3 wp, vec3 wn, vec3 w, float sc, float str) {
-          vec3 tx = texture2D(nMap, wp.zy * sc).xyz * 2.0 - 1.0;
-          vec3 ty = texture2D(nMap, wp.xz * sc).xyz * 2.0 - 1.0;
-          vec3 tz = texture2D(nMap, wp.xy * sc).xyz * 2.0 - 1.0;
-          vec3 nx = vec3(wn.x, tx.y * str + wn.y, tx.x * str + wn.z);
-          vec3 ny = vec3(ty.x * str + wn.x, wn.y, ty.y * str + wn.z);
-          vec3 nz = vec3(tz.x * str + wn.x, tz.y * str + wn.y, wn.z);
-          return normalize(nx * w.x + ny * w.y + nz * w.z);
+          vec3 acc = vec3(0.0);
+          if (w.x > TRI_SKIP) {
+            vec3 tx = texture2D(nMap, wp.zy * sc).xyz * 2.0 - 1.0;
+            acc += vec3(wn.x, tx.y * str + wn.y, tx.x * str + wn.z) * w.x;
+          }
+          if (w.y > TRI_SKIP) {
+            vec3 ty = texture2D(nMap, wp.xz * sc).xyz * 2.0 - 1.0;
+            acc += vec3(ty.x * str + wn.x, wn.y, ty.y * str + wn.z) * w.y;
+          }
+          if (w.z > TRI_SKIP) {
+            vec3 tz = texture2D(nMap, wp.xy * sc).xyz * 2.0 - 1.0;
+            acc += vec3(tz.x * str + wn.x, tz.y * str + wn.y, wn.z) * w.z;
+          }
+          return normalize(acc);
         }
         vec3 bedCausticPrism(vec2 p, float t){
           vec2 p1 = p + vec2(t * 0.22, -t * 0.42);
@@ -1008,13 +1201,14 @@ export function buildTerrain(
         vec3 bankCol = turfCol;
         if (bankMask > 0.005) {
           vec3 bAlb = sampleTerTriRGB(uBankAlbedo, vTerWp, terTriW, 1.65);
-          vec3 bAlbFine = sampleTerTriRGB(uBankAlbedo, vTerWp + vec3(0.41, 0.23, 0.77), terTriW, 4.10);
-          bankPack = mix(
-            sampleTerTriRGB(uBankPack, vTerWp, terTriW, 1.65),
-            sampleTerTriRGB(uBankPack, vTerWp + vec3(0.41, 0.23, 0.77), terTriW, 4.10),
-            0.46 * tW1
-          );
-          float bLum = dot(mix(bAlb, bAlbFine, 0.44 * tW1), vec3(0.299, 0.587, 0.114));
+          bankPack = sampleTerTriRGB(uBankPack, vTerWp, terTriW, 1.65);
+          // The fine octave is weighted by tW1, which is 0 beyond ~1 cm per pixel: fetch it only when it counts.
+          if (tW1 > 0.0) {
+            vec3 bFineWp = vTerWp + vec3(0.41, 0.23, 0.77);
+            bAlb = mix(bAlb, sampleTerTriRGB(uBankAlbedo, bFineWp, terTriW, 4.10), 0.44 * tW1);
+            bankPack = mix(bankPack, sampleTerTriRGB(uBankPack, bFineWp, terTriW, 4.10), 0.46 * tW1);
+          }
+          float bLum = dot(bAlb, vec3(0.299, 0.587, 0.114));
           // Natural damp river-bank earth & rocky loam palette harmonizing seamlessly with granite riverbankStones!
           vec3 darkLoam = vec3(0.085, 0.068, 0.044);
           vec3 warmShale = vec3(0.27, 0.24, 0.19);
@@ -1086,15 +1280,23 @@ export function buildTerrain(
         {
           // True dual-octave triplanar PBR Whiteout normal mapping (matching riverbankStones sharpness at macro zoom!)
           float nFade = 1.0 - smoothstep(0.08, 0.30, tPix * 10.0);
-          vec3 nTurfCoarse = sampleTerTriNormal(uTurfNorm, vTerWp, terWn, terTriW, 1.05, 0.82 * nFade);
-          vec3 nTurfFine = sampleTerTriNormal(uTurfNorm, vTerWp + vec3(0.37, 0.19, 0.61), terWn, terTriW, 3.20, 0.68 * tW1);
-          vec3 nTurfMicro = sampleTerTriNormal(uBankNorm, vTerWp + vec3(0.19, 0.53, 0.29), terWn, terTriW, 4.60, 0.42 * tW1);
-          vec3 nTurfW = normalize(mix(mix(nTurfCoarse, nTurfFine, 0.48 * tW1), nTurfMicro, 0.28 * tW1));
+          // A layer at strength 0 returns the geometric normal and a layer at mix weight 0 drops out,
+          // so each layer is fetched only where its weight is above 0 (nFade and tW1 reach 0 with
+          // distance): same normal, fewer fetches.
+          vec3 terWnN = normalize(terWn);
+          vec3 nTurfW = nFade > 0.0 ? sampleTerTriNormal(uTurfNorm, vTerWp, terWn, terTriW, 1.05, 0.82 * nFade) : terWnN;
+          if (tW1 > 0.0) {
+            vec3 nTurfFine = sampleTerTriNormal(uTurfNorm, vTerWp + vec3(0.37, 0.19, 0.61), terWn, terTriW, 3.20, 0.68 * tW1);
+            vec3 nTurfMicro = sampleTerTriNormal(uBankNorm, vTerWp + vec3(0.19, 0.53, 0.29), terWn, terTriW, 4.60, 0.42 * tW1);
+            nTurfW = normalize(mix(mix(nTurfW, nTurfFine, 0.48 * tW1), nTurfMicro, 0.28 * tW1));
+          }
           vec3 nFinalW = nTurfW;
           if (bankMask > 0.005) {
-            vec3 nBankCoarse = sampleTerTriNormal(uBankNorm, vTerWp, terWn, terTriW, 1.65, 1.15 * nFade);
-            vec3 nBankFine = sampleTerTriNormal(uBankNorm, vTerWp + vec3(0.41, 0.23, 0.77), terWn, terTriW, 4.10, 0.78 * tW1);
-            vec3 nBankW = normalize(mix(nBankCoarse, nBankFine, 0.42 * tW1));
+            vec3 nBankW = nFade > 0.0 ? sampleTerTriNormal(uBankNorm, vTerWp, terWn, terTriW, 1.65, 1.15 * nFade) : terWnN;
+            if (tW1 > 0.0) {
+              vec3 nBankFine = sampleTerTriNormal(uBankNorm, vTerWp + vec3(0.41, 0.23, 0.77), terWn, terTriW, 4.10, 0.78 * tW1);
+              nBankW = normalize(mix(nBankW, nBankFine, 0.42 * tW1));
+            }
             nFinalW = normalize(mix(nTurfW, nBankW, bankMask));
           }
           normal = normalize((viewMatrix * vec4(nFinalW, 0.0)).xyz);
@@ -1102,155 +1304,28 @@ export function buildTerrain(
         }`
       );
   };
-  topMat.customProgramCacheKey = () => 'terrain_triplanar_pbr_v5';
+  topMat.customProgramCacheKey = () => 'terrain_triplanar_pbr_v7';
   const topMesh = new THREE.Mesh(topGeo, topMat);
+  topMesh.renderOrder = BACKDROP_RENDER_ORDER;
   topMesh.castShadow = true;
   topMesh.receiveShadow = true;
   group.add(topMesh);
 
-  // --- B. Cutaway soil wall ---
-  // The top ring lies on the outer edges of the top mesh (SOIL_SUB columns per rim segment), so the
-  // wall has no gap at the turf edge. The profile comes from sampleSoilWall().
-  const skirtRows = 12;
-  const skirtSegs = RIM_SEGS * SOIL_SUB;
-  const sVerts = (skirtRows + 1) * (skirtSegs + 1);
-  const sPos = new Float32Array(sVerts * 3);
-  const sCol = new Float32Array(sVerts * 3);
-  const sUvs = new Float32Array(sVerts * 2);
-  let sp = 0;
-  let suv = 0;
-
-  // Vertex-colour multipliers on the soil map. Neutral, not warm: the reference soil is a dark,
-  // low-saturation umber, and the warm key light adds the red.
-  const cSoilDark = new THREE.Color(0x6a6257);
-  const cSoilMid = new THREE.Color(0xd9cfc0);
-  const cSoilRoot = new THREE.Color(0xf2e6d2);
-  const rim = new THREE.Vector3();
-
-  for (let iy = 0; iy <= skirtRows; iy++) {
-    const fy = iy / skirtRows; // 0 = top terrain outer ring, 1 = foot in the plate well
-    for (let is = 0; is <= skirtSegs; is++) {
-      const ang = (is / skirtSegs) * TWO_PI;
-      rimPointAt(is / SOIL_SUB, rim);
-      const wall = sampleSoilWall(ang, fy);
-
-      sPos[sp] = rim.x + Math.cos(ang) * wall.offset;
-      sPos[sp + 2] = rim.z + Math.sin(ang) * wall.offset;
-      sPos[sp + 1] = soilWallY(rim.y, fy, sPos[sp], sPos[sp + 2]);
-
-      // Strata tone, pale root flecks, dark creases between clods, dark hollows, shade below the lip.
-      const nCol = wrapAng(ang, (a) => fbm2D(a * 24.0, fy * 8.0, 3, 941));
-      tmp.copy(cSoilDark).lerp(cSoilMid, smoothstep(-0.18, 0.16, wall.crag) * 0.9);
-      if (nCol > 0.62 && fy > 0.18 && fy < 0.85) {
-        tmp.lerp(cSoilRoot, (nCol - 0.62) * 1.8);
-      }
-      const lipShade = 0.5 + 0.5 * smoothstep(0.02, 0.34, fy);
-      const contactShade = 1 - smoothstep(0.78, 1.0, fy) * 0.3; // where the soil meets the plate
-      tmp.multiplyScalar((1 - 0.5 * wall.crease) * (1 - 0.45 * wall.hollow) * lipShade * contactShade);
-
-      sCol[sp] = tmp.r;
-      sCol[sp + 1] = tmp.g;
-      sCol[sp + 2] = tmp.b;
-
-      // The soil map has a painted moss band at its top edge (v near 1; canvas textures are flipped).
-      // The wall uses the part below it, top of the wall first: the lip is real geometry now.
-      sUvs[suv] = (is / skirtSegs) * 2.5;
-      sUvs[suv + 1] = (1 - fy) * 0.72;
-
-      sp += 3;
-      suv += 2;
-    }
-  }
-
-  // Quad strip indices, outward-facing. Rows run down the profile, columns run round the island.
-  const stripIndices = (rows: number, cols: number, keep?: (col: number) => boolean): number[] => {
-    const idx: number[] = [];
-    const st = cols + 1;
-    for (let iy = 0; iy < rows; iy++) {
-      for (let is = 0; is < cols; is++) {
-        if (keep && !keep(is)) continue;
-        const a = iy * st + is;
-        const b = (iy + 1) * st + is;
-        const c = (iy + 1) * st + (is + 1);
-        const d = iy * st + (is + 1);
-        idx.push(a, d, b, b, d, c);
-      }
-    }
-    return idx;
-  };
-  // The first and last columns are the same place: give them one normal, or the light breaks there.
-  const weldWrapNormals = (geo: THREE.BufferGeometry, rows: number, cols: number): void => {
-    const nor = geo.attributes.normal as THREE.BufferAttribute;
-    for (let iy = 0; iy <= rows; iy++) {
-      const a = iy * (cols + 1);
-      const b = a + cols;
-      tmpN.set(nor.getX(a) + nor.getX(b), nor.getY(a) + nor.getY(b), nor.getZ(a) + nor.getZ(b)).normalize();
-      nor.setXYZ(a, tmpN.x, tmpN.y, tmpN.z);
-      nor.setXYZ(b, tmpN.x, tmpN.y, tmpN.z);
-    }
-  };
-
-  const skirtGeo = track(new THREE.BufferGeometry());
-  skirtGeo.setAttribute('position', new THREE.BufferAttribute(sPos, 3));
-  skirtGeo.setAttribute('color', new THREE.BufferAttribute(sCol, 3));
-  skirtGeo.setAttribute('uv', new THREE.BufferAttribute(sUvs, 2));
-  skirtGeo.setIndex(stripIndices(skirtRows, skirtSegs));
-  skirtGeo.computeVertexNormals();
-  weldWrapNormals(skirtGeo, skirtRows, skirtSegs);
-
+  // --- B. Cutaway soil wall (buildTerrainSkirtGeometry) ---
+  const skirtGeo = track(skirtGeometry ?? buildTerrainSkirtGeometry());
   const skirtMesh = new THREE.Mesh(skirtGeo, track(createSoilMaterial(textures, true)));
   skirtMesh.name = 'soilCutoutSkirt';
+  skirtMesh.renderOrder = BACKDROP_RENDER_ORDER;
   // Top terrain + turf lip already cast the full diorama-rim shadow onto the plate; skipping skirt saves 34.5k shadow tris!
   skirtMesh.castShadow = false;
   skirtMesh.receiveShadow = true;
   group.add(skirtMesh);
 
-  // --- C. Turf lip: the grass mat hangs over the cut edge in ragged tongues ---
-  // One closed profile per column: it starts under the turf inside the rim, rises to a low mound,
-  // rolls over the edge, hangs down, and tucks back into the wall. It uses the terrain material, so
-  // the lip reads as the same turf.
-  const lipSegs = skirtSegs;
-  const lVerts = LIP_PTS * (lipSegs + 1);
-  const lPos = new Float32Array(lVerts * 3);
-  const lCol = new Float32Array(lVerts * 3);
-  const lUvs = new Float32Array(lVerts * 2);
-  const lipAlive = new Uint8Array(lipSegs + 1);
-  const cLipMoss = new THREE.Color(0x3d4a1c);
-  const cLipDry = new THREE.Color(0x7d7434);
-  const lipShade = [1, 1, 1, 0.95, 0.9, 0.78, 0.62, 0.5, 0.16]; // down the profile; the last is the underside
-  const profile = new Float32Array(LIP_PTS * 3);
-  for (let is = 0; is <= lipSegs; is++) {
-    const ang = (is / lipSegs) * TWO_PI;
-    const lip = lipProfileAt(ang, profile);
-    lipAlive[is] = lip.presence > 0.04 ? 1 : 0;
-    const dry = wrapAng(ang, (a) => fbm2D(a * SOIL_ARC * 2.6, 8.8, 2, 2231));
-    for (let j = 0; j < LIP_PTS; j++) {
-      const v = j * (lipSegs + 1) + is;
-      const x = profile[j * 3];
-      const z = profile[j * 3 + 2];
-      lPos.set([x, profile[j * 3 + 1], z], v * 3);
-      // The top keeps the terrain colour; the hanging part turns to dark moss with dry tips.
-      const k = Math.min(1, x * x + z * z > rimR2(ang) ? 1 : 0);
-      terrainColorAt(k ? Math.cos(ang) * Math.sqrt(rimR2(ang)) : x, k ? Math.sin(ang) * Math.sqrt(rimR2(ang)) : z);
-      const hang = smoothstep(2, 5, j);
-      tmp.lerp(cLipMoss, hang * 0.75);
-      tmp.lerp(cLipDry, hang * smoothstep(0.45, 0.8, dry) * 0.55);
-      tmp.multiplyScalar(lipShade[j]);
-      lCol.set([tmp.r, tmp.g, tmp.b], v * 3);
-      lUvs.set([(x + 9) / 18, (z + 9) / 18], v * 2);
-    }
-  }
-  const lipGeo = track(new THREE.BufferGeometry());
-  lipGeo.setAttribute('position', new THREE.BufferAttribute(lPos, 3));
-  lipGeo.setAttribute('color', new THREE.BufferAttribute(lCol, 3));
-  lipGeo.setAttribute('uv', new THREE.BufferAttribute(lUvs, 2));
-  lipGeo.setAttribute('aWetness', new THREE.BufferAttribute(new Float32Array(lVerts), 1));
-  // No lip at the river mouth: the water runs over the edge there.
-  lipGeo.setIndex(stripIndices(LIP_PTS - 1, lipSegs, (is) => lipAlive[is] === 1 && lipAlive[is + 1] === 1));
-  lipGeo.computeVertexNormals();
-  weldWrapNormals(lipGeo, LIP_PTS - 1, lipSegs);
+  // --- C. Turf lip: the grass mat hangs over the cut edge in ragged tongues (buildTerrainLipGeometry) ---
+  const lipGeo = track(lipGeometry ?? buildTerrainLipGeometry());
   const lipMesh = new THREE.Mesh(lipGeo, topMat);
   lipMesh.name = 'turfLip';
+  lipMesh.renderOrder = BACKDROP_RENDER_ORDER;
   // Top terrain already casts the diorama rim shadow onto the porcelain plate; skipping lip saves shadow rasterization
   lipMesh.castShadow = false;
   lipMesh.receiveShadow = true;

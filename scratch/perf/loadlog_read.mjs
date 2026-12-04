@@ -1,12 +1,13 @@
 // Opens a dist with ?loadlog under phone emulation and prints the panel text.
 // Usage: node scratch/perf/loadlog_read.mjs <dist> [cpuRate] [query]
+//   DESKTOP=1: the desktop probe viewport (lib VIEW at 2x), no touch emulation
 import fs from 'node:fs';
 import path from 'node:path';
-import { launch } from './lib.mjs';
+import { VIEW, launch } from './lib.mjs';
 const dist = path.resolve(process.argv[2]); const cpuRate = +(process.argv[3] ?? 4); const q = process.argv[4] ?? '';
 const mime = { '.html': 'text/html', '.js': 'application/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json' };
 const { browser } = await launch();
-const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
+const ctx = await browser.newContext(process.env.DESKTOP ? { viewport: VIEW, deviceScaleFactor: 2 } : { viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
 const page = await ctx.newPage();
 page.on('pageerror', (e) => console.error('PAGEERROR', e.message));
 await page.route('http://scene.local/**', async (route) => {

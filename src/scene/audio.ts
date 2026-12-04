@@ -5,6 +5,7 @@ import { WIND_UNIFORMS } from './wind';
 import type { FirstPersonWaterState } from '../firstPerson';
 import { FOLIAGE_SWINGS, clearSwingSum, emptyFamilySwings, type FamilySwings, type FoliageSwingSum } from '../foliageSprings';
 import { FOLIAGE_FAMILIES, FOLIAGE_VARIANTS, renderFoliageEvent, type FoliageFamily, type FoliagePhase } from './foliageFoley';
+import type { FoleyJob } from './foleyWorker';
 import {
   CHUFF_VARIANTS,
   CLACK_DECKS,
@@ -1021,9 +1022,11 @@ export function createSpatialAudio(
       nightGain: 0, // roosting
     });
 
-    // Plant rustle bank: 5 families x push/back x 10 variants, ~390 ms of work in all, so it bakes
-    // one sound per task in the background (~4 ms each): every family's first variant first, so
-    // each can speak within ~40 ms. Groves use it too.
+    // Plant rustle bank: 5 families x push/back x 10 variants, ~390 ms of synthesis in all. A worker
+    // renders it (measured 2026-12-04: on the main thread it took ~4 ms out of the first post-load
+    // frames for ~1 s); the main thread only wraps each result in an AudioBuffer. Jobs run every
+    // family's first variant first, so each can speak early. If the worker fails, the rest bakes
+    // here, one sound per task. Groves use the bank too.
     const sr = audioCtx.sampleRate;
     const bank = Object.fromEntries(
       FOLIAGE_FAMILIES.map((f) => [f, { push: [] as AudioBuffer[], back: [] as AudioBuffer[] }]),
@@ -1032,19 +1035,53 @@ export function createSpatialAudio(
       Record<FoliagePhase, AudioBuffer[]>
     >;
     rustleBank = bank;
+    const per = FOLIAGE_FAMILIES.length * 2;
+    const jobs: FoleyJob[] = [];
+    for (let j = 0; j < per * FOLIAGE_VARIANTS; j++) {
+      jobs.push({
+        family: FOLIAGE_FAMILIES[Math.floor((j % per) / 2)],
+        phase: j % 2 === 0 ? 'push' : 'back',
+        seed: Math.floor(j / per) + 1,
+      });
+    }
     let job = 0;
+    const take = (samples: Float32Array) => {
+      const { family, phase } = jobs[job++];
+      bank[family][phase].push(float32ToMonoAudioBuffer(audioCtx, samples, sr));
+    };
     const bakeNext = () => {
-      if (disposed || rustleBank !== bank) return;
-      const per = FOLIAGE_FAMILIES.length * 2;
-      const v = Math.floor(job / per);
-      if (v >= FOLIAGE_VARIANTS) return;
-      const fam = FOLIAGE_FAMILIES[Math.floor((job % per) / 2)];
-      const ph: FoliagePhase = job % 2 === 0 ? 'push' : 'back';
-      bank[fam][ph].push(float32ToMonoAudioBuffer(audioCtx, renderFoliageEvent(fam, ph, v + 1, sr), sr));
-      job++;
+      if (disposed || rustleBank !== bank || job >= jobs.length) return;
+      const { family, phase, seed } = jobs[job];
+      take(renderFoliageEvent(family, phase, seed, sr));
       setTimeout(bakeNext, 0);
     };
-    bakeNext();
+    let foleyWorker: Worker | null = null;
+    try {
+      foleyWorker = new Worker(new URL('./foleyWorker.ts', import.meta.url), { type: 'module' });
+    } catch {
+      foleyWorker = null;
+    }
+    if (foleyWorker) {
+      const w = foleyWorker;
+      const fallBack = () => {
+        w.terminate();
+        bakeNext();
+      };
+      w.onmessage = (e: MessageEvent<{ index: number; samples: Float32Array }>) => {
+        if (disposed || rustleBank !== bank) {
+          w.terminate();
+          return;
+        }
+        if (e.data.index !== job) return;
+        take(e.data.samples);
+        if (job >= jobs.length) w.terminate();
+      };
+      w.onerror = fallBack;
+      w.onmessageerror = fallBack;
+      w.postMessage({ sampleRate: sr, jobs });
+    } else {
+      bakeNext();
+    }
 
     if (variant === 'train' && dryBus && wetBus) buildTrainAudio(audioCtx);
 
@@ -1178,14 +1215,48 @@ export function createSpatialAudio(
     for (let v = 0; v < SQUEAK_VARIANTS; v++) jobs.push(once(() => squeakBank.push(float32ToMonoAudioBuffer(audioCtx, renderSqueak(v + 1, sr), sr))));
     for (let v = 0; v < PEEP_VARIANTS; v++) jobs.push(once(() => peepBank.push(float32ToMonoAudioBuffer(audioCtx, renderWhistlePeep(v + 1, sr), sr))));
     for (let v = 0; v < BRAKE_VARIANTS; v++) jobs.push(once(() => brakeBank.push(float32ToMonoAudioBuffer(audioCtx, renderBrakeHiss(v + 1, sr), sr))));
-    for (let v = 0; v < WHISTLE_VARIANTS; v++) jobs.push(once(() => whistleBank.push(float32ToMonoAudioBuffer(audioCtx, renderWhistle(v + 1, sr), sr))));
     let job = 0;
+    let baking = false;
     const bakeNext = () => {
-      if (disposed || job >= jobs.length) return;
+      baking = !disposed && job < jobs.length;
+      if (!baking) return;
       if (jobs[job]()) job++;
       setTimeout(bakeNext, 0);
     };
-    bakeNext();
+    // The whistle renders in a worker: on the main thread each variant was one ~100 ms task on a 4x
+    // throttled CPU (measured 2026-12-04). If the worker fails, the variants not yet received bake here.
+    const whistleOnMain = () => {
+      for (let v = whistleBank.length; v < WHISTLE_VARIANTS; v++) jobs.push(once(() => whistleBank.push(float32ToMonoAudioBuffer(audioCtx, renderWhistle(v + 1, sr), sr))));
+      if (!baking) bakeNext();
+    };
+    let whistleWorker: Worker | null = null;
+    try {
+      whistleWorker = new Worker(new URL('./trainWhistleWorker.ts', import.meta.url), { type: 'module' });
+    } catch {
+      whistleWorker = null;
+    }
+    if (whistleWorker) {
+      const w = whistleWorker;
+      const fallBack = () => {
+        w.terminate();
+        if (!disposed) whistleOnMain();
+      };
+      w.onmessage = (e: MessageEvent<{ variant: number; samples: Float32Array }>) => {
+        if (disposed) {
+          w.terminate();
+          return;
+        }
+        if (e.data.variant !== whistleBank.length) return;
+        whistleBank.push(float32ToMonoAudioBuffer(audioCtx, e.data.samples, sr));
+        if (whistleBank.length >= WHISTLE_VARIANTS) w.terminate();
+      };
+      w.onerror = fallBack;
+      w.onmessageerror = fallBack;
+      w.postMessage({ sampleRate: sr, count: WHISTLE_VARIANTS });
+      bakeNext();
+    } else {
+      whistleOnMain();
+    }
   }
 
   function pickVariant(n: number, last: number): number {

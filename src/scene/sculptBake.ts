@@ -3,17 +3,28 @@ import { runSculptJob, sculptJobKey, type SculptJob } from './sculptJobs';
 import type { SculptResult } from './sculptWorker';
 
 /**
- * Builds the scene's SDF sculpts in a worker while the texture worker runs, so "Sculpting sheep,
- * birds & cottage life" takes finished meshes instead of freezing the page (hen + rabbit: ~1 s on a
- * 4x throttled CPU). Any sculpt the worker did not deliver (no Worker, a worker error) is built on
- * the main thread by takeSculpt, so the scene is the same either way.
+ * Builds the scene's SDF sculpts in workers while the texture workers run, so the build takes
+ * finished meshes instead of freezing the page. The workers pull jobs from one queue, heaviest first,
+ * so they finish close together: one worker took 755 ms for classic's ten sculpts and was the last to
+ * finish before the build could start. Two end within the texture workers' time; a third saved no
+ * load time, only added a thread (desktop, measured 2026-12-04). Any sculpt
+ * a worker did not deliver (no Worker, a worker error) is built on the main thread by takeSculpt, so
+ * the scene is the same either way.
  */
+const SCULPT_WORKERS = 2;
 const baked = new Map<string, THREE.BufferGeometry>();
 let ready: Promise<void> = Promise.resolve();
 
 export function startSculptBake(jobs: SculptJob[]): void {
   if (jobs.length === 0 || typeof Worker === 'undefined') return;
-  ready = new Promise<void>((resolve) => {
+  const queue = [...jobs];
+  const pool = Array.from({ length: Math.min(SCULPT_WORKERS, jobs.length) }, () => drainInWorker(queue));
+  ready = Promise.all(pool).then(() => undefined);
+}
+
+/** One worker takes the next queued job each time it delivers one, until the queue is empty. */
+function drainInWorker(queue: SculptJob[]): Promise<void> {
+  return new Promise<void>((resolve) => {
     let worker: Worker;
     try {
       worker = new Worker(new URL('./sculptWorker.ts', import.meta.url), { type: 'module' });
@@ -21,28 +32,34 @@ export function startSculptBake(jobs: SculptJob[]): void {
       resolve();
       return;
     }
-    let left = jobs.length;
-    const finish = () => {
-      worker.terminate();
-      resolve();
+    const next = () => {
+      const job = queue.shift();
+      if (!job) {
+        worker.terminate();
+        resolve();
+        return;
+      }
+      worker.postMessage([job]);
     };
     worker.onmessage = (e: MessageEvent<SculptResult>) => {
       const r = e.data;
       const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.BufferAttribute(r.position, 3));
-      geo.setAttribute('normal', new THREE.BufferAttribute(r.normal, 3));
-      geo.setAttribute('color', new THREE.BufferAttribute(r.color, 3));
+      for (const a of r.attributes) geo.setAttribute(a.name, new THREE.BufferAttribute(a.array, a.itemSize));
       geo.setIndex(new THREE.BufferAttribute(r.index, 1));
       baked.set(r.key, geo);
-      if (--left === 0) finish();
+      next();
     };
-    worker.onerror = finish;
-    worker.onmessageerror = finish;
-    worker.postMessage(jobs);
+    const fail = () => {
+      worker.terminate();
+      resolve();
+    };
+    worker.onerror = fail;
+    worker.onmessageerror = fail;
+    next();
   });
 }
 
-/** Resolves when the worker has delivered every sculpt, or has failed. */
+/** Resolves when the workers have delivered every sculpt, or have failed. */
 export function sculptsReady(): Promise<void> {
   return ready;
 }

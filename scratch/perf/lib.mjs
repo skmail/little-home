@@ -12,7 +12,9 @@ import path from 'node:path';
 
 export const ROOT = path.resolve(import.meta.dirname, '../..');
 // Built-in Liquid Retina XDR: 1512x982 pt at devicePixelRatio 2, 120 Hz.
-export const VIEW = { width: 1512, height: 982 };
+// PROBE_SCALE=0.5 halves the viewport (fill-bound costs drop ~4x, vertex-bound ones stay).
+const SCALE = +(process.env.PROBE_SCALE || 1);
+export const VIEW = { width: Math.round(1512 * SCALE), height: Math.round(982 * SCALE) };
 export const FRAME_BUDGET_MS = 1000 / 120;
 
 export const CASES = {
@@ -22,6 +24,9 @@ export const CASES = {
   'modern-orbit-night': { q: '&scene=modern', night: 1 },
   'classic-walk': { q: '&control=first' },
   'modern-walk': { q: '&scene=modern&control=first' },
+  'train-orbit': { q: '&scene=train' },
+  'train-orbit-night': { q: '&scene=train', night: 1 },
+  'train-walk': { q: '&scene=train&control=first' },
 };
 
 const mime = { '.html': 'text/html', '.js': 'application/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml', '.wasm': 'application/wasm', '.json': 'application/json' };
@@ -94,11 +99,13 @@ export async function launch() {
  * loop (so only stepped frames reach the GPU, and the live resolution scaling and auto-orbit stay
  * out of the measurement), and pins the mode's start camera.
  */
-export async function openCase(browser, dist, caseName) {
+// opts.before(page): called before navigation (attach worker / console listeners).
+export async function openCase(browser, dist, caseName, opts = {}) {
   const c = CASES[caseName];
   if (!c) throw new Error(`unknown case ${caseName}; one of ${Object.keys(CASES).join(', ')}`);
   const page = await (await browser.newContext({ viewport: VIEW, deviceScaleFactor: 2 })).newPage();
   page.on('pageerror', (e) => console.error('PAGEERROR', caseName, e.message));
+  opts.before?.(page);
   await page.route('http://scene.local/**', async (route) => {
     const pathname = new URL(route.request().url()).pathname;
     const filePath = path.join(dist, pathname === '/' ? '/index.html' : pathname);

@@ -1008,16 +1008,25 @@ function forgeNaturalStone(S: number): RawPBRMaterialData {
 }
 
 /** Forges all six seamless 512x512 PBR material sets into raw Uint8Arrays (100% Web Worker safe!). */
-export function forgeProceduralPBRRaw(
+/** The PBR sets in two halves that can run in separate workers (stone ~280 ms, wood ~210 ms, measured
+ * 2026-12-04). Progress counts the six forges of the whole collection. */
+export type PBRHalf = 'stone' | 'wood';
+
+export function forgeProceduralPBRHalfRaw(
+  half: PBRHalf,
   onStep?: (completed: number, total: number, label: string) => void
-): RawPBRCollection {
+): Partial<RawPBRCollection> {
   const S = 512;
-  onStep?.(0, 6, 'Forging fieldstone PBR…');
-  const stoneWall = forgeStoneWall(S);
-  onStep?.(1, 6, 'Forging limestone flagstones…');
-  const stoneFlagstone = forgeStoneFlagstone(S);
-  onStep?.(2, 6, 'Forging weathered rock…');
-  const naturalStone = forgeNaturalStone(S);
+  if (half === 'stone') {
+    onStep?.(0, 6, 'Forging fieldstone PBR…');
+    const stoneWall = forgeStoneWall(S);
+    onStep?.(1, 6, 'Forging limestone flagstones…');
+    const stoneFlagstone = forgeStoneFlagstone(S);
+    onStep?.(2, 6, 'Forging weathered rock…');
+    const naturalStone = forgeNaturalStone(S);
+    onStep?.(3, 6, 'Forging mossy thatch roof…');
+    return { stoneWall, stoneFlagstone, naturalStone };
+  }
   onStep?.(3, 6, 'Forging mossy thatch roof…');
   const mossyRoof = forgeMossyRoof(S);
   onStep?.(4, 6, 'Forging aged oak planks…');
@@ -1025,22 +1034,23 @@ export function forgeProceduralPBRRaw(
   onStep?.(5, 6, 'Forging rough-hewn timber…');
   const timberBeam = forgeTimberBeam(S);
   onStep?.(6, 6, 'PBR materials ready');
-
-  return {
-    stoneWall,
-    stoneFlagstone,
-    naturalStone,
-    mossyRoof,
-    agedWood,
-    timberBeam,
-  };
+  return { mossyRoof, agedWood, timberBeam };
 }
 
-export function collectPBRTransferables(raw: RawPBRCollection): Transferable[] {
+export function forgeProceduralPBRRaw(
+  onStep?: (completed: number, total: number, label: string) => void
+): RawPBRCollection {
+  return {
+    ...forgeProceduralPBRHalfRaw('stone', onStep),
+    ...forgeProceduralPBRHalfRaw('wood', onStep),
+  } as RawPBRCollection;
+}
+
+export function collectPBRTransferables(raw: Partial<RawPBRCollection>): Transferable[] {
   const sets = [raw.stoneWall, raw.stoneFlagstone, raw.naturalStone, raw.mossyRoof, raw.agedWood, raw.timberBeam];
   const out: Transferable[] = [];
   for (const s of sets) {
-    out.push(s.albedo.buffer, s.normal.buffer, s.pack.buffer);
+    if (s) out.push(s.albedo.buffer, s.normal.buffer, s.pack.buffer);
   }
   return out;
 }

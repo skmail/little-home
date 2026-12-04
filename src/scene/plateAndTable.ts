@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { SCENE_PARAMS } from './params';
 import { linearForDisplay } from './tone';
 import type { ProceduralTextureSet } from './textures';
+import { BACKDROP_RENDER_ORDER } from './drawOrder';
 
 // Top surface of the plate from the inner rim edge down to the well floor, as (radius, height).
 // The lathe profile ends with these points; the soil wall rests its foot on them.
@@ -85,6 +86,7 @@ export function buildPlateAndTable(
     `,
   }));
   const tableMesh = new THREE.Mesh(tableGeo, tableMat);
+  tableMesh.renderOrder = BACKDROP_RENDER_ORDER;
   scene.add(tableMesh);
 
   // Ceramic stoneware plate (LatheGeometry with outward-facing normals)
@@ -116,6 +118,7 @@ export function buildPlateAndTable(
   }));
 
   const plateMesh = new THREE.Mesh(plateGeo, plateMat);
+  plateMesh.renderOrder = BACKDROP_RENDER_ORDER;
   plateMesh.castShadow = false; // the table shadow is analytic
   plateMesh.receiveShadow = true;
   scene.add(plateMesh);

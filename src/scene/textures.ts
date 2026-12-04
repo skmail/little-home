@@ -2,8 +2,10 @@ import * as THREE from 'three';
 import { fbm2D, mulberry32, ridged2D } from './noise';
 import {
   collectPBRTransferables,
+  forgeProceduralPBRHalfRaw,
   forgeProceduralPBRRaw,
   hydrateProceduralPBRMaterials,
+  type PBRHalf,
   type ForgedPBRCollection,
   type RawPBRCollection,
 } from './pbrMaterialForge';
@@ -180,9 +182,42 @@ function hydrateRawTexture(raw: RawTextureData, maxAniso = 8): THREE.DataTexture
   return tex;
 }
 
+/**
+ * The generator in three independent parts (no shared state: noise is hash-based, each stage seeds
+ * its own RNG), so three workers can run them at once. Measured 2026-12-04 on desktop: ~0.8 s,
+ * ~0.65 s and ~0.5 s one after another. Each part returns the same bytes as the whole did.
+ */
+export type TexturePart = 'masonry' | 'roofTimber' | 'nature' | 'pbr' | 'pbrWood';
+type MasonryKeys = 'plateColor' | 'stoneColor' | 'stoneBump' | 'castleStoneColor' | 'castleStoneBump';
+type RoofTimberKeys = 'roofColor' | 'roofBump' | 'woodColor' | 'woodBump' | 'beamWoodColor' | 'beamWoodBump';
+type NatureKeys = 'limestoneBlockColor' | 'limestoneBlockBump' | 'soilColor' | 'soilBump' | 'terrainDetail' | 'rockColor' | 'rockBump' | 'leafCluster' | 'pineBough' | 'spruceWhorl' | 'fernFrond' | 'flowerPetal' | 'mushroomAtlas' | 'bladeDetail' | 'foliage3DAtlas' | 'smokeSprite';
+/** One worker's share: any of the maps, and any of the PBR sets (the PBR collection comes in halves). */
+export type RawTexturePart = Partial<Omit<RawProceduralTextureBundle, 'pbr'>> & { pbr?: Partial<RawPBRCollection> };
+
+export function generateTexturePartRaw(
+  part: TexturePart,
+  onProgress?: (pct: number, label: string) => void
+): RawTexturePart {
+  if (part === 'masonry') return generateMasonryRaw(onProgress);
+  if (part === 'roofTimber') return generateRoofTimberRaw(onProgress);
+  if (part === 'nature') return generateNatureRaw(onProgress);
+  return generatePBRPartRaw(part === 'pbr' ? 'stone' : 'wood', onProgress);
+}
+
 export function generateProceduralTexturesRaw(
   onProgress?: (pct: number, label: string) => void
 ): RawProceduralTextureBundle {
+  return {
+    ...generateMasonryRaw(onProgress),
+    ...generateRoofTimberRaw(onProgress),
+    ...generateNatureRaw(onProgress),
+    pbr: forgeProceduralPBRRaw((done, total, label) => onProgress?.(0.58 + (done / total) * 0.42, label)),
+  };
+}
+
+function generateMasonryRaw(
+  onProgress?: (pct: number, label: string) => void
+): Pick<RawProceduralTextureBundle, MasonryKeys> {
   onProgress?.(0.02, 'Glazing stoneware plate…');
 
   // 1. Ceramic stoneware plate: off-white glaze with grey kiln smudges, fine veins and specks.
@@ -369,6 +404,14 @@ export function generateProceduralTexturesRaw(
   const stoneBump = packCanvasRaw(stoneBC, { repeat: [1, 1], srgb: false });
   const castleStoneColor = packCanvasRaw(castleStoneC, { repeat: [1, 1], srgb: true });
   const castleStoneBump = packCanvasRaw(castleStoneBC, { repeat: [1, 1], srgb: false });
+  return { plateColor, stoneColor, stoneBump, castleStoneColor, castleStoneBump };
+}
+
+/** The roof shingles and oak timber: a part of their own so they paint beside the masonry (the
+ * masonry worker was the loader's longest at ~590 ms, measured 2026-12-04). */
+function generateRoofTimberRaw(
+  onProgress?: (pct: number, label: string) => void
+): Pick<RawProceduralTextureBundle, RoofTimberKeys> {
   onProgress?.(0.20, 'Weaving mossy roof shingles…');
 
   // 3. Detailed Overlapping Weathered Slate Roof Shingles + Fibrous Moss Tufts (no blurry Perlin clouds!)
@@ -574,6 +617,12 @@ export function generateProceduralTexturesRaw(
   }
   const beamWoodColor = packCanvasRaw(beamC, { srgb: true });
   const beamWoodBump = packCanvasRaw(beamBC, { srgb: false });
+  return { roofColor, roofBump, woodColor, woodBump, beamWoodColor, beamWoodBump };
+}
+
+function generateNatureRaw(
+  onProgress?: (pct: number, label: string) => void
+): Pick<RawProceduralTextureBundle, NatureKeys> {
   onProgress?.(0.35, 'Sculpting limestone & cliff rock…');
 
   // 4b. Fine-Grained Dressed Weathered Limestone Surface (specifically for individual 3D stone blocks — NO black cliff-crack blotches!)
@@ -1658,46 +1707,22 @@ export function generateProceduralTexturesRaw(
     smCtx.putImageData(img, 0, 0);
   }
   const smokeSprite = packCanvasRaw(smC, { srgb: true, clamp: true });
-  onProgress?.(0.58, 'Forging seamless PBR stonework…');
-
-  const pbr = forgeProceduralPBRRaw((done, total, label) => {
-    onProgress?.(0.58 + (done / total) * 0.42, label);
-  });
-
-  return {
-    pbr,
-    plateColor,
-    stoneColor,
-    stoneBump,
-    castleStoneColor,
-    castleStoneBump,
-    roofColor,
-    roofBump,
-    woodColor,
-    woodBump,
-    beamWoodColor,
-    beamWoodBump,
-    limestoneBlockColor,
-    limestoneBlockBump,
-    soilColor,
-    soilBump,
-    terrainDetail,
-    rockColor,
-    rockBump,
-    leafCluster,
-    pineBough,
-    spruceWhorl,
-    fernFrond,
-    flowerPetal,
-    mushroomAtlas,
-    bladeDetail,
-    foliage3DAtlas,
-    smokeSprite,
-  };
+  return { limestoneBlockColor, limestoneBlockBump, soilColor, soilBump, terrainDetail, rockColor, rockBump, leafCluster, pineBough, spruceWhorl, fernFrond, flowerPetal, mushroomAtlas, bladeDetail, foliage3DAtlas, smokeSprite };
 }
 
-export function collectTextureBundleTransferables(bundle: RawProceduralTextureBundle): Transferable[] {
-  const rawMaps: RawTextureData[] = [
+function generatePBRPartRaw(
+  half: PBRHalf,
+  onProgress?: (pct: number, label: string) => void
+): RawTexturePart {
+  if (half === 'stone') onProgress?.(0.58, 'Forging seamless PBR stonework…');
+  const pbr = forgeProceduralPBRHalfRaw(half, (done, total, label) => {
+    onProgress?.(0.58 + (done / total) * 0.42, label);
+  });
+  return { pbr };
+}
+
+export function collectTextureBundleTransferables(bundle: RawTexturePart): Transferable[] {
+  const rawMaps: (RawTextureData | undefined)[] = [
     bundle.plateColor,
     bundle.stoneColor,
     bundle.stoneBump,
@@ -1726,8 +1751,8 @@ export function collectTextureBundleTransferables(bundle: RawProceduralTextureBu
     bundle.foliage3DAtlas,
     bundle.smokeSprite,
   ];
-  const out = collectPBRTransferables(bundle.pbr);
-  for (const m of rawMaps) out.push(m.data.buffer);
+  const out: Transferable[] = bundle.pbr ? collectPBRTransferables(bundle.pbr) : [];
+  for (const m of rawMaps) if (m) out.push(m.data.buffer);
   return out;
 }
 

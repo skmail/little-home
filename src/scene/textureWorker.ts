@@ -1,12 +1,14 @@
 import {
   collectTextureBundleTransferables,
-  generateProceduralTexturesRaw,
+  generateTexturePartRaw,
+  type TexturePart,
 } from './textures';
 
-self.onmessage = (e: MessageEvent<{ type: string }>) => {
+/** Generates one part of the procedural texture set (the loader runs one worker per part). */
+self.onmessage = (e: MessageEvent<{ type: string; part: TexturePart }>) => {
   if (e.data?.type !== 'start') return;
   try {
-    const bundle = generateProceduralTexturesRaw((pct, label) => {
+    const bundle = generateTexturePartRaw(e.data.part, (pct, label) => {
       self.postMessage({ type: 'progress', pct, label });
     });
     const transferables = collectTextureBundleTransferables(bundle);

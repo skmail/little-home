@@ -1,12 +1,13 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+
 import { RAIL_TOP_OFFSET, TRACK_DECK, TRACK_GAUGE, type TrainTrackSystem } from './trainTrack';
 import { TRAIN_EVENT, TRAIN_SOUND, pushTrainEvent } from './trainSoundEvents';
 import { TRAIN_BODY, TRAIN_CAR_STRIDE, TRAIN_WALKER } from './trainContact';
 import { WIND_UNIFORMS } from './wind';
 import { buildTrainEngineerGrandfather } from './life';
 import type { ProceduralTextureSet } from './textures';
+import { mergeIndexed, mergePart } from './mergeParts';
 
 export interface SteamTrainSystem {
   group: THREE.Group;
@@ -51,7 +52,8 @@ class MaterialBatcher {
     const redir = MaterialBatcher.redirects?.get(mat);
     const targetMat = redir ? redir.target : mat;
 
-    const g = srcGeo.clone();
+    // Not clone(): that builds a default instance of the geometry's class first (see mergePart).
+    const g = new THREE.BufferGeometry().copy(srcGeo);
     if (!g.index) {
       const n = g.attributes.position.count;
       const idx = n > 65535 ? new Uint32Array(n) : new Uint16Array(n);
@@ -102,7 +104,7 @@ class MaterialBatcher {
   ): void {
     for (const [mat, geos] of this.buckets.entries()) {
       if (geos.length === 0) continue;
-      const merged = mergeGeometries(geos, false);
+      const merged = mergeIndexed(geos, false);
       for (const g of geos) g.dispose();
       if (!merged) continue;
       track(merged);
@@ -127,7 +129,7 @@ class MaterialBatcher {
     const out: THREE.InstancedMesh[] = [];
     for (const [mat, geos] of this.buckets.entries()) {
       if (geos.length === 0) continue;
-      const merged = mergeGeometries(geos, false);
+      const merged = mergeIndexed(geos, false);
       for (const g of geos) g.dispose();
       if (!merged) continue;
       track(merged);
@@ -807,7 +809,7 @@ function createDrivingWheelAssets(
     rot: [number, number, number] = [0, 0, 0],
     scale: [number, number, number] = [1, 1, 1]
   ) => {
-    const g = src.index ? src.toNonIndexed() : src.clone();
+    const g = mergePart(src);
     if (!g.attributes.normal) g.computeVertexNormals();
     if (!g.attributes.uv) g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
     for (const k of Object.keys(g.attributes)) {
@@ -913,7 +915,7 @@ function createDrivingWheelAssets(
   hexNut.dispose();
 
   const mergeAll = (list: THREE.BufferGeometry[]) => {
-    const m = mergeGeometries(list, false)!;
+    const m = mergeIndexed(list, false)!;
     for (const g of list) g.dispose();
     return track(m);
   };
@@ -943,7 +945,7 @@ function createRibbedBogieWheelAssets(
     rot: [number, number, number] = [0, 0, 0],
     scale: [number, number, number] = [1, 1, 1]
   ) => {
-    const g = src.index ? src.toNonIndexed() : src.clone();
+    const g = mergePart(src);
     if (!g.attributes.normal) g.computeVertexNormals();
     if (!g.attributes.uv) g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
     for (const k of Object.keys(g.attributes)) {
@@ -982,7 +984,7 @@ function createRibbedBogieWheelAssets(
   }
   rib.dispose();
 
-  const mergedCenter = mergeGeometries(centerList, false)!;
+  const mergedCenter = mergeIndexed(centerList, false)!;
   for (const g of centerList) g.dispose();
   return { steelGeo, centerGeo: track(mergedCenter) };
 }
@@ -1029,7 +1031,7 @@ function mergeWheelPairGeo(
 ): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
   const prep = (src: THREE.BufferGeometry, tx: number, rotZ = 0) => {
-    const g = src.index ? src.toNonIndexed() : src.clone();
+    const g = mergePart(src);
     if (!g.attributes.normal) g.computeVertexNormals();
     if (!g.attributes.uv) g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
     for (const k of Object.keys(g.attributes)) if (k !== 'position' && k !== 'normal' && k !== 'uv') g.deleteAttribute(k);
@@ -1040,7 +1042,7 @@ function mergeWheelPairGeo(
   prep(leftGeo, -halfG);
   prep(rightGeo, halfG);
   if (extraCentered) prep(extraCentered, 0, Math.PI * 0.5);
-  const merged = mergeGeometries(parts, false)!;
+  const merged = mergeIndexed(parts, false)!;
   for (const g of parts) g.dispose();
   return merged;
 }
@@ -1385,13 +1387,13 @@ function createSpokedBrakeWheelGeo(radius = 0.046): THREE.BufferGeometry {
     parts.push(sp);
   }
   const norm = parts.map((p) => {
-    const g = p.index ? p.toNonIndexed() : p;
+    const g = mergePart(p);
     if (!g.attributes.normal) g.computeVertexNormals();
     if (!g.attributes.uv) g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
     for (const k of Object.keys(g.attributes)) if (k !== 'position' && k !== 'normal' && k !== 'uv') g.deleteAttribute(k);
     return g;
   });
-  const merged = mergeGeometries(norm, false)!;
+  const merged = mergeIndexed(norm, false)!;
   for (const p of parts) p.dispose();
   for (const g of norm) g.dispose();
   return merged;
@@ -1517,18 +1519,18 @@ function createIrregularCoalShardGeo(seed: number): THREE.BufferGeometry {
     z *= s * (1.0 + 0.25 * Math.cos(seed * 4.1));
     pos.setXYZ(i, x, y, z);
   }
-  const nonIdx = g.toNonIndexed();
-  g.dispose();
-  nonIdx.computeVertexNormals();
-  return nonIdx;
+  // IcosahedronGeometry is already non-indexed (flat facets need no toNonIndexed()).
+  g.computeVertexNormals();
+  return g;
 }
 
-export function buildSteamTrain(
+/** A generator: each `yield` lets the async build repaint. */
+export function* buildSteamTrain(
   scene: THREE.Scene,
   _textures: ProceduralTextureSet,
   track: <T extends { dispose: () => void }>(obj: T) => T,
   trackSys: TrainTrackSystem
-): SteamTrainSystem {
+): Generator<void, SteamTrainSystem, void> {
   const group = new THREE.Group();
   group.name = 'steamTrain';
 
@@ -1691,7 +1693,7 @@ export function buildSteamTrain(
   const mergeColoredParts = (entries: Array<{ geo: THREE.BufferGeometry; hex: number }>): THREE.BufferGeometry => {
     const parts: THREE.BufferGeometry[] = [];
     for (const e of entries) {
-      const g = e.geo.index ? e.geo.toNonIndexed() : e.geo.clone();
+      const g = mergePart(e.geo);
       if (!g.attributes.normal) g.computeVertexNormals();
       const cnt = g.attributes.position.count;
       if (!g.attributes.uv) g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(cnt * 2), 2));
@@ -1702,7 +1704,7 @@ export function buildSteamTrain(
       g.setAttribute('color', new THREE.BufferAttribute(arr, 3));
       parts.push(g);
     }
-    const merged = mergeGeometries(parts, false)!;
+    const merged = mergeIndexed(parts, false)!;
     for (const p of parts) p.dispose();
     return merged;
   };
@@ -1737,6 +1739,8 @@ export function buildSteamTrain(
 
   const cars: TrainCarRig[] = [];
   const bogieAxleBindings: Array<{ carIndex: number; zLocal: number }> = [];
+
+  yield;
 
   // =========================================================================
   // 2. HERO 4-6-0 STEAM LOCOMOTIVE (12-SPOKE DRIVERS, ARTICULATED VALVE GEAR, SPOKED PILOT!)
@@ -2174,6 +2178,9 @@ export function buildSteamTrain(
     wheels: locoWheels,
     wheelRadius: driveR,
   });
+
+  // A repaint point for the async build (one ~59 ms task before, measured 2026-12-04).
+  yield;
 
   // =========================================================================
   // 3. WEATHERED BRUSHED-IRON COAL TENDER (BEVELED COPING + MULTI-CHUNK COAL!)

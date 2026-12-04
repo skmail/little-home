@@ -1,10 +1,11 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+
 import { getRiverSample, getTerrainHeight } from './terrain';
 import { mulberry32 } from './noise';
 import { applyTriplanarPBR } from './triplanarPBR';
 import type { ProceduralTextureSet } from './textures';
+import { mergeIndexed, mergePart } from './mergeParts';
 
 export interface PortalFrame {
   pos: THREE.Vector3;
@@ -643,40 +644,25 @@ function brushedFlat(mat: THREE.MeshLambertMaterial, uvScale: number): void {
   };
 }
 
-export function buildTrainTrack(
-  scene: THREE.Scene,
-  textures: ProceduralTextureSet,
-  track: <T extends { dispose: () => void }>(obj: T) => T
-): TrainTrackSystem {
-  const trackCurve = ensureTrackCurve();
-  const trackLength = trackCurve.getLength();
-  const rng = mulberry32(91427);
+/** The arc parameter on `curve` closest to `target` (sampled). */
+function findClosestU(curve: THREE.CatmullRomCurve3, target: THREE.Vector3, samples = 640): number {
+  let bestU = 0;
+  let bestD = Infinity;
+  const p = new THREE.Vector3();
+  for (let i = 0; i < samples; i++) {
+    const u = i / samples;
+    curve.getPointAt(u, p);
+    const d = p.distanceToSquared(target);
+    if (d < bestD) { bestD = d; bestU = u; }
+  }
+  return bestU;
+}
 
-  const group = new THREE.Group();
-  group.name = 'trainRailwaySystem';
+export type TunnelFrames = ReturnType<typeof buildTunnelFrames>;
 
-  // =========================================================================
-  // 1. TUNNEL PORTAL FRAMES & BORE DISTANCE FUNCTION (for Mountain Carving!)
-  // =========================================================================
-  // Along trackCurve:
-  //   Leg 1 (u ~ 0.00..0.15): Hero high river viaduct
-  //   Leg 2 (u ~ 0.15..0.44): Outer-left horseshoe & back forest perimeter
-  //   Leg 3 (u ~ 0.44..0.49): Mountain stone tunnel (rear portal -> vaulted bore -> front portal)
-  //   Leg 4 (u ~ 0.49..0.76): Far-right cove, wildflowers & foreground river timber trestle (passes under Leg 1!)
-  //   Leg 5 (u ~ 0.76..1.00): Scenic inner-left forest climb -> high back-ridge lattice viaduct!
-  const findClosestU = (curve: THREE.CatmullRomCurve3, target: THREE.Vector3, samples = 640): number => {
-    let bestU = 0;
-    let bestD = Infinity;
-    const p = new THREE.Vector3();
-    for (let i = 0; i < samples; i++) {
-      const u = i / samples;
-      curve.getPointAt(u, p);
-      const d = p.distanceToSquared(target);
-      if (d < bestD) { bestD = d; bestU = u; }
-    }
-    return bestU;
-  };
-
+/** Portal frames and the bore distance along the master curve. Pure, so the sculpt worker can carve
+ * the mountain with the same tunnel (trainMountainRock.ts). */
+export function buildTunnelFrames(trackCurve: THREE.CatmullRomCurve3) {
   const frontPortalU = findClosestU(trackCurve, new THREE.Vector3(7.36, 2.02, -0.78));
   const rearPortalU = findClosestU(trackCurve, new THREE.Vector3(5.94, 2.06, -3.02));
   const heroLocomotiveU = findClosestU(trackCurve, new THREE.Vector3(0.05, 3.10, 2.25));
@@ -755,6 +741,38 @@ export function buildTrainTrack(
     }
     return Math.sqrt(minDSq);
   };
+  return { heroLocomotiveU, tunnelFrontPortal, tunnelRearPortal, isInsideTunnelU, tunnelSamples, getTunnelBoreDist };
+}
+
+/** The tunnel frames of the one master track (built on demand on either thread). */
+export function masterTunnelFrames(): TunnelFrames {
+  return buildTunnelFrames(ensureTrackCurve());
+}
+
+/** A generator: each `yield` lets the async build repaint. */
+export function* buildTrainTrack(
+  scene: THREE.Scene,
+  textures: ProceduralTextureSet,
+  track: <T extends { dispose: () => void }>(obj: T) => T
+): Generator<void, TrainTrackSystem, void> {
+  const trackCurve = ensureTrackCurve();
+  const trackLength = trackCurve.getLength();
+  const rng = mulberry32(91427);
+
+  const group = new THREE.Group();
+  group.name = 'trainRailwaySystem';
+
+  // =========================================================================
+  // 1. TUNNEL PORTAL FRAMES & BORE DISTANCE FUNCTION (for Mountain Carving!)
+  // =========================================================================
+  // Along trackCurve:
+  //   Leg 1 (u ~ 0.00..0.15): Hero high river viaduct
+  //   Leg 2 (u ~ 0.15..0.44): Outer-left horseshoe & back forest perimeter
+  //   Leg 3 (u ~ 0.44..0.49): Mountain stone tunnel (rear portal -> vaulted bore -> front portal)
+  //   Leg 4 (u ~ 0.49..0.76): Far-right cove, wildflowers & foreground river timber trestle (passes under Leg 1!)
+  //   Leg 5 (u ~ 0.76..1.00): Scenic inner-left forest climb -> high back-ridge lattice viaduct!
+  const { heroLocomotiveU, tunnelFrontPortal, tunnelRearPortal, isInsideTunnelU, tunnelSamples, getTunnelBoreDist } =
+    buildTunnelFrames(trackCurve);
 
   // =========================================================================
   // 2. PROCEDURAL MATERIALS (Burnished Steel Rails, Sunlit Oak & Riveted Iron!)
@@ -892,6 +910,8 @@ export function buildTrainTrack(
 
   group.add(masterRailsMesh, masterGirdersMesh);
 
+  yield;
+
   // =========================================================================
   // 4. PRESSED-STEEL TROUGH SLEEPERS + IRON TIE PLATES, HOOK CLAMPS & FLOOR DIAPHRAGMS
   // =========================================================================
@@ -924,7 +944,7 @@ export function buildTrainTrack(
   sleeperBody.rotateY(Math.PI * 0.5).translate(-0.315, 0, 0);
   spadeA.rotateY(Math.PI * 0.5).translate(0.315, 0, 0);
   spadeB.rotateY(Math.PI * 0.5).translate(-0.320, 0, 0);
-  const sleeperGeo = track(mergeGeometries([sleeperBody, spadeA, spadeB], false)!);
+  const sleeperGeo = track(mergeIndexed([sleeperBody, spadeA, spadeB], false)!);
   sleeperBody.dispose();
   spadeA.dispose();
   spadeB.dispose();
@@ -943,7 +963,7 @@ export function buildTrainTrack(
   const boltNut = new THREE.BoxGeometry(0.010, 0.0045, 0.010);
   const hookClamp = new THREE.BoxGeometry(0.022, 0.032, 0.024);
   const pushNormPart = (target: THREE.BufferGeometry[], src: THREE.BufferGeometry, px: number, py: number, pz: number) => {
-    const g = src.index ? src.toNonIndexed() : src.clone();
+    const g = mergePart(src);
     if (!g.attributes.normal) g.computeVertexNormals();
     if (!g.attributes.uv) g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
     for (const k of Object.keys(g.attributes)) if (k !== 'position' && k !== 'normal' && k !== 'uv') g.deleteAttribute(k);
@@ -968,7 +988,7 @@ export function buildTrainTrack(
   boltWasher.dispose();
   boltNut.dispose();
   hookClamp.dispose();
-  const tieHardwareGeo = track(mergeGeometries(plateGeoParts, false)!);
+  const tieHardwareGeo = track(mergeIndexed(plateGeoParts, false)!);
   for (const g of plateGeoParts) g.dispose();
 
   // Weathered rusty iron, lighter than the girder iron so the small parts read as metal, not holes.
@@ -989,7 +1009,7 @@ export function buildTrainTrack(
   }
   crossBeam.dispose();
   webStiff.dispose();
-  const diaphGeo = track(mergeGeometries(diaphParts, false)!);
+  const diaphGeo = track(mergeIndexed(diaphParts, false)!);
   for (const g of diaphParts) g.dispose();
 
   const diaphStep = 3;
@@ -1034,6 +1054,9 @@ export function buildTrainTrack(
   diaphInst.instanceMatrix.needsUpdate = true;
   group.add(sleeperInst, tieHardwareInst, diaphInst);
 
+  // A repaint point for the async build (one ~57 ms task before, measured 2026-12-04).
+  yield;
+
   // =========================================================================
   // 5. HERO STONE MASONRY PIER + STEEL LATTICE TOWERS + TIMBER TRESTLES
   // =========================================================================
@@ -1076,7 +1099,7 @@ export function buildTrainTrack(
   const pierStoneParts: THREE.BufferGeometry[] = [];
   const pierIronParts: THREE.BufferGeometry[] = [];
   const pushPierPart = (target: THREE.BufferGeometry[], src: THREE.BufferGeometry, px: number, py: number, pz: number, rx = 0) => {
-    const g = src.index ? src.toNonIndexed() : src.clone();
+    const g = mergePart(src);
     if (!g.attributes.normal) g.computeVertexNormals();
     if (!g.attributes.uv) g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
     for (const k of Object.keys(g.attributes)) if (k !== 'position' && k !== 'normal' && k !== 'uv') g.deleteAttribute(k);
@@ -1129,13 +1152,13 @@ export function buildTrainTrack(
   solePlateGeo.dispose();
   archShoeGeo.dispose();
 
-  const mergedPierStone = track(mergeGeometries(pierStoneParts, false)!);
+  const mergedPierStone = track(mergeIndexed(pierStoneParts, false)!);
   for (const g of pierStoneParts) g.dispose();
   const pierStoneMesh = new THREE.Mesh(mergedPierStone, pierStoneMat);
   pierStoneMesh.castShadow = true;
   pierStoneMesh.receiveShadow = true;
 
-  const mergedPierIron = track(mergeGeometries(pierIronParts, false)!);
+  const mergedPierIron = track(mergeIndexed(pierIronParts, false)!);
   for (const g of pierIronParts) g.dispose();
   const pierIronMesh = new THREE.Mesh(mergedPierIron, tiePlateIronMat);
   pierIronMesh.castShadow = true;
@@ -1291,7 +1314,7 @@ export function buildTrainTrack(
       lz: number,
       rz = 0
     ) => {
-      const g = src.index ? src.toNonIndexed() : src.clone();
+      const g = mergePart(src);
       if (!g.attributes.normal) g.computeVertexNormals();
       if (!g.attributes.uv) g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
       for (const k of Object.keys(g.attributes)) if (k !== 'position' && k !== 'normal' && k !== 'uv') g.deleteAttribute(k);
@@ -1329,7 +1352,7 @@ export function buildTrainTrack(
     bracketGroup.position.set(f.pos.x, topY, f.pos.z);
     bracketGroup.setRotationFromMatrix(new THREE.Matrix4().makeBasis(xAxis, yAxis, zNeg));
 
-    const mergedShoes = track(mergeGeometries(bracketShoeParts, false)!);
+    const mergedShoes = track(mergeIndexed(bracketShoeParts, false)!);
     for (const g of bracketShoeParts) g.dispose();
     const shoeMesh = new THREE.Mesh(mergedShoes, tiePlateIronMat);
     shoeMesh.castShadow = true;
@@ -1584,6 +1607,8 @@ export function buildTrainTrack(
   const deckAtU = (u: number): TrackDeck =>
     deckTable[Math.min(DECK_BINS - 1, Math.floor((((u % 1) + 1) % 1) * DECK_BINS))] as TrackDeck;
 
+  yield;
+
   // =========================================================================
   // 6. STORYTELLING RAILWAY PROPS (Detailed Semaphore Signal & Timber Interlocking Watchtowers!)
   // =========================================================================
@@ -1714,7 +1739,7 @@ export function buildTrainTrack(
     ) => {
       const redir = propMatRedirects.get(mat);
       const targetMat = redir ? redir.target : mat;
-      const g = src.index ? src.toNonIndexed() : src.clone();
+      const g = mergePart(src);
       if (!g.attributes.normal) g.computeVertexNormals();
       if (!g.attributes.uv) g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
       for (const k of Object.keys(g.attributes)) {
@@ -1747,7 +1772,7 @@ export function buildTrainTrack(
       const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.divideScalar(len));
       const redir = propMatRedirects.get(mat);
       const targetMat = redir ? redir.target : mat;
-      const g = src.index ? src.toNonIndexed() : src.clone();
+      const g = mergePart(src);
       if (!g.attributes.normal) g.computeVertexNormals();
       if (!g.attributes.uv) g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
       for (const k of Object.keys(g.attributes)) {
@@ -1764,7 +1789,7 @@ export function buildTrainTrack(
     const flush = (parent: THREE.Object3D) => {
       for (const [mat, geos] of buckets.entries()) {
         if (!geos.length) continue;
-        const merged = mergeGeometries(geos, false);
+        const merged = mergeIndexed(geos, false);
         for (const g of geos) g.dispose();
         if (!merged) continue;
         track(merged);
@@ -2129,6 +2154,8 @@ export function buildTrainTrack(
   addSignalTower( 4.34, 3.49, 1.24, 0.40, -0.35); // Right-of-bridge signal interlocking tower
   addSignalTower( 1.25, 6.28, 0.72, 0.30, 0.18);  // Front-right watchman booth (u=0.58, v=0.79)
 
+  yield; // a repaint point for slow CPUs (~150 ms task on a 4x throttled CPU, measured 2026-12-04)
+
   // 6c. Realistic Baler-Pressed Golden-Straw Hay Bales on Level Timber Dunnage Pallet!
   //     (512x512 sun-bleached straw texture + exact-fit braided sisal twine!)
   {
@@ -2472,6 +2499,8 @@ export function buildTrainTrack(
     }
   }
   sharedPropsBatch.flush(propsGroup);
+
+  yield; // a repaint point for slow CPUs (~150 ms task on a 4x throttled CPU, measured 2026-12-04)
 
   // 6d. Front-Right Weathered Wooden Split-Rail Fence along wildflower meadow rim!
   {

@@ -1,5 +1,5 @@
 // Serial removal A/B for the 120 fps work: which mesh holds the frame time?
-// Use: node scratch/perf120_drill.mjs <case> [<dist>] [--top=30] [--min-tris=0]
+// Use: node scratch/perf120_drill.mjs <case> [<dist>] [--top=30] [--min-tris=0] [--pairs=3] [--families]
 //   case      one of scratch/perf/lib.mjs CASES (classic-orbit, modern-orbit, ...)
 //   no dist   builds the working tree first (scratch/perf/dist_now)
 // Hides one renderable at a time and steps whole live frames. Base and hidden runs alternate, so a
@@ -18,7 +18,8 @@ const dist = distArg ? path.resolve(distArg) : buildDist();
 const top = +flag('top', 30);
 const minTris = +flag('min-tris', 0);
 const FRAMES = 24;
-const PAIRS = 3;
+const PAIRS = +flag('pairs', 3);
+const familiesOnly = args.includes('--families');
 
 const load = await gpuLoad();
 console.log(`GPU load before the probe: ${load.total} % (${load.rows.map((r) => `${r.name} ${r.pct}`).join(', ') || 'idle'})`);
@@ -87,7 +88,7 @@ try {
 
   console.log(`\nby mesh (top ${top}):`);
   const rows = [];
-  for (const o of shown) {
+  for (const o of familiesOnly ? [] : shown) {
     if (o.tris < minTris) continue;
     rows.push({ ...o, ...(await saved([o.i])) });
   }

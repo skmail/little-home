@@ -69,13 +69,41 @@ function waterSurface(x: number, z: number): WaterSurface {
   return { y, face, prog, pile, slope: s.slope };
 }
 
-export function buildRiver(
+type RiverArgs = [
+  scene: THREE.Scene,
+  textures: ProceduralTextureSet,
+  track: <T extends { dispose: () => void }>(obj: T) => T,
+  water: WaterMaterial,
+  particles: ParticleField,
+];
+
+/** The river built in one go (the synchronous scene build). */
+export function buildRiver(...args: RiverArgs): RiverSystem {
+  const steps = buildRiverSteps(...args);
+  for (;;) {
+    const r = steps.next();
+    if (r.done) return r.value;
+  }
+}
+
+/** The river with a repaint between sections: one ~160 ms task on a 4x throttled CPU before
+ * (measured 2026-12-04). */
+export async function buildRiverAsync(yieldFrame: () => Promise<void>, ...args: RiverArgs): Promise<RiverSystem> {
+  const steps = buildRiverSteps(...args);
+  for (;;) {
+    const r = steps.next();
+    if (r.done) return r.value;
+    await yieldFrame();
+  }
+}
+
+function* buildRiverSteps(
   scene: THREE.Scene,
   textures: ProceduralTextureSet,
   track: <T extends { dispose: () => void }>(obj: T) => T,
   water: WaterMaterial,
   particles: ParticleField
-): RiverSystem {
+): Generator<void, RiverSystem, void> {
   const curvePts = RIVER_CENTERLINE.map(([x, z]) => new THREE.Vector3(x, 0, z));
   const curve = new THREE.CatmullRomCurve3(curvePts);
 
@@ -131,7 +159,14 @@ export function buildRiver(
   let prevX = 0;
   let prevZ = 0;
 
+  // Yields once 12 ms of rows have run (one ~90 ms task on a 4x throttled CPU before, measured
+  // 2026-12-04); the rows hold no random draws, so the result is the same.
+  let sliceStart = performance.now();
   for (let i = 0; i <= lengthSegs; i++) {
+    if (performance.now() - sliceStart > 12) {
+      yield;
+      sliceStart = performance.now();
+    }
     const t = rowT[i];
     curve.getPoint(t, p);
     curve.getTangent(t, tan);
@@ -437,6 +472,8 @@ export function buildRiver(
   capMesh.name = 'riverWaterEndCaps';
   capMesh.renderOrder = 2;
   scene.add(capMesh);
+
+  yield;
 
   // =========================================================================
   // 2. VOLUMETRIC 3D WATERFALL CURTAINS, PLUNGE BOIL CUSHIONS & SUNLIT SPRAY!
@@ -998,6 +1035,8 @@ export function buildRiver(
   eddyMesh.receiveShadow = true;
   eddyMesh.renderOrder = 0;
   scene.add(eddyMesh);
+
+  yield;
 
   // =========================================================================
   // 4. REALISTIC FRACTURED CLEAVAGE BOULDERS + WORLD-SPACE TRIPLANAR PBR (2 draw calls!)
