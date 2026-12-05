@@ -12,7 +12,7 @@ Agreed 2026-12-05 with the user:
 - [ ] 2. The other three hatches, on the same code, each with a nook that fits behind its landing.
 - [ ] 3. Proof: closed and open shots at walking distance, walk-in probe, flicker probe, draw calls and triangles before → after.
 
-## Round room (next) and a possible later step
+## Round room (built 2026-12-05, `src/scene/rocketRoom.ts`) and a possible later step
 
 - The room behind the front door becomes the round inside of the hull (walls follow the hull's inner skin, round floor and ceiling deck, the stair curves up along the wall), replacing the box nook.
 - Build it self-contained: one group with its own origin, its own lamp shading and its own colliders, entered only through the doorway. Reason: the user may later want the inside bigger than the outside (an illusion). Then the room moves out of the hull to a hidden place, the doorway draws it through a stencil window, and the walker steps across in one frame. A self-contained room makes that a move, not a rebuild.
