@@ -69,8 +69,9 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
   // Read by foliageSprings.ts to simulate each plant's push spring with the same parameters.
   mat.userData.windPush = { pushScale, anchorY, canopy: canopyMode === 1.0, radial: radialPush === 1.0, crownPivot: opts.crownPivot ?? 'self' };
 
-  // Look chunks (src/look/atlas/glsl.ts), resolved once here at build.
-  const colorSlot = glsl('#include "glsl.foliage.color"');
+  // Look chunks (src/look/atlas/glsl.ts), resolved once here at build (and again on a dev hot swap).
+  const readSlot = () => glsl('#include "glsl.foliage.color"');
+  let colorSlot = readSlot();
   // The kind's look. Its uniforms are made here, so a dev hot swap can set them on the live program.
   const sss = { value: 0 };
   const tint = { value: new THREE.Vector4() };
@@ -82,6 +83,8 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
     tint.value.set(c.r, c.g, c.b, t.amount);
   };
   dress(look(kind));
+  // Names the look for the dev picker (src/dev/lookIds.ts).
+  mat.userData.foliageKind = kind;
   if (import.meta.hot) watchLook(() => look(kind), dress);
 
   const prevCompile = mat.onBeforeCompile;
@@ -317,6 +320,13 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
       );
   };
   // All parameters are shader uniforms -> share ONE compiled GPU program per material class!
-  mat.customProgramCacheKey = () => (isStandard ? 'wind_std_v13' : 'wind_lambert_v13');
+  // A filled slot is part of the key, so new slot text compiles new programs (the default key is unchanged).
+  mat.customProgramCacheKey = () => (isStandard ? 'wind_std_v13' : 'wind_lambert_v13') + (colorSlot === '' ? '' : `|${colorSlot}`);
+  if (import.meta.hot) {
+    watchLook(readSlot, (text) => {
+      colorSlot = text;
+      mat.needsUpdate = true;
+    });
+  }
   return mat;
 }

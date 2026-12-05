@@ -41,6 +41,11 @@ export interface VariantContext {
   onFrame(fn: (dt: number, time: number) => void): void;
   /** What the camera should frame (default: what add/replace put in). */
   focus(what: THREE_NS.Object3D | Vec3, radius?: number): void;
+  /**
+   * Shows a look: makes `names` (files in src/look/effects/) the effect stack, live, and puts the
+   * old stack back on undo. Rejects when the effect changes an id that only a reload can show.
+   */
+  useEffects(names: string[]): Promise<void>;
 }
 
 export interface Variant {

@@ -7,11 +7,11 @@
 // Use: node scratch/look/stone_values.mjs <distA> <distB> [case,case] [--ignore=key,key]
 // --ignore drops keys from the comparison: for a uniform a change removed on purpose (say which).
 import path from 'node:path';
-import { launch, openCase } from '../perf/lib.mjs';
+import { launch, openCase, SCENES } from '../perf/lib.mjs';
 const args = process.argv.slice(2);
 const ignore = (args.find((x) => x.startsWith('--ignore=')) ?? '--ignore=').slice(9).split(',').filter(Boolean);
 const [a, b, only] = args.filter((x) => !x.startsWith('--'));
-const cases = (only ?? 'classic-orbit,modern-orbit,train-orbit,train-walk').split(',');
+const cases = only ? only.split(',') : [...SCENES.map((s) => `${s}-orbit`), `${SCENES.at(-1)}-walk`];
 
 const values = async (browser, dist, name) => {
   const { page } = await openCase(browser, path.resolve(dist), name);

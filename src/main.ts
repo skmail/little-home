@@ -17,13 +17,13 @@ import { createSliceYield, nextPaintFrame } from './frameYield';
 import { passWarmJobs, sceneWarmJobs, warmProgramsAsync } from './shaderWarmup';
 import { HybridShadowSystem, installHybridPCSSShadowChunk } from './scene/hybridShadows';
 import { installLightRangeSkip } from './scene/lightLoop';
-import { getControlMode, getSceneVariant, SCENE_PARAMS, type SceneVariant } from './scene/params';
+import { getControlMode, getSceneVariant, SCENE_PARAMS, SCENE_VARIANTS } from './scene/params';
 import { createFirstPersonController, type FirstPersonHandle } from './firstPerson';
 import { installDebugCopy } from './debugInfo';
 import { updateProceduralFavicon } from './favicon';
 import './look/atlas';
 import { EFFECT_NAMES, effectNamesFromQuery, glsl, loadLayers, look, watchLook } from './look/layer';
-import { installLookHotSwap } from './look/hot';
+import { effectUrl, installLookHotSwap, showEffects } from './look/hot';
 import { addedPasses } from './look/post';
 
 // Effect layers resolve before anything is built; with no ?effect this fetches nothing.
@@ -276,13 +276,29 @@ if (import.meta.hot) {
       CinematicGradeShader.needsUpdate = true;
     }
   });
+  watchLook(() => look('light.exposure'), (e) => (CinematicGradeShader.uniforms.uExposure.value = e));
 }
 const gradePass = new ShaderPass(CinematicGradeShader);
 // Passes an effect adds (post.added), each at its place around the grade.
-const added = addedPasses();
+let added = addedPasses();
 for (const p of added.beforeGrade) composer.addPass(p);
 composer.addPass(gradePass);
 for (const p of added.afterGrade) composer.addPass(p);
+if (import.meta.hot) {
+  // Hot swap: the added passes are built again and put back at their places around the grade.
+  const readAdded = () => Object.entries(look('post.added')).map(([name, p]) => ({ name, ...p, fragmentShader: glsl(p.fragmentShader) }));
+  watchLook(readAdded, () => {
+    for (const p of [...added.beforeGrade, ...added.afterGrade]) {
+      composer.removePass(p);
+      p.dispose();
+    }
+    added = addedPasses();
+    let at = composer.passes.indexOf(gradePass);
+    for (const p of added.beforeGrade) composer.insertPass(p, at++);
+    at = composer.passes.indexOf(gradePass) + 1;
+    for (const p of added.afterGrade) composer.insertPass(p, at++);
+  });
+}
 
 
 // Custom Hybrid Static+Dynamic Contact-Hardening PCSS Shadow System:
@@ -614,7 +630,7 @@ if (!isCapture) {
   soundBar.appendChild(dayNightBtn);
 
   // Pickers: native dropdowns (phones get the system picker). Picking reloads the page with the
-  // new query parameter; the others, such as ?control=first, are kept.
+  // new query parameter; the others, such as ?control=first, are kept. In dev an effect swaps live.
   const makePicker = (label: string, param: string, options: Array<{ value: string; name: string }>, current: string) => {
     const picker = document.createElement('label');
     picker.className = 'scene-select';
@@ -628,6 +644,16 @@ if (!isCapture) {
     }
     select.value = current;
     select.addEventListener('change', () => {
+      // In dev an effect swaps in place; a reload only when the swap cannot apply it.
+      if (import.meta.hot && param === 'effect') {
+        const names = select.value.split(',').filter(Boolean);
+        void showEffects(names).then(({ unwatched }) => {
+          if (unwatched.length === 0) return;
+          console.info(`[look] no live swap for ${unwatched.join(', ')}: reloading`);
+          window.location.assign(effectUrl(names));
+        });
+        return;
+      }
       const params = new URLSearchParams(window.location.search);
       // The first option is the default, which needs no parameter.
       if (select.value === options[0].value) params.delete(param);
@@ -635,6 +661,19 @@ if (!isCapture) {
       const query = params.toString();
       window.location.assign(`${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash}`);
     });
+    // Dev: a live swap from elsewhere (a variant Claude pushed) shows its stack here.
+    if (import.meta.hot && param === 'effect') {
+      window.addEventListener('look:effects', (e) => {
+        const value = (e as CustomEvent<string[]>).detail.join(',');
+        if (![...select.options].some((o) => o.value === value)) {
+          const opt = document.createElement('option');
+          opt.value = value;
+          opt.textContent = value.split(',').join(' + ');
+          select.appendChild(opt);
+        }
+        select.value = value;
+      });
+    }
     picker.appendChild(select);
     picker.insertAdjacentHTML(
       'beforeend',
@@ -642,11 +681,7 @@ if (!isCapture) {
     );
     soundBar.appendChild(picker);
   };
-  const SCENES: Array<{ value: SceneVariant; name: string }> = [
-    { value: 'classic', name: 'Classic' },
-    { value: 'modern', name: 'Modern' },
-    { value: 'train', name: 'Train' },
-  ];
+  const SCENES = SCENE_VARIANTS.map((value) => ({ value, name: value[0].toUpperCase() + value.slice(1) }));
   makePicker('Scene', 'scene', SCENES, sceneVariant);
   // Effects are the files in src/look/effects/; a stack typed in the URL (?effect=a,b) shows as its own entry.
   if (EFFECT_NAMES.length > 0) {

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { getTerrainHeight } from '../scene/terrain';
+import { showEffects } from '../look/hot';
 import type { Variant, VariantContext, Vec3 } from './variantApi';
 
 // Game side of the Claude push channel, dev only. Claude calls an MCP tool (tools/claude-bridge/mcp.mjs),
@@ -296,6 +297,13 @@ export function installGameChannel(src: GameChannelSource): void {
           focusBox.setFromCenterAndSize(c, new THREE.Vector3(radius, radius, radius).multiplyScalar(2));
         }
         focusSet = true;
+      },
+      async useEffects(names) {
+        const { previous, unwatched } = await showEffects(names);
+        if (unwatched.length > 0) {
+          throw new Error(`useEffects: ${unwatched.join(', ')} cannot change live (no watcher). Add a watchLook for it, or show the look with ?effect= after a reload.`);
+        }
+        undos.push(() => void showEffects(previous));
       },
     };
     return {

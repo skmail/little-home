@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { SCENE_PARAMS } from './params';
-import { look } from '../look/layer';
+import { look, watchLook } from '../look/layer';
 import { linearForDisplay } from './tone';
 import type { ProceduralTextureSet } from './textures';
 import { BACKDROP_RENDER_ORDER } from './drawOrder';
@@ -37,19 +37,15 @@ export function buildPlateAndTable(
   // Studio tabletop. The reference backdrop is one flat colour with one large soft shadow, so the
   // table is an unlit shader: an analytic disc shadow (fit to the reference shadow edge) plus
   // occlusion that deepens toward the plate. This costs one cheap full-screen-ish quad and no shadow map.
-  const exposure = look('light.exposure');
-  const top = look('table.top');
+  // The table's colours, set against the exposure (table.top, light.exposure).
+  const readTop = () => {
+    const exposure = look('light.exposure');
+    const top = look('table.top');
+    const linear = (hex: number) => linearForDisplay((hex >> 16) & 255, (hex >> 8) & 255, hex & 255, exposure);
+    return [top.day, top.dusk, top.night].flatMap((t) => [linear(t.lit), linear(t.shade), linear(t.deep)]);
+  };
   const P = SCENE_PARAMS.tableShadow;
-  const linear = (hex: number) => linearForDisplay((hex >> 16) & 255, (hex >> 8) & 255, hex & 255, exposure);
-  const dayLit = linear(top.day.lit);
-  const dayShade = linear(top.day.shade);
-  const dayDeep = linear(top.day.deep);
-  const duskLit = linear(top.dusk.lit);
-  const duskShade = linear(top.dusk.shade);
-  const duskDeep = linear(top.dusk.deep);
-  const nightLit = linear(top.night.lit);
-  const nightShade = linear(top.night.shade);
-  const nightDeep = linear(top.night.deep);
+  const [dayLit, dayShade, dayDeep, duskLit, duskShade, duskDeep, nightLit, nightShade, nightDeep] = readTop();
 
   const tableGeo = track(new THREE.PlaneGeometry(160, 160));
   tableGeo.rotateX(-Math.PI / 2);
@@ -126,25 +122,32 @@ export function buildPlateAndTable(
   plateMesh.receiveShadow = true;
   scene.add(plateMesh);
 
-  return {
-    setNight: (e: number) => {
-      // Smooth 2-stage Day -> Dusk -> Midnight studio tabletop color & shadow shift
-      if (e <= 0.5) {
-        const k = e * 2.0;
-        tableMat.uniforms.uLit.value.copy(dayLit).lerp(duskLit, k);
-        tableMat.uniforms.uShade.value.copy(dayShade).lerp(duskShade, k);
-        tableMat.uniforms.uDeep.value.copy(dayDeep).lerp(duskDeep, k);
-      } else {
-        const k = (e - 0.5) * 2.0;
-        tableMat.uniforms.uLit.value.copy(duskLit).lerp(nightLit, k);
-        tableMat.uniforms.uShade.value.copy(duskShade).lerp(nightShade, k);
-        tableMat.uniforms.uDeep.value.copy(duskDeep).lerp(nightDeep, k);
-      }
-      // Shift tabletop disc shadow smoothly as sun arcs into moonlight
-      tableMat.uniforms.uCenter.value.set(
-        P.center[0] + (1.45 - P.center[0]) * e,
-        P.center[1] + (2.15 - P.center[1]) * e
-      );
-    },
+  let nightNow = 0;
+  const setNight = (e: number) => {
+    nightNow = e;
+    // Smooth 2-stage Day -> Dusk -> Midnight studio tabletop color & shadow shift
+    if (e <= 0.5) {
+      const k = e * 2.0;
+      tableMat.uniforms.uLit.value.copy(dayLit).lerp(duskLit, k);
+      tableMat.uniforms.uShade.value.copy(dayShade).lerp(duskShade, k);
+      tableMat.uniforms.uDeep.value.copy(dayDeep).lerp(duskDeep, k);
+    } else {
+      const k = (e - 0.5) * 2.0;
+      tableMat.uniforms.uLit.value.copy(duskLit).lerp(nightLit, k);
+      tableMat.uniforms.uShade.value.copy(duskShade).lerp(nightShade, k);
+      tableMat.uniforms.uDeep.value.copy(duskDeep).lerp(nightDeep, k);
+    }
+    // Shift tabletop disc shadow smoothly as sun arcs into moonlight
+    tableMat.uniforms.uCenter.value.set(
+      P.center[0] + (1.45 - P.center[0]) * e,
+      P.center[1] + (2.15 - P.center[1]) * e
+    );
   };
+  if (import.meta.hot) {
+    watchLook(readTop, (c) => {
+      [dayLit, dayShade, dayDeep, duskLit, duskShade, duskDeep, nightLit, nightShade, nightDeep].forEach((v, i) => v.copy(c[i]));
+      setNight(nightNow);
+    });
+  }
+  return { setNight };
 }

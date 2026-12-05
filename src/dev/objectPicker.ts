@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { lookIdsOf } from './lookIds';
 import { createOutlineLayer } from './outline';
 
 // Object picker for the Claude bridge, dev only. Pick mode: hovering outlines the object under the
@@ -297,6 +298,9 @@ export function createPicker(camera: THREE.PerspectiveCamera, root: THREE.Object
         `  box center: ${fmt(box.getCenter(new THREE.Vector3()))}  size: ${fmt(box.getSize(new THREE.Vector3()))}`,
         `  mesh: ${s.mesh.name || '(unnamed)'} (${s.mesh.type}), ${tris} triangles, material: ${mats.join(', ')}`,
       ];
+      // The atlas ids of its look: an edit to one swaps into the running game (docs/game-bridge.md).
+      const looks = [...new Set((Array.isArray(s.mesh.material) ? s.mesh.material : [s.mesh.material]).map(lookIdsOf).filter(Boolean))];
+      lines.push(`  look: ${looks.length ? looks.join('; ') : 'not an atlas entry (its look is in the scene code)'}`);
       if (s.instanceId !== undefined) lines.push(`  instance: #${s.instanceId} of ${(s.mesh as THREE.InstancedMesh).count}`);
       if (s.target !== s.mesh) lines.push(`  widened to parent: ${s.target.name}`);
       return lines.join('\n');

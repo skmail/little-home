@@ -59,6 +59,7 @@ export default {
 - `find(name)`, `findAll(name | RegExp | fn)`, `scene`, `camera`, `renderer`, `THREE`.
 - `target`: `{ object, point, name }` the user picked with 🎯 in their last message, or `null`.
 - `groundAt(x, z, lift?)`: a point on the terrain (not on top of plants). Use it for `at`.
+- `useEffects(['name'])`: show a look (effect files in `src/look/effects/`), live; undone like the rest.
 
 Everything done through `ctx` is undone when the user switches variant. Other changes: return an
 undo function from `apply`. Import only types from app code (`import type`); `THREE` comes from `ctx`.
@@ -66,3 +67,26 @@ undo function from `apply`. Import only types from app code (`import type`); `TH
 Object names: the debug report's `object:`/`target:` lines, or `ctx.findAll(/rock/i)`.
 Repeated plants and stones are `InstancedMesh` (`target` then names one instance, e.g. `bushFoliage #705`).
 Merged models (`*_merged`) are one mesh per model.
+
+## Look changes (colour, material, light, sky, plants, post)
+
+Use the look system (`docs/plan.md`), not a variant that sets values on objects.
+
+- The `target:` block has a `look:` line with the atlas ids of what the user picked, e.g.
+  `house.wall → stone.fieldstoneWall (surface.masonry, pbr.fieldstone, moss.color)` or
+  `foliage.grassBlade (glsl.foliage.color, …)`. "not an atlas entry" means its look is in scene code.
+- **One change, no choice to make**: edit that entry in `src/look/atlas/` (or in the effect that is on).
+  The open game swaps it in place when the file is saved; there is nothing to push. Check with `game_screenshot`.
+- **Options to compare** (a vibe, or "show me a few"): one effect file per option in
+  `src/look/effects/<name>.ts`, and one 2-line variant for each that shows it:
+
+  ```ts
+  import type { Variant } from '../../variantApi';
+  export default { label: 'Golden evening', apply: (ctx) => ctx.useEffects(['goldenEvening']) } satisfies Variant;
+  ```
+
+  The bar switches Original and the options live; the effect file is the result, so **Keep** needs no
+  porting (delete the variant set folder; the kept effect stays in `src/look/effects/`).
+- `useEffects` rejects when the effect changes an id that only a reload can show (it names the ids):
+  add a `watchLook` for it where it is read, or tell the user to pick the effect in the dropdown.
+

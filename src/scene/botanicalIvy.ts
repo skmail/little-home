@@ -253,7 +253,9 @@ export function createBotanicalIvyLeafMaterial(
         }`
       );
   };
-  ivyLeafMat.customProgramCacheKey = () => 'botanical_ivy_veined_v2';
+  // The wind's key carries the foliage slot, so a new slot text compiles the ivy again too.
+  const windKey = ivyLeafMat.customProgramCacheKey.bind(ivyLeafMat);
+  ivyLeafMat.customProgramCacheKey = () => `botanical_ivy_veined_v2|${windKey()}`;
   return ivyLeafMat;
 }
 

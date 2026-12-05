@@ -211,8 +211,8 @@ try {
   await hotCase(plain, 'foliage value (foliage.broadleafCanopy translucency 0.22 -> 0.3)', 'atlas/foliage.ts', "'foliage.broadleafCanopy': { color: 0xe6dad0, translucency: 0.22 }", "'foliage.broadleafCanopy': { color: 0xe6dad0, translucency: 0.3 }", (b, a, c, s) =>
     s.includes('foliage.broadleafCanopy (1 rebuilt)') && c === 0 && Math.abs(b.canopySSS - 0.22) < 1e-6 && Math.abs(a.canopySSS - 0.3) < 1e-6
       ? true : `compiled ${c}, uFoliageSSS ${b.canopySSS} -> ${a.canopySSS}`);
-  await hotCase(plain, 'sky value (light.sky day 0xc1b4a4 -> 0x80b4a4)', 'atlas/light.ts', 'day: 0xc1b4a4', 'day: 0x80b4a4', (b, a, c, s) =>
-    s.includes('light.sky (1 rebuilt)') && c === 0 && b.sky === 'c1b4a4' && a.sky === '80b4a4' ? true : `compiled ${c}, sky ${b.sky} -> ${a.sky}`);
+  await hotCase(plain, 'sky value (light.classic sky day 0xc1b4a4 -> 0x80b4a4)', 'atlas/light.ts', 'day: 0xc1b4a4', 'day: 0x80b4a4', (b, a, c, s) =>
+    /light\.classic \(\d+ rebuilt\)/.test(s) && c === 0 && b.sky === 'c1b4a4' && a.sky === '80b4a4' ? true : `compiled ${c}, sky ${b.sky} -> ${a.sky}`);
   await hotCase(plain, 'shared moss (moss.color red 0.16 -> 0.1)', 'atlas/surface.ts', "'moss.color': [0.16, 0.24, 0.05]", "'moss.color': [0.1, 0.24, 0.05]", (b, a, c, s) =>
     /moss\.color \(\d+ rebuilt\)/.test(s) && b.stones.length > 0 && b.stones.every((x, i) => Math.abs(a.stones[i].mossR / x.mossR - 0.1 / 0.16) < 1e-5)
       ? true : `compiled ${c}, uMossCol.x ${b.stones.map((x) => x.mossR)} -> ${a.stones.map((x) => x.mossR)}`);

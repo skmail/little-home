@@ -17,17 +17,17 @@ const SCALE = +(process.env.PROBE_SCALE || 1);
 export const VIEW = { width: Math.round(1512 * SCALE), height: Math.round(982 * SCALE) };
 export const FRAME_BUDGET_MS = 1000 / 120;
 
-export const CASES = {
-  'classic-orbit': { q: '' },
-  'modern-orbit': { q: '&scene=modern' },
-  'classic-orbit-night': { q: '', night: 1 },
-  'modern-orbit-night': { q: '&scene=modern', night: 1 },
-  'classic-walk': { q: '&control=first' },
-  'modern-walk': { q: '&scene=modern&control=first' },
-  'train-orbit': { q: '&scene=train' },
-  'train-orbit-night': { q: '&scene=train', night: 1 },
-  'train-walk': { q: '&scene=train&control=first' },
-};
+// The scenes, read from src/scene/params.ts (SCENE_VARIANTS), so a new scene is in every probe.
+export const SCENES = JSON.parse(
+  /SCENE_VARIANTS = (\[[^\]]*\])/.exec(fs.readFileSync(path.join(ROOT, 'src/scene/params.ts'), 'utf8'))[1].replace(/'/g, '"')
+);
+// Per scene: <scene>-orbit, <scene>-orbit-night, <scene>-walk. The first scene is the default (no ?scene=).
+export const CASES = Object.fromEntries(
+  SCENES.flatMap((s, i) => {
+    const q = i === 0 ? '' : `&scene=${s}`;
+    return [[`${s}-orbit`, { q }], [`${s}-orbit-night`, { q, night: 1 }], [`${s}-walk`, { q: `${q}&control=first` }]];
+  })
+);
 
 const mime = { '.html': 'text/html', '.js': 'application/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml', '.wasm': 'application/wasm', '.json': 'application/json' };
 const executablePath = [

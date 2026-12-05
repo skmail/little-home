@@ -32,6 +32,14 @@ export default {
 `
 );
 
+// Two look variants: each shows an effect file live (ctx.useEffects).
+for (const name of ['granite', 'amberink']) {
+  fs.writeFileSync(
+    path.join(VARIANT_DIR, `look_${name}.ts`),
+    `import type { Variant } from '../../variantApi';\nexport default { label: '${name}', apply: (ctx) => ctx.useEffects(['${name}']) } satisfies Variant;\n`
+  );
+}
+
 const server = spawn('npx', ['vite', '--port', String(port), '--strictPort', '--bypass-lock'], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
 await new Promise((ok, fail) => {
   server.stdout.on('data', (d) => d.toString().includes('Local:') && ok());
@@ -99,6 +107,41 @@ try {
   const cleared = await call('game_clear_variants', { set: SET });
   await page.waitForTimeout(800);
   check('clear removes it', !cleared.isError && (await cubes()) === 0, `${cleared.content[0].text}, cubes ${await cubes()}`);
+
+  // Look variants: the stack follows the variant shown, with no page load, and the URL keeps it.
+  // granite -> amberink directly checks that the second variant's undo goes back to the default,
+  // not to granite (the first one's undo is still queued when the second one starts).
+  // A reload drops this marker; a URL change by history.replaceState keeps it.
+  await page.evaluate(() => (window.__bridgeMark = 1));
+  const lookNow = () =>
+    page.evaluate(async () => {
+      const { look } = await import('/src/look/layer.ts');
+      return { url: new URLSearchParams(location.search).get('effect'), graniteCool: look('post.grade').uniforms?.uGraniteCool?.value ?? null };
+    });
+  const g = await call('game_show_variant', { set: 'looks', module: `src/dev/variants/${SET}/look_granite.ts`, label: 'granite', show_now: true });
+  await page.waitForTimeout(800);
+  const afterG = await lookNow();
+  check('look variant: granite live', !g.isError && afterG.url === 'granite' && afterG.graniteCool !== null, `${g.content[0].text} ${JSON.stringify(afterG)}`);
+  const a = await call('game_show_variant', { set: 'looks', module: `src/dev/variants/${SET}/look_amberink.ts`, label: 'amberink', show_now: true });
+  await page.waitForTimeout(800);
+  const afterA = await lookNow();
+  check('look variant: switch to amberink', !a.isError && afterA.url === 'amberink' && afterA.graniteCool === null, `${a.content[0].text} ${JSON.stringify(afterA)}`);
+  const c2 = await call('game_clear_variants', { set: 'looks' });
+  await page.waitForTimeout(800);
+  const afterC = await lookNow();
+  check('look variant: clear goes back to the default look', !c2.isError && afterC.url === null && afterC.graniteCool === null, `${c2.content[0].text} ${JSON.stringify(afterC)}`);
+  const kept = await page.evaluate(() => window.__bridgeMark === 1);
+  check('look variants: no page reload', kept, kept ? '' : 'the page reloaded');
+
+  // The picker's look line (src/dev/lookIds.ts): which drawn materials name their atlas ids.
+  const ids = await page.evaluate(async () => {
+    const { lookIdsOf } = await import('/src/dev/lookIds.ts');
+    const mats = new Set();
+    window.__SCENE__.traverse((o) => [o.material].flat().forEach((m) => m && mats.add(m)));
+    const lines = [...mats].map(lookIdsOf).filter(Boolean);
+    return { all: mats.size, named: lines.length, foliage: lines.filter((l) => l.startsWith('foliage.')).length, sample: [...new Set(lines)].sort().filter((l, i, a) => i % Math.ceil(a.length / 5) === 0) };
+  });
+  check('picker look ids', ids.foliage >= 10 && ids.named > 30, `${ids.named} of ${ids.all} materials named, ${ids.foliage} plant kinds; e.g. ${ids.sample.join(' | ')}`);
 
   check('no page errors', errors.length === 0, errors.join(' | '));
 } finally {

@@ -1,12 +1,15 @@
-export type SceneVariant = 'classic' | 'modern' | 'train';
+/**
+ * The scenes, in picker order; the first is the default. A new scene starts here: the picker, the
+ * ?scene= parameter and the probe cases (scratch/perf/lib.mjs) all read this list.
+ */
+export const SCENE_VARIANTS = ['classic', 'modern', 'train'] as const;
+export type SceneVariant = (typeof SCENE_VARIANTS)[number];
 export type ControlMode = 'orbit' | 'first';
 
 export function getSceneVariant(): SceneVariant {
-  if (typeof window === 'undefined') return 'classic';
+  if (typeof window === 'undefined') return SCENE_VARIANTS[0];
   const v = new URLSearchParams(window.location.search).get('scene');
-  if (v === 'modern') return 'modern';
-  if (v === 'train') return 'train';
-  return 'classic';
+  return SCENE_VARIANTS.find((s) => s === v) ?? SCENE_VARIANTS[0];
 }
 
 export function getControlMode(): ControlMode {

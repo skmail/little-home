@@ -6,6 +6,12 @@ import { area } from '../layer';
 export type Vec3 = [number, number, number];
 
 export interface LightRig {
+  /**
+   * The sky: one flat colour behind everything (scene.background, sRGB hex), blended day -> dusk ->
+   * night with the light. The walker sees it above the horizon and between the trees; the orbit
+   * camera sees the tabletop (table.top) and meets the sky only past the table's edge.
+   */
+  sky: { day: number; dusk: number; night: number };
   /** The sun: a directional light aimed at the origin, the only one that casts shadows. */
   key: { color: number; intensity: number; position: Vec3 };
   /** Sky and ground ambient. */
@@ -21,6 +27,11 @@ export interface LightRig {
 /** The day rig of each scene, by scene name. A child gives only what differs from light.classic. */
 export const lightRigs = area<LightRig>()({
   'light.classic': {
+    sky: {
+      day: 0xc1b4a4, // sRGB (193,180,164), sampled from the reference backdrop
+      dusk: 0x524250,
+      night: 0x0d1424,
+    },
     key: { color: 0xffe9ce, intensity: 6.65, position: [16.6, 15.8, -4.4] },
     hemi: { sky: 0x8ab8e4, ground: 0x1e1b14, intensity: 0.26 },
     fill: { color: 0x88b2e0, intensity: 0.38, position: [-10.5, 7.2, 14.5] },
@@ -74,25 +85,6 @@ export const nightLight = area<NightLight>()({
     fill: { color: 0x5882cc, intensity: 0.34 },
     bounce: { color: 0x3a5488, intensity: 0.18 },
     environment: 0.055,
-  },
-});
-
-/**
- * The sky: one flat colour behind everything (scene.background, sRGB hex), blended day -> dusk ->
- * night with the light. The walker sees it above the horizon and between the trees; the orbit
- * camera sees the tabletop (table.top) instead and meets the sky only past the table's edge.
- */
-export interface SkyLight {
-  day: number;
-  dusk: number;
-  night: number;
-}
-
-export const sky = area<SkyLight>()({
-  'light.sky': {
-    day: 0xc1b4a4, // sRGB (193,180,164), sampled from the reference backdrop
-    dusk: 0x524250,
-    night: 0x0d1424,
   },
 });
 

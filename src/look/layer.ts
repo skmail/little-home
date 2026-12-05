@@ -78,7 +78,13 @@ const resolved = new Map<string, unknown>();
  */
 export async function loadLayers(names: string[], checkIds = true): Promise<void> {
   if (names.length === 0) return;
-  stack = await Promise.all(
+  stack = await loadEffects(names, checkIds);
+  stackNames = names;
+  resolved.clear();
+}
+
+async function loadEffects(names: string[], checkIds: boolean): Promise<Layer[]> {
+  const layers = await Promise.all(
     names.map(async (name) => {
       const load = effectFiles[`${PREFIX}${name}.ts`];
       if (!load) {
@@ -87,15 +93,14 @@ export async function loadLayers(names: string[], checkIds = true): Promise<void
       return (await load()).default;
     })
   );
-  stackNames = names;
-  resolved.clear();
   if (checkIds) {
-    stack.forEach((l, i) => {
+    layers.forEach((l, i) => {
       for (const id of Object.keys(l)) {
         if (!registry.has(id)) throw new Error(`effect "${names[i]}": unknown atlas id "${id}"`);
       }
     });
   }
+  return layers;
 }
 
 function isPlain(v: unknown): v is Record<string, unknown> {
@@ -220,6 +225,27 @@ export function beginLookSwap(): void {
   swap ??= { registry: new Map(registry), stack: [...stack], defined: new Set() };
 }
 
+// One stack change at a time: a variant's undo starts one without waiting, and the next view starts another.
+let effectsQueue: Promise<unknown> = Promise.resolve();
+
+/**
+ * Dev only: makes `names` the layer stack of the running game, with no reload. It takes the path
+ * of a hot update: the watchers of every id whose value changed run again. Returns the stack it
+ * replaced, and the changed ids that no watcher can apply (the caller reloads for those).
+ */
+export function setEffects(names: string[]): Promise<{ previous: string[]; unwatched: string[] }> {
+  const run = effectsQueue.then(async () => {
+    const layers = await loadEffects(names, true);
+    const previous = stackNames;
+    beginLookSwap();
+    stack = layers;
+    stackNames = [...names];
+    return { previous, unwatched: endLookSwap() };
+  });
+  effectsQueue = run.catch(() => undefined);
+  return run;
+}
+
 /** Dev only: the new layer of a loaded effect whose file changed (the look-hot plugin's accept() calls it). */
 export function swapLayer(name: string, layer: Layer): void {
   stackNames.forEach((n, i) => {
@@ -252,10 +278,10 @@ export function endLookSwap(): string[] {
   if (swap === null) return [];
   const before = swap;
   swap = null;
+  // The layers' values for an id, in order; the stack itself may have changed (setEffects).
+  const layerValues = (layers: Layer[], id: string) => layers.map((l) => l[id as Id]).filter((v) => v !== undefined);
   const changed = [...registry.keys()].filter(
-    (id) =>
-      !same(before.registry.get(id), registry.get(id)) ||
-      stack.some((l, i) => !same(before.stack[i][id as Id], l[id as Id]))
+    (id) => !same(before.registry.get(id), registry.get(id)) || !same(layerValues(before.stack, id), layerValues(stack, id))
   );
   if (changed.length === 0) return [];
   resolved.clear();

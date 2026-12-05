@@ -6,12 +6,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import sharp from 'sharp';
-import { ROOT, launch, openCase } from '../perf/lib.mjs';
+import { ROOT, launch, openCase, SCENES } from '../perf/lib.mjs';
 
 const [dist, effect] = process.argv.slice(2).filter((a) => !a.startsWith('--'));
 const flag = (n, d) => process.argv.find((a) => a.startsWith(`--${n}=`))?.split('=')[1] ?? d;
 if (!dist || !effect) throw new Error('use: node scratch/look/look.mjs <dist> <effect> [--cases=a,b] [--width=1400]');
-const cases = flag('cases', 'classic-orbit,modern-orbit,train-orbit').split(',');
+const cases = flag('cases', SCENES.map((s) => `${s}-orbit`).join(',')).split(',');
 const width = Number(flag('width', '1400'));
 
 const shot = async (browser, name, query, cam) => {

@@ -17,7 +17,8 @@ const fill = { color: 0x8a92c8, intensity: 0.3 };
 const bounce = { color: 0xffb27a, intensity: 0.36 };
 
 export default {
-  'light.classic': { key: sun, hemi, fill, bounce },
+  // The walker's sky: a warm haze, not the day beige (modern and train extend classic, so they take it too).
+  'light.classic': { key: sun, hemi, fill, bounce, sky: { day: 0xb08562 } },
   'light.modern': { key: sun, hemi, fill, bounce },
   'light.train': { key: sun, hemi, fill },
   'light.environment': {
@@ -27,8 +28,7 @@ export default {
   },
   // Evening light is lower; the exposure lifts it back so the image is dimmer than day, not murky.
   'light.exposure': 1.14,
-  // The walker's sky and the orbit's tabletop: a warm haze, not the day beige.
-  'light.sky': { day: 0xb08562 },
+  // The orbit's tabletop: a warm haze, like the sky.
   'table.top': { day: { lit: 0xc4a07c, shade: 0x6e5c52, deep: 0x2a2018 } },
 
   // Plant kinds: deciduous leaves turn, the meadow dries to olive gold, evergreens stay.

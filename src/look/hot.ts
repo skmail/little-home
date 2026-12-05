@@ -3,7 +3,7 @@
 // that module. Here the update is bracketed: layer.ts compares the entries before and after and
 // rebuilds only what read a changed one. Callers sit inside `if (import.meta.hot)`, so a build
 // drops this module.
-import { beginLookSwap, endLookSwap, look, watchLook } from './layer';
+import { beginLookSwap, endLookSwap, look, setEffects, watchLook } from './layer';
 import { pbr } from './atlas/pbr';
 import { refillPBRSet, type RawPBRCollection } from '../scene/pbrMaterialForge';
 import { drawTexture, refillTexture, TEXTURE_PARTS, type ProceduralTextureSet } from '../scene/textures';
@@ -44,4 +44,30 @@ export function watchTextures(set: ProceduralTextureSet): void {
       }
     );
   }
+}
+
+/** The page URL with `names` as ?effect= (none: no parameter). */
+export function effectUrl(names: string[]): string {
+  const params = new URLSearchParams(location.search);
+  if (names.length) params.set('effect', names.join(','));
+  else params.delete('effect');
+  const query = params.toString();
+  return `${location.pathname}${query ? `?${query}` : ''}${location.hash}`;
+}
+
+/**
+ * Makes `names` the effect stack of the running game with no reload, keeps ?effect= in the URL (a
+ * reload keeps the look) and tells the effect picker ('look:effects' event). Returns the stack it
+ * replaced. When an id it changes has no watcher, it puts that stack back and returns the ids in
+ * `unwatched`: only a reload can show the look.
+ */
+export async function showEffects(names: string[]): Promise<{ previous: string[]; unwatched: string[] }> {
+  const r = await setEffects(names);
+  if (r.unwatched.length > 0) {
+    await setEffects(r.previous);
+    return r;
+  }
+  history.replaceState(history.state, '', effectUrl(names));
+  window.dispatchEvent(new CustomEvent('look:effects', { detail: names }));
+  return r;
 }

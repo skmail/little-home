@@ -189,7 +189,7 @@ async function assembleBuiltScene(
   installLightingSlot(scene);
   // The light rig: atlas entries (src/look/atlas/light.ts), the day rig of this scene.
   const L = look(`light.${variant}`);
-  scene.background = new THREE.Color(look('light.sky').day);
+  scene.background = new THREE.Color(L.sky.day);
 
   // The studio environment (light.environment), baked once into a PMREM map.
   let envRT = track(buildProceduralStudioEnvironment(renderer, look('light.environment')));
@@ -430,7 +430,6 @@ function createLightingController(parts: {
     day: look(`light.${variant}`),
     dusk: look('light.dusk'),
     night: look('light.night'),
-    sky: look('light.sky'),
     lamps: {
       village: look('light.villageLantern'),
       brazier: look('light.castleBrazier'),
@@ -470,9 +469,9 @@ function createLightingController(parts: {
     frontLantern.color.set(lamps.front.color);
     millLantern.color.set(lamps.mill.color);
     const D = r.dusk;
-    bgDay.set(r.sky.day);
-    bgDusk.set(r.sky.dusk);
-    bgNight.set(r.sky.night);
+    bgDay.set(L.sky.day);
+    bgDusk.set(L.sky.dusk);
+    bgNight.set(L.sky.night);
     keyDayCol.set(L.key.color);
     keyDuskCol.set(D.key.color);
     keyNightCol.set(N.key.color);

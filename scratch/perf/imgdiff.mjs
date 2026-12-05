@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import sharp from 'sharp';
-import { CASES, ROOT, launch, openCase } from './lib.mjs';
+import { CASES, ROOT, launch, openCase, SCENES } from './lib.mjs';
 
 const args = process.argv.slice(2);
 const flag = (n) => (args.find((a) => a.startsWith(`--${n}=`)) || '').slice(n.length + 3);
@@ -14,7 +14,7 @@ const [distA, distB] = args.filter((a) => !a.startsWith('--')).map((d) => path.r
 const only = flag('only').split(',').filter(Boolean);
 const outDir = flag('out') ? path.resolve(flag('out')) : path.join(ROOT, 'scratch/perf/imgdiff');
 fs.mkdirSync(outDir, { recursive: true });
-const caseNames = only.length ? only : ['classic-orbit', 'modern-orbit', 'train-orbit', 'classic-orbit-night', 'train-walk'];
+const caseNames = only.length ? only : [...SCENES.map((s) => `${s}-orbit`), `${SCENES[0]}-orbit-night`, `${SCENES.at(-1)}-walk`];
 
 // The start camera drifts with the auto-orbit before the probe stops it, so B reuses A's camera.
 const shot = async (browser, dist, name, cam) => {

@@ -7,9 +7,9 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { ROOT, launch, openCase } from '../perf/lib.mjs';
+import { ROOT, launch, openCase, SCENES } from '../perf/lib.mjs';
 const [a, b, only] = process.argv.slice(2);
-const cases = (only ?? 'classic-orbit,modern-orbit,train-orbit').split(',');
+const cases = only ? only.split(',') : SCENES.map((s) => `${s}-orbit`);
 const sha = (s) => crypto.createHash('sha1').update(s).digest('hex').slice(0, 12);
 const DIFF = path.join(ROOT, 'scratch/look/program_diff');
 
@@ -42,7 +42,11 @@ try {
     const onlyA = pa.filter((p) => !fb.has(full(p)));
     const onlyB = pb.filter((p) => !fa.has(full(p)));
     same &&= onlyA.length === 0 && onlyB.length === 0;
-    console.log(`${name}: A ${pa.length} programs, B ${pb.length}; differ: A ${onlyA.length}, B ${onlyB.length}`);
+    // By source text alone: a cache key renamed on purpose (say which) leaves this at 0.
+    const sa = new Set(pa.map((p) => p.src));
+    const sb = new Set(pb.map((p) => p.src));
+    const srcDiff = pa.filter((p) => !sb.has(p.src)).length + pb.filter((p) => !sa.has(p.src)).length;
+    console.log(`${name}: A ${pa.length} programs, B ${pb.length}; differ: A ${onlyA.length}, B ${onlyB.length}; by source alone: ${srcDiff}`);
     for (const p of onlyA) {
       const q = onlyB.find((x) => x.id === p.id);
       if (q) {
