@@ -21,3 +21,7 @@
 
 - Plan and progress: `docs/rocket-doors.md`.
 - Sky plan: `docs/sky.md`.
+
+## Agent workers
+
+- Rules for every worker: `docs/workers.md`.
