@@ -2,7 +2,6 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 
 import { mulberry32, smoothstep } from './noise';
-import { applyTriplanarPBR } from './triplanarPBR';
 import { createCrossedLeafGeo } from './architecture';
 import { MOUNTAIN_CENTER, type PortalFrame, type TrainTrackSystem } from './trainTrack';
 import { getTerrainHeight } from './terrain';
@@ -10,6 +9,7 @@ import { makeMountainRockFields } from './trainMountainRock';
 import { takeSculpt } from './sculptBake';
 import type { ProceduralTextureSet } from './textures';
 import { mergeIndexed, mergePart } from './mergeParts';
+import { stoneMaterial } from '../look/stone';
 
 export interface TrainMountainSystem {
   group: THREE.Group;
@@ -436,26 +436,7 @@ export function* buildTrainMountain(
   // The mesh comes from the sculpt worker when it is ready; same geometry either way.
   const mountainGeo = track(takeSculpt({ type: 'trainMountainRock' }));
 
-  const mountainMat = applyTriplanarPBR(
-    track(new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      vertexColors: true,
-      roughness: 0.90,
-      metalness: 0.04,
-      envMapIntensity: 0.32,
-    })),
-    {
-      procMode: 'rock',
-      scale: 0.95,
-      bumpStrength: 0.92,
-      pbrNormalScale: 0.88,
-      pbrGain: 1.18,
-      topMoss: 0.22,
-      mossSlope: 0.62,
-      microGrain: 0.34,
-      pbrSet: textures.pbr.naturalStone,
-    }
-  );
+  const mountainMat = track(stoneMaterial('mountain.rock', textures));
 
   const mountainMesh = new THREE.Mesh(mountainGeo, mountainMat);
   mountainMesh.name = 'sculptedCragMountain';
@@ -468,50 +449,9 @@ export function* buildTrainMountain(
   // =========================================================================
   // 2. GROUNDED CHISELED STONE PORTALS + VAULTED INTERIOR BARREL WITH DEPTH AO
   // =========================================================================
-  const portalStoneMat = applyTriplanarPBR(
-    track(new THREE.MeshStandardMaterial({
-      color: 0xd0c6b2,
-      roughness: 0.86,
-      metalness: 0.02,
-      envMapIntensity: 0.36,
-    })),
-    {
-      procMode: 'masonry',
-      scale: 2.05,
-      topScaleRatio: 0.92,
-      masonryMood: 0.24,
-      bumpStrength: 0.96,
-      pbrNormalScale: 0.94,
-      pbrGain: 1.18,
-      topMoss: 0.28,
-      mossSlope: 0.56,
-      microGrain: 0.30,
-      pbrSet: textures.pbr.stoneWall,
-      topPbrSet: textures.pbr.stoneFlagstone,
-    }
-  );
+  const portalStoneMat = track(stoneMaterial('tunnel.portal', textures));
 
-  const voussoirMat = applyTriplanarPBR(
-    track(new THREE.MeshStandardMaterial({
-      color: 0xbfb49e,
-      roughness: 0.85,
-      metalness: 0.03,
-      envMapIntensity: 0.38,
-    })),
-    {
-      procMode: 'masonry',
-      scale: 2.35,
-      masonryMood: 0.20,
-      bumpStrength: 0.88,
-      pbrNormalScale: 0.86,
-      pbrGain: 1.12,
-      topMoss: 0.20,
-      mossSlope: 0.62,
-      microGrain: 0.28,
-      pbrSet: textures.pbr.stoneWall,
-      topPbrSet: textures.pbr.stoneFlagstone,
-    }
-  );
+  const voussoirMat = track(stoneMaterial('tunnel.voussoir', textures));
 
   // Vertex-colored weathered stone vault interior (matte MeshLambertMaterial -> zero IBL/GGX overhead inside dark tunnel!)
   const tunnelLinerMat = track(new THREE.MeshLambertMaterial({

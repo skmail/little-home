@@ -3,9 +3,9 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 
 import { getRiverSample, getTerrainHeight } from './terrain';
 import { mulberry32 } from './noise';
-import { applyTriplanarPBR } from './triplanarPBR';
 import type { ProceduralTextureSet } from './textures';
 import { mergeIndexed, mergePart } from './mergeParts';
+import { stoneMaterial } from '../look/stone';
 
 export interface PortalFrame {
   pos: THREE.Vector3;
@@ -804,28 +804,7 @@ export function* buildTrainTrack(
   }));
   silverTimber(timberTrestleMat, 0.25, 2.4);
 
-  const pierStoneMat = applyTriplanarPBR(
-    track(new THREE.MeshStandardMaterial({
-      color: 0xb9b09f,
-      roughness: 0.87,
-      metalness: 0.02,
-      envMapIntensity: 0.34,
-    })),
-    {
-      procMode: 'masonry',
-      scale: 2.15,
-      topScaleRatio: 0.9,
-      masonryMood: 0.22,
-      bumpStrength: 0.95,
-      pbrNormalScale: 0.95,
-      pbrGain: 1.20,
-      topMoss: 0.14,
-      mossSlope: 0.65,
-      microGrain: 0.32,
-      pbrSet: textures.pbr.stoneWall,
-      topPbrSet: textures.pbr.stoneFlagstone,
-    }
-  );
+  const pierStoneMat = track(stoneMaterial('trestle.pier', textures));
 
   // =========================================================================
   // 3. CONTINUOUS SWEPT VIGNOLES I-BEAM STEEL RAILS + FLANGED DECK GIRDERS

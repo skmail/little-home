@@ -3,13 +3,14 @@ import * as THREE from 'three';
 import { LAYOUT } from './layout';
 import { fbm2D, mulberry32, smoothstep } from './noise';
 import { getTerrainHeight } from './terrain';
-import { applyTriplanarPBR, createFracturedRockGeo } from './triplanarPBR';
+import { createFracturedRockGeo } from './triplanarPBR';
 import type { ProceduralTextureSet } from './textures';
 import { createBotanicalIvyLeafMaterial, createBotanicalIvySprigGeo } from './botanicalIvy';
 import { type PaintCanvas, stackPaintRows, toHtmlCanvas } from './paintCanvas';
 import { takePaint } from './paintBake';
 import { ROCKET_TOTAL_HEIGHT, rocketRadiusAtY } from './rocketPaint';
 import { mergeIndexed, mergePart } from './mergeParts';
+import { stoneMaterial } from '../look/stone';
 
 export { ROCKET_TOTAL_HEIGHT, rocketRadiusAtY };
 
@@ -500,29 +501,7 @@ export function* buildRocketTower(
   );
 
   // Warm-balanced fractured charcoal-olive granite crag boulders
-  const cragRockMat = applyTriplanarPBR(
-    track(
-      new THREE.MeshStandardMaterial({
-        color: 0x848982,
-        roughness: 0.88,
-        metalness: 0.03,
-        envMapIntensity: 0.38,
-      })
-    ),
-    {
-      procMode: 'rock',
-      scale: 2.25,
-      bumpStrength: 1.08,
-      pbrNormalScale: 1.08,
-      pbrGain: 1.14,
-      topMoss: 0.22,
-      mossSlope: 0.70,
-      microGrain: 0.42,
-      groundBlend: 0.46,
-      groundBlendHeight: 0.12,
-      pbrSet: textures.pbr.naturalStone,
-    }
-  );
+  const cragRockMat = track(stoneMaterial('rocket.crag', textures));
 
   // =========================================================================
   // 2. RETRO OGIVE FUSELAGE + SUBTLE NOSE COLLAR + RIBBED THRUSTER BELL
@@ -1848,29 +1827,7 @@ export function* buildRocketTower(
   });
 
   // 8 weathered mossy fieldstone steps curving organically down from rocket engine base to meadow path!
-  const stepMat = applyTriplanarPBR(
-    track(
-      new THREE.MeshStandardMaterial({
-        color: 0xa69d8b,
-        roughness: 0.91,
-        metalness: 0.02,
-        envMapIntensity: 0.32,
-      })
-    ),
-    {
-      procMode: 'rock',
-      scale: 2.0,
-      bumpStrength: 0.92,
-      pbrNormalScale: 0.94,
-      pbrGain: 1.08,
-      topMoss: 0.22,
-      mossSlope: 0.68,
-      microGrain: 0.34,
-      groundBlend: 0.58,
-      groundBlendHeight: 0.06,
-      pbrSet: textures.pbr.naturalStone,
-    }
-  );
+  const stepMat = track(stoneMaterial('rocket.step', textures));
   // 7 worn, rounded, hand-hewn mossy fieldstone steps (some naturally cracked/split into two fitted stones!)
   // bedded organically into a mossy rocky hillside bank right up to the lowered rocket entry door!
   const makeWornStepStoneGeo = (w: number, d: number, thick: number, seed: number): THREE.BufferGeometry => {

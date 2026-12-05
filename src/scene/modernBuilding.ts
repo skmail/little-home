@@ -8,11 +8,12 @@ import type { ParticleField } from './particles';
 import type { ProceduralTextureSet } from './textures';
 import { createCrossedLeafGeo } from './architecture';
 import { buildCastleBotanicalIvy } from './botanicalIvy';
-import { applyTriplanarPBR, createFracturedRockGeo } from './triplanarPBR';
+import { createFracturedRockGeo } from './triplanarPBR';
 import { buildHouseRaven, type RavenPerch } from './raven';
 import { type PaintCanvas, toHtmlCanvas } from './paintCanvas';
 import { takePaint } from './paintBake';
 import { mergeIndexed, mergePart } from './mergeParts';
+import { stoneMaterial } from '../look/stone';
 
 export interface ModernBuildingHandle {
   group: THREE.Group;
@@ -1864,29 +1865,7 @@ export function* buildModernBuilding(
   // 8b. SCULPTED NATURAL STEPPING STONES & MOSS PEBBLES LEADING TO STONE BRIDGE
   // =========================================================================
   {
-    const stoneWalkMat = applyTriplanarPBR(
-      track(
-        new THREE.MeshStandardMaterial({
-          color: 0xa8a193,
-          roughness: 0.88,
-          metalness: 0.02,
-          envMapIntensity: 0.34,
-        })
-      ),
-      {
-        procMode: 'rock',
-        scale: 2.2,
-        bumpStrength: 0.88,
-        pbrNormalScale: 0.90,
-        pbrGain: 1.08,
-        topMoss: 0.16,
-        mossSlope: 0.72,
-        microGrain: 0.34,
-        groundBlend: 0.56,
-        groundBlendHeight: 0.05,
-        pbrSet: textures.pbr.naturalStone,
-      }
-    );
+    const stoneWalkMat = track(stoneMaterial('modern.steppingStone', textures));
 
     const makeFlagstoneGeo = (rx: number, rz: number, seed: number): THREE.BufferGeometry => {
       const pts: THREE.Vector2[] = [];

@@ -31,6 +31,7 @@ import { buildSteamTrain } from './steamTrain';
 import type { ProceduralTextureSet } from './textures';
 import { getControlMode, type SceneVariant } from './params';
 import { mergeIndexed, mergePart } from './mergeParts';
+import { stoneMaterial } from '../look/stone';
 
 export interface SmokePlumeConfig {
   origin: THREE.Vector3;
@@ -227,51 +228,9 @@ function* buildArchitectureSteps(
   const isTrain = variant === 'train';
   const isNonClassic = isModern || isTrain;
   // Substance-grade procedural fractured fieldstone masonry + ancient cracked flagstone tops!
-  const stoneMat = applyTriplanarPBR(
-    track(new THREE.MeshStandardMaterial({
-      color: 0xd8d2c6,
-      roughness: 0.85,
-      metalness: 0.02,
-      envMapIntensity: 0.36,
-    })),
-    {
-      procMode: 'masonry',
-      scale: 1.55,
-      topScaleRatio: 0.86,
-      masonryMood: 0.16,
-      bumpStrength: 0.92,
-      pbrNormalScale: 0.96,
-      pbrGain: 1.24,
-      topMoss: 0.16,
-      mossSlope: 0.62,
-      microGrain: 0.30,
-      pbrSet: textures.pbr.stoneWall,
-      topPbrSet: textures.pbr.stoneFlagstone,
-    }
-  );
+  const stoneMat = track(stoneMaterial('house.wall', textures));
 
-  const castleStoneMat = applyTriplanarPBR(
-    track(new THREE.MeshStandardMaterial({
-      color: 0xdcd8cf,
-      roughness: 0.89,
-      metalness: 0.02,
-    })),
-    {
-      procMode: 'masonry',
-      scale: 1.75,
-      topScaleRatio: 0.84,
-      masonryMood: 0.36,
-      bumpStrength: 0.90,
-      pbrNormalScale: 0.96,
-      pbrGain: 1.28,
-      topMoss: 0.42,
-      mossSlope: 0.52,
-      microGrain: 0.32,
-      mossColor: [0.16, 0.24, 0.06],
-      pbrSet: textures.pbr.stoneWall,
-      topPbrSet: textures.pbr.stoneFlagstone,
-    }
-  );
+  const castleStoneMat = track(stoneMaterial('chimney.rim', textures));
 
   const roofMat = applyTriplanarPBR(
     track(new THREE.MeshStandardMaterial({
@@ -652,27 +611,7 @@ function* buildArchitectureSteps(
   }));
 
   // Individual dressed limestone blocks, quoins, window keystones & fallen rubble (monolithic natural stone — NEVER flagstone tile grid!)
-  const trimStoneMat = applyTriplanarPBR(
-    track(new THREE.MeshStandardMaterial({
-      color: 0xe6e0d4,
-      roughness: 0.88,
-      metalness: 0.02,
-    })),
-    {
-      procMode: 'rock',
-      scale: 1.55,
-      topScaleRatio: 1.0,
-      bumpStrength: 0.90,
-      pbrNormalScale: 0.96,
-      pbrGain: 1.16,
-      topMoss: 0.14,
-      mossSlope: 0.66,
-      microGrain: 0.28,
-      groundBlend: 0.35,
-      groundBlendHeight: 0.09,
-      pbrSet: textures.pbr.naturalStone,
-    }
-  );
+  const trimStoneMat = track(stoneMaterial('village.trim', textures));
 
   // Tightly beveled individual 3D dressed limestone block (subtly chamfered edges -> snug hairline mortar joints, ZERO wide black trenches!)
   const chippedStoneGeo = (() => {
@@ -1017,30 +956,7 @@ function* buildArchitectureSteps(
   }
 
   // Shared continuous sculpted stone material: forged fractured fieldstone walls + ancient cracked flagstone tops!
-  const sculptedMasonryMat = applyTriplanarPBR(
-    track(new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      vertexColors: true,
-      roughness: 0.84,
-      metalness: 0.02,
-      envMapIntensity: 0.38,
-    })),
-    {
-      procMode: 'masonry',
-      scale: 1.75,
-      topScaleRatio: 0.86,
-      masonryMood: 0.16,
-      bumpStrength: 0.92,
-      pbrNormalScale: 0.98,
-      pbrGain: 1.30,
-      topMoss: 0.20,
-      mossSlope: 0.62,
-      microGrain: 0.30,
-      mossColor: [0.15, 0.25, 0.04],
-      pbrSet: textures.pbr.stoneWall,
-      topPbrSet: textures.pbr.stoneFlagstone,
-    }
-  );
+  const sculptedMasonryMat = track(stoneMaterial('village.sculptedWall', textures));
 
   // Helper: continuous sculpted 3D displaced-stone chimney tier with fine stacked dry-stone blocks (matches chimney reference!)
   function addStoneChimneyTier(
@@ -1111,26 +1027,7 @@ function* buildArchitectureSteps(
 
   const dummy = new THREE.Object3D();
   const pondWaterY = getTailraceWaterY(0.0);
-  const streamRockMat = applyTriplanarPBR(
-    track(new THREE.MeshStandardMaterial({
-      color: 0xbcb8ae,
-      roughness: 0.84,
-      metalness: 0.02,
-      envMapIntensity: 0.42,
-    })),
-    {
-      procMode: 'rock',
-      scale: 1.85,
-      bumpStrength: 1.05,
-      pbrNormalScale: 0.98,
-      pbrGain: 1.16,
-      topMoss: 0.34,
-      mossSlope: 0.56,
-      wetY: pondWaterY + 0.14,
-      microGrain: 0.34,
-      pbrSet: textures.pbr.naturalStone,
-    }
-  );
+  const streamRockMat = track(stoneMaterial('mill.streamRock', textures, { waterY: pondWaterY }));
   const millWaterMat = water.material;
 
   let mainHouse: THREE.Group | null = null;
@@ -2005,28 +1902,7 @@ function* buildArchitectureSteps(
   // Village courtyard detail: scattered natural weathered stepping stones (world-space monolithic stone PBR + dirt rim blend, ZERO mortar crosses!)
   const yardRng = mulberry32(3319);
   const flagstoneGeo = track(createFracturedRockGeo(0.14, 3321, 2, 0.24));
-  const steppingStoneMat = applyTriplanarPBR(
-    track(new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      roughness: 0.89,
-      metalness: 0.01,
-      envMapIntensity: 0.34,
-    })),
-    {
-      procMode: 'rock',
-      scale: 1.45,
-      topScaleRatio: 1.0,
-      bumpStrength: 0.88,
-      pbrNormalScale: 0.94,
-      pbrGain: 1.12,
-      topMoss: 0.09,
-      mossSlope: 0.68,
-      microGrain: 0.30,
-      groundBlend: 0.62,
-      groundBlendHeight: 0.052,
-      pbrSet: textures.pbr.naturalStone,
-    }
-  );
+  const steppingStoneMat = track(stoneMaterial('yard.steppingStone', textures));
   const flagstonePts: Array<[number, number, number]> = [];
   for (let i = 0; i < 28; i++) {
     const fx = -2.9 + yardRng() * 2.75;
@@ -2116,48 +1992,9 @@ function* buildArchitectureSteps(
     return deckAt(u) + 0.27 + endFlare;
   };
 
-  // Dedicated weathered river-stone bridge material:
-  // - Warm limestone palette harmonized with cottage & castle stonework (ZERO sterile cold grey!)
-  // - Chunkier authentic hand-laid stone scale (1.38 -> eliminates tiny repetitive dollhouse brick grid!)
-  // - Full GPU terrain heightfield ground-contact blending (0.92 / 0.28m) so abutments & piers melt
-  //   seamlessly into the grassy/earthy riverbanks + wet waterline darkening where stone meets the river!
-  //
-  // Stone size reads against the viewer. The orbit camera sees a miniature, where chunky stones read well.
-  // A walker is 0.5 units tall: the same stones are then as big as the walker, and the texture is magnified
-  // to a blur. Walk mode thus lays stones of about half the size (walls) and a third of the size (deck).
-  const walkerScale = getControlMode() === 'first';
-  const bridgeMasonryMat = applyTriplanarPBR(
-    track(new THREE.MeshStandardMaterial({
-      color: 0xd8d0c2,
-      vertexColors: true,
-      roughness: 0.87,
-      metalness: 0.02,
-      envMapIntensity: 0.36,
-    })),
-    {
-      procMode: 'masonry',
-      scale: walkerScale ? 2.6 : 1.38,
-      topScaleRatio: walkerScale ? 1.2 : 0.88,
-      // The joint lines wander, so the deck does not read as a ruled texture grid at walking distance.
-      jointWander: walkerScale ? 0.05 : 0.0,
-      masonryMood: 0.22,
-      // A walker sees each stone from 1 m: full bump shades it as a swollen cushion, so it is halved.
-      bumpStrength: walkerScale ? 0.48 : 0.94,
-      pbrNormalScale: walkerScale ? 0.6 : 1.0,
-      pbrGain: 1.16,
-      // The moss film tints every joint: from the orbit camera that reads as age, at walking distance
-      // as a green grid. A walker sees the moss as the 3D cushions and ivy below, on bare stone.
-      topMoss: walkerScale ? 0.0 : 0.34,
-      mossSlope: 0.56,
-      wetY: brBaseY + 0.14,
-      microGrain: 0.32,
-      mossColor: [0.16, 0.24, 0.05],
-      groundBlend: 0.92,
-      groundBlendHeight: 0.28,
-      pbrSet: textures.pbr.stoneWall,
-      topPbrSet: textures.pbr.stoneFlagstone,
-    }
-  );
+  // Stone size reads against the viewer, so walk mode lays smaller stones (stone.wetAshlarFine).
+  const bridgeUse = getControlMode() === 'first' ? 'bridge.masonryWalk' : 'bridge.masonry';
+  const bridgeMasonryMat = track(stoneMaterial(bridgeUse, textures, { waterY: brBaseY }));
 
   const bridgeGeo = track(createSculptedArchBridgeGeometry({
     span,
@@ -2346,29 +2183,7 @@ function* buildArchitectureSteps(
   yield;
 
   // Ancient fractured weathered monolithic limestone slabs for coping stones, quoins & sills (ZERO tiled mortar grid!)
-  const copingStoneMat = applyTriplanarPBR(
-    track(new THREE.MeshStandardMaterial({
-      color: 0xe2dbcc,
-      roughness: 0.87,
-      metalness: 0.02,
-      envMapIntensity: 0.34,
-    })),
-    {
-      procMode: 'rock',
-      scale: 1.50,
-      topScaleRatio: 1.0,
-      bumpStrength: 0.92,
-      pbrNormalScale: 0.98,
-      pbrGain: 1.18,
-      topMoss: 0.14,
-      mossSlope: 0.74,
-      microGrain: 0.32,
-      mossColor: [0.16, 0.23, 0.05],
-      groundBlend: 0.30,
-      groundBlendHeight: 0.08,
-      pbrSet: textures.pbr.naturalStone,
-    }
-  );
+  const copingStoneMat = track(stoneMaterial('castle.coping', textures));
   // 3 distinct sculpted 3D chiseled, beveled & physically cracked stone block templates (ZERO razor-sharp 90° cubes!)
   const stoneBlockA = track(createChiseledStoneBlockGeo({ bevel: 0.18, crack: false, chipCorner: 0, seed: 501 }));
   const stoneBlockB = track(createChiseledStoneBlockGeo({ bevel: 0.20, crack: true,  chipCorner: 1, seed: 617 }));
@@ -2914,26 +2729,7 @@ function* buildArchitectureSteps(
 
   // === 4. SHARP ANGULAR COOL-GREY GRANITE CLIFF OUTCROPS FLANKING THE GATEWAY TRAIL (detail=3 welded -> crisp & fast!) ===
   const cragGeo = track(createFracturedRockGeo(0.50, 404, 3, 0.86));
-  const cragMat = applyTriplanarPBR(
-    track(new THREE.MeshStandardMaterial({
-      color: 0xaab0b8,
-      roughness: 0.74,
-      metalness: 0.03,
-      envMapIntensity: 0.55,
-    })),
-    {
-      procMode: 'rock',
-      scale: 1.35,
-      bumpStrength: 1.20,
-      pbrNormalScale: 1.05,
-      pbrGain: 1.18,
-      topMoss: 0.44,
-      mossSlope: 0.65,
-      microGrain: 0.38,
-      mossColor: [0.13, 0.24, 0.04],
-      pbrSet: textures.pbr.naturalStone,
-    }
-  );
+  const cragMat = track(stoneMaterial('castle.crag', textures));
   // Flanking angular grey granite cliff shoulders on LEFT & RIGHT of the castle gateway path (center path cleft stays 100% open!)
   const cragSpecs: Array<[number, number, number, number, number, number, number]> = [
     // Right granite cliff shoulder (prominent faceted grey crags under right curtain wall!)
@@ -2976,27 +2772,7 @@ function* buildArchitectureSteps(
   // === 5. NATURAL HALF-BURIED GRANITE STEPPING ROCKS ALONG THE DIRT GATEWAY TRAIL ===
   // Distinct flat-topped fractured field rocks embedded snugly in the dirt slope with dirt showing cleanly between them!
   const stepRockGeo = track(createFracturedRockGeo(0.21, 913, 3, 0.36));
-  const stepRockMat = applyTriplanarPBR(
-    track(new THREE.MeshStandardMaterial({
-      color: 0xd4d0c5,
-      roughness: 0.90,
-      metalness: 0.02,
-    })),
-    {
-      procMode: 'rock',
-      scale: 2.4,
-      bumpStrength: 1.10,
-      pbrNormalScale: 0.96,
-      pbrGain: 1.16,
-      topMoss: 0.24,
-      mossSlope: 0.78,
-      microGrain: 0.38,
-      mossColor: [0.16, 0.25, 0.05],
-      groundBlend: 0.92,
-      groundBlendHeight: 0.055,
-      pbrSet: textures.pbr.naturalStone,
-    }
-  );
+  const stepRockMat = track(stoneMaterial('castle.stepRock', textures));
   castle.updateMatrixWorld(true);
   const invCastleMat = castle.matrixWorld.clone().invert();
   const stepRng = mulberry32(9137);

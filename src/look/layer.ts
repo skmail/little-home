@@ -50,7 +50,9 @@ const effectFiles = import.meta.glob<{ default: Layer }>('./effects/*.ts');
 const PREFIX = './effects/';
 
 /** The effect names, from the files in src/look/effects/. No list is kept anywhere else. */
-export const EFFECT_NAMES = Object.keys(effectFiles)
+// Pure: a worker that imports a builder for its geometry (the sculpt worker, trainTrack) then drops
+// this module and the effect files with it.
+export const EFFECT_NAMES = /* @__PURE__ */ Object.keys(effectFiles)
   .map((p) => p.slice(PREFIX.length, -'.ts'.length))
   .sort();
 
