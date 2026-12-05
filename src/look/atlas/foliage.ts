@@ -54,6 +54,11 @@ export const spruce = area<FoliageLook & Palette<{
   blue: { hue: number; sat: number };
   /** Each bough tier: hue and light centred, sat added. */
   jitter: { hue: number; sat: number; light: number };
+  /**
+   * Tier light, times the tree's light: `bottom` on the lowest tier, `top` on the highest (eased in, f²).
+   * The shadow map already darkens the low boughs, so a low `bottom` doubles it into black.
+   */
+  tierLight: { bottom: number; top: number };
   /** The leader tufts at the tip: added to the tree's hue and sat; hueJitter centred. */
   tip: { hue: number; hueJitter: number; sat: number };
 }>>()({
@@ -64,6 +69,7 @@ export const spruce = area<FoliageLook & Palette<{
       green: { hue: 0.255, sat: 0.34 },
       blue: { hue: 0.34, sat: 0.27 },
       jitter: { hue: 0.018, sat: 0.09, light: 0.028 },
+      tierLight: { bottom: 0.66, top: 1.04 },
       tip: { hue: -0.02, hueJitter: 0.015, sat: 0.05 },
     },
   }, // spruce boughs (evergreen)

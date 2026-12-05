@@ -2066,7 +2066,7 @@ function* buildVegetationSteps(
           c.setHSL(
             (isBlueSpruce ? base.hue : base.hue + hueShift * 0.45) - f * 0.022 + (rH - 0.5) * p.jitter.hue,
             base.sat + rS * p.jitter.sat,
-            light * (0.42 + f * f * 0.62) + (rL - 0.5) * p.jitter.light
+            light * (p.tierLight.bottom + f * f * (p.tierLight.top - p.tierLight.bottom)) + (rL - 0.5) * p.jitter.light
           );
         }, tree);
         pineList.push({ mat: dummy.matrix.clone(), col });
