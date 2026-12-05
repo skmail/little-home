@@ -11,6 +11,7 @@ import { WIND_UNIFORMS } from './wind';
 import { buildTrainEngineerGrandfather } from './life';
 import type { ProceduralTextureSet } from './textures';
 import { mergeIndexed, mergePart } from './mergeParts';
+import type { TrainReload } from '../dev/reloadState';
 
 export interface SteamTrainSystem {
   group: THREE.Group;
@@ -3093,6 +3094,57 @@ export function* buildSteamTrain(
     }
   }
   let tunnelSound = trackSys.isInsideTunnelU((((currentU + 0.54 / trackSys.trackLength) % 1) + 1) % 1) ? 1 : 0;
+
+  if (import.meta.hot) {
+    // Dev: a full reload puts the train back where it ran, at its speed (src/dev/reloadState.ts).
+    const reload: TrainReload = {
+      read: () => ({
+        dist: distTraveled, speed, accel, seen, held, braking, departPeeped,
+        clearFor: clearSince < 0 ? -1 : driveClock - clearSince,
+        peepIn: nextPeepAt - driveClock,
+      }),
+      write: (d) => {
+        ({ speed, accel, seen, held, braking, departPeeped } = d);
+        distTraveled = d.dist;
+        clearSince = d.clearFor < 0 ? -1 : driveClock - d.clearFor;
+        nextPeepAt = driveClock + d.peepIn;
+        currentU = ((((arcBase + distTraveled) / trackSys.trackLength) % 1) + 1) % 1;
+        // The sound counters start from the new place, so the jump plays no burst of chuffs,
+        // clacks or a whistle.
+        lastBeat = Math.floor(distTraveled / driveR / BEAT);
+        lastHalfBeat = Math.floor(distTraveled / driveR / BEAT - 0.5);
+        for (let i = 0; i < cars.length; i++) {
+          for (let k = 0; k < 2; k++) {
+            lastJoint[i * 2 + k] = Math.floor((arcBase + distTraveled - cars[i].arcOffset + (k === 0 ? 1 : -1) * cars[i].halfWheelbase) / railLen);
+          }
+        }
+        lastWhistleLap = Math.floor((arcBase + distTraveled - whistleArc) / trackSys.trackLength);
+        const stackU = (((currentU + 0.54 / trackSys.trackLength) % 1) + 1) % 1;
+        tunnelDarkness = trackSys.isInsideTunnelU(stackU) || trackSys.isInsideTunnelU(currentU) ? 1 : 0;
+        tunnelSound = trackSys.isInsideTunnelU(stackU) ? 1 : 0;
+        setHeadlamp();
+        const fromStack = stackWorld.clone();
+        const fromCyl = cylWorld.clone();
+        updateCarTransforms(currentU, distTraveled);
+        locoRoot.updateMatrixWorld(false);
+        stackTipAnchor.updateMatrixWorld(false);
+        cylSteamAnchor.updateMatrixWorld(false);
+        stackTipAnchor.getWorldPosition(stackWorld);
+        cylSteamAnchor.getWorldPosition(cylWorld);
+        // Smoke in the air moves with the engine, so no plume hangs where the train started.
+        fromStack.subVectors(stackWorld, fromStack);
+        fromCyl.subVectors(cylWorld, fromCyl);
+        for (const p of puffStates) {
+          const by = p.isCyl ? fromCyl : fromStack;
+          p.x += by.x;
+          p.y += by.y;
+          p.z += by.z;
+        }
+        syncPuffBuffers();
+      },
+    };
+    group.userData.reload = reload;
+  }
 
   return {
     group,

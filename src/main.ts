@@ -25,6 +25,7 @@ import './look/atlas';
 import { EFFECT_NAMES, effectNamesFromQuery, glsl, loadLayers, look, setLookCommit, watchLook } from './look/layer';
 import { effectUrl, installLookHotSwap, showEffects } from './look/hot';
 import { addedPasses } from './look/post';
+import { reloadState, saveReloadState, type SoundState, type TrainReload } from './dev/reloadState';
 
 // Effect layers resolve before anything is built; with no ?effect this fetches nothing.
 const effectNames = effectNamesFromQuery(window.location.search);
@@ -338,6 +339,23 @@ if (import.meta.hot) {
       lookHold = false;
     }
   });
+}
+// Dev: after a full reload the scene takes back the saved view, night and train here, before the
+// shadows and the first frame, so the lens focus and the shadows start from the restored state.
+if (import.meta.hot && !isCapture) {
+  const saved = reloadState();
+  if (saved) {
+    built.camera.position.set(...saved.camera.position);
+    built.camera.quaternion.set(...saved.camera.quaternion);
+    built.camera.fov = saved.camera.fov;
+    built.camera.updateProjectionMatrix();
+    built.camera.updateMatrixWorld(true);
+    built.setNightBlend(saved.night.blend);
+    if (built.isNightTarget() !== saved.night.toNight) built.toggleDayNight();
+    gradePass.uniforms.uNight.value = built.getNightBlend();
+    const train = built.scene.getObjectByName('steamTrain')?.userData.reload as TrainReload | undefined;
+    if (train && saved.train) train.write(saved.train);
+  }
 }
 if (!isCapture) await nextPaintFrame();
 hybridShadows.update(renderer, true);
@@ -842,6 +860,64 @@ if (!isCapture) {
         },
       })
     );
+  }
+
+  if (import.meta.hot) {
+    // Dev: a full reload comes back where the user was (src/dev/reloadState.ts). The scene took
+    // its part before the first frame; the controls and the sound take theirs here.
+    const train = built.scene.getObjectByName('steamTrain')?.userData.reload as TrainReload | undefined;
+    const soundOf = (s: SpatialAudioSystem | CozyMusicSystem | null, userMuted: boolean): SoundState =>
+      userMuted ? 'muted' : s?.isStarted() && !s.isMuted() ? 'on' : 'idle';
+    import.meta.hot.on('vite:beforeFullReload', () => {
+      const cam = built.camera;
+      const w = firstPerson?.getState();
+      saveReloadState({
+        camera: {
+          position: [cam.position.x, cam.position.y, cam.position.z],
+          quaternion: [cam.quaternion.x, cam.quaternion.y, cam.quaternion.z, cam.quaternion.w],
+          fov: cam.fov,
+        },
+        orbit: controls ? { target: [controls.target.x, controls.target.y, controls.target.z], autoOrbit } : undefined,
+        walker: w && { x: w.x, y: w.y, z: w.z, yaw: w.yaw, pitch: w.pitch },
+        night: { blend: built.getNightBlend(), toNight: built.isNightTarget() },
+        train: train?.read(),
+        sound: { audio: soundOf(spatialAudio, userExplicitMute), music: soundOf(cozyMusic, userExplicitMusicMute) },
+      });
+    });
+
+    const saved = reloadState();
+    if (saved) {
+      if (controls && saved.orbit) {
+        autoOrbit = saved.orbit.autoOrbit;
+        controls.autoRotate = autoOrbit;
+        // The controls' first update queued a damped step of auto orbit, which would drift the
+        // restored view for a second; one undamped update spends it.
+        controls.enableDamping = false;
+        controls.update();
+        controls.enableDamping = true;
+        // That update and the first one moved the camera (and clamped it against the default target).
+        built.camera.position.set(...saved.camera.position);
+        controls.target.set(...saved.orbit.target);
+        controls.update();
+      }
+      if (firstPerson && saved.walker) {
+        const p = saved.walker;
+        firstPerson.setPose(p.x, p.y, p.z, p.yaw, p.pitch);
+      }
+      userExplicitMute = saved.sound.audio === 'muted';
+      userExplicitMusicMute = saved.sound.music === 'muted';
+      if (saved.sound.audio === 'on' || saved.sound.music === 'on') {
+        // A reload drops the page's user activation: the sound comes back now where the browser
+        // lets a page start it by itself, elsewhere at the first input, as on any load. A resume
+        // the browser refuses stays pending, hence the time limit.
+        void sa.prepare().then(async () => {
+          const ctx = sa.getContext();
+          if (!ctx) return;
+          await Promise.race([ctx.resume(), new Promise((r) => setTimeout(r, 500))]);
+          if (ctx.state === 'running') ensureAudioStarted();
+        });
+      }
+    }
   }
 }
 
