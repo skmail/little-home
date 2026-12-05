@@ -38,6 +38,15 @@ await new Promise((ok, fail) => {
   server.on('exit', (c) => fail(new Error(`vite exited ${c}`)));
 });
 
+// A second dev server leaves the file to the live one (the user's).
+if (serverBefore !== null) {
+  const pid = JSON.parse(serverBefore).pid;
+  let alive = false;
+  try { process.kill(pid, 0); alive = true; } catch {}
+  const now = fs.readFileSync(SERVER_FILE, 'utf8');
+  check('a second dev server keeps server.json', !alive || now === serverBefore, alive ? `${serverBefore} -> ${now}` : 'no live server before: not tested');
+}
+
 // The MCP server, spoken to line by line in JSON-RPC.
 const mcp = spawn('node', ['tools/claude-bridge/mcp.mjs'], { cwd: ROOT, env: { ...process.env, GAME_URL: `http://localhost:${port}` }, stdio: ['pipe', 'pipe', 'inherit'] });
 let buf = '';

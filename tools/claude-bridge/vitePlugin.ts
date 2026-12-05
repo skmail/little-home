@@ -106,6 +106,19 @@ async function listSessions(root: string): Promise<Session[]> {
 
 // Only this page may drive the terminal: loopback peer, and a same-origin request (a web page on
 // another origin could otherwise post here and type into Claude).
+/** True when server.json names another process that still runs. */
+function otherServerAlive(file: string): boolean {
+  try {
+    const { pid } = JSON.parse(fs.readFileSync(file, 'utf8')) as { pid?: number };
+    if (!pid || pid === process.pid) return false;
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    // EPERM: the process runs, as another user. No file, bad JSON or ESRCH: no live server.
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
 function isTrusted(req: IncomingMessage): boolean {
   const peer = req.socket.remoteAddress ?? '';
   if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(peer)) return false;
@@ -176,12 +189,16 @@ export function claudeBridge(): Plugin {
           done(data);
         }
       });
-      // Where the MCP server finds this dev server (the port can change between runs).
+      // Where the MCP server finds this dev server (the port can change between runs). A second dev
+      // server (a test harness on its own port) leaves the file to the one already running, the
+      // one the user plays in.
       server.httpServer?.once('listening', () => {
         const addr = server.httpServer?.address();
         if (!addr || typeof addr === 'string') return;
+        const file = path.join(root, OUT_DIR, 'server.json');
+        if (otherServerAlive(file)) return;
         fs.mkdirSync(path.join(root, OUT_DIR), { recursive: true });
-        fs.writeFileSync(path.join(root, OUT_DIR, 'server.json'), JSON.stringify({ url: `http://localhost:${addr.port}`, pid: process.pid }));
+        fs.writeFileSync(file, JSON.stringify({ url: `http://localhost:${addr.port}`, pid: process.pid }));
       });
 
       server.middlewares.use('/__claude', async (req, res) => {
