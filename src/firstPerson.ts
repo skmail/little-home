@@ -4,6 +4,7 @@ import { SCENE_PARAMS, type SceneVariant } from './scene/params';
 import { WIND_UNIFORMS } from './scene/wind';
 import { WATER_ENV_UNIFORMS } from './scene/water';
 import { FoliageSprings, replaceSectionPlants } from './foliageSprings';
+import { SpruceCrownStop } from './spruceCrownStop';
 import { TRAIN_BODY, TRAIN_CAR_STRIDE, TRAIN_WALKER } from './scene/trainContact';
 import { afterNextFrame } from './frameYield';
 import { moverRootOf, walkerMoverOf } from './scene/walkerMover';
@@ -1129,6 +1130,7 @@ export function createFirstPersonController(
   let colliders = new ColliderWorld();
   for (const steps = colliders.add([scene]); !steps.next().done; );
   let foliageSensor = new FoliageSensor([scene]);
+  let crownStop = new SpruceCrownStop([scene]);
   const foliageSprings = new FoliageSprings([scene]);
   const splashSpray = new WadingSplashSystem(scene);
 
@@ -1459,8 +1461,12 @@ export function createFirstPersonController(
     const subDt = safeDt / substeps;
 
     for (let s = 0; s < substeps; s++) {
+      const startX = feetPos.x;
+      const startZ = feetPos.z;
       feetPos.x += moveX * subDt;
       feetPos.z += moveZ * subDt;
+      // The eye stops short of the spruce bough in front of it (the push cannot part that one).
+      crownStop.limit(startX, startZ, feetPos, feetPos.y + (crouch ? EYE_HEIGHT_CROUCH : EYE_HEIGHT_STAND));
 
       // Resolve walls/railing/trees/boulders/island rim, then the train (last: never left inside it)
       colliders.resolveHorizontal(feetPos, PLAYER_RADIUS, curHeight);
@@ -1760,10 +1766,12 @@ export function createFirstPersonController(
       }
       // About 1 ms each (train scene, 2,172 plants).
       const sensor = new FoliageSensor(roots);
+      const stop = new SpruceCrownStop(roots);
       const springs = new FoliageSprings([next]);
       return () => {
         colliders = world;
         foliageSensor = sensor;
+        crownStop = stop;
         replaceSectionPlants(foliageSprings, old, springs);
       };
     };
