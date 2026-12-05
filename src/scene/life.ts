@@ -3825,6 +3825,9 @@ export function buildLifeAndAtmosphere(
       birdInst.setMatrixAt(i, bMat4);
     }
     birdInst.instanceMatrix.needsUpdate = true;
+    // The picker's raycast tests three's stored bounds first, made once at the first pick: drop them
+    // so a pick (also while paused) tests where the birds are now.
+    birdInst.boundingSphere = null;
   }
   updateBirds(0);
 
@@ -3970,6 +3973,9 @@ export function buildLifeAndAtmosphere(
       bflyInst.setMatrixAt(i, bMat4);
     }
     bflyInst.instanceMatrix.needsUpdate = true;
+    // The picker's raycast tests three's stored bounds first, made once at the first pick: drop them
+    // so a pick (also while paused) tests where the butterflies are now.
+    bflyInst.boundingSphere = null;
   }
   updateButterflies(0);
 
@@ -4107,6 +4113,9 @@ export function buildLifeAndAtmosphere(
       dflyInst.setMatrixAt(i, bMat4);
     }
     dflyInst.instanceMatrix.needsUpdate = true;
+    // The picker's raycast tests three's stored bounds first, made once at the first pick: drop them
+    // so a pick (also while paused) tests where the dragonflies are now.
+    dflyInst.boundingSphere = null;
   }
   updateDragonflies(0);
 
