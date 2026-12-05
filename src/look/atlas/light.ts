@@ -154,6 +154,27 @@ export const lamps = area<Lamp>()({
   'light.millLantern': { color: 0xff983b, intensity: 0.0, distance: 4.4, night: { intensity: 1.85, distance: 0.0 } },
   // The courtyard hearth's spill (architecture.ts): whisper-soft by day, so the villager never glows.
   'light.hearthGlow': { color: 0xffa442, intensity: 0.04, distance: 3.2, night: { intensity: 2.35, distance: 2.4 } },
+  // The rocket tower's two door sconces (dark by day) and its two lit path bollards.
+  'light.rocketSconce': { color: 0xffa448, intensity: 0.0, distance: 2.8, night: { intensity: 0.62, distance: 0.0 } },
+  'light.rocketSconceLow': { extends: 'light.rocketSconce', distance: 2.6, night: { intensity: 0.54 } },
+  'light.bollard': { color: 0xffa642, intensity: 0.22, distance: 2.2, night: { intensity: 2.4, distance: 2.2 } },
+  // The modern house's ceiling spots: the lounge, the right wing and the entry soffit.
+  'light.modernLounge': { color: 0xffe4c4, intensity: 0.32, distance: 4.6, night: { intensity: 2.05, distance: 2.4 } },
+  'light.modernWing': { color: 0xffe6c8, intensity: 0.3, distance: 4.2, night: { intensity: 1.75, distance: 2.0 } },
+  'light.modernFoyer': { color: 0xffe0bc, intensity: 0.24, distance: 4.2, night: { intensity: 1.65, distance: 2.2 } },
+});
+
+/** The locomotive's headlamp: dark by day, lit at night and in a tunnel (`tunnel`: its level there). */
+export interface Headlamp {
+  color: number;
+  intensity: number;
+  distance: number;
+  night: number;
+  tunnel: number;
+}
+
+export const headlamp = area<Headlamp>()({
+  'light.trainHeadlamp': { color: 0xffcb78, intensity: 0.0, distance: 4.4, night: 2.6, tunnel: 1.85 },
 });
 
 export type LampId = keyof typeof lamps;

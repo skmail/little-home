@@ -15,6 +15,8 @@ import { takePaint } from './paintBake';
 import { mergeIndexed, mergePart } from './mergeParts';
 import { PlantColors } from './plantColors';
 import { lambertMaterial, standardMaterial, triplanarMaterial } from '../look/material';
+import { glowMaterial, lampLight } from '../look/glow';
+import type { LampId } from '../look/atlas/light';
 
 export interface ModernBuildingHandle {
   group: THREE.Group;
@@ -555,14 +557,8 @@ export function* buildModernBuilding(
   );
 
   // Recessed warm-white 2900K architectural ceiling downlight discs & linear cove LED strips
-  const downlightMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0xfff6e8,
-      emissive: new THREE.Color(0xffe2be),
-      emissiveIntensity: 1.55,
-      roughness: 0.24,
-    })
-  );
+  const downlight = glowMaterial('glow.downlight');
+  const downlightMat = track(downlight.material);
 
   // Architectural tinted reflective glazing (clear view into clean minimalist interiors + crisp sky reflection!)
   const glassMat = track(
@@ -1793,25 +1789,23 @@ export function* buildModernBuilding(
     tx: number,
     ty: number,
     tz: number,
-    color: number,
-    baseInt: number,
-    dist: number,
+    lamp: LampId,
     angle: number
-  ): THREE.SpotLight => {
-    const sp = new THREE.SpotLight(color, baseInt, dist, angle, 0.94, 1.7);
+  ) => {
+    const sp = new THREE.SpotLight(0xffffff, 0, 0, angle, 0.94, 1.7); // colour, level and reach: the lamp entry
     sp.position.set(px, py, pz);
     sp.target.position.set(tx, ty, tz);
     group.add(sp);
     group.add(sp.target);
-    return sp;
+    return lampLight(lamp, sp);
   };
 
   // Level-2 recessed ceiling wash aimed softly down onto the oak lounge & wrap-around terrace (2900K soft warm white!)
-  const livingLight = addArchDownSpot(-0.98, 2.38, -0.25, -0.98, 1.52, 0.25, 0xffe4c4, 0.32, 4.6, 1.12);
+  const livingLight = addArchDownSpot(-0.98, 2.38, -0.25, -0.98, 1.52, 0.25, 'light.modernLounge', 1.12);
   // Right-wing ceiling wash aimed down onto oak floor & balcony deck (never blasting sideways into balustrade glass!)
-  const rightWingLight = addArchDownSpot(1.80, 2.54, 1.10, 1.80, 1.70, 1.72, 0xffe6c8, 0.30, 4.2, 1.05);
+  const rightWingLight = addArchDownSpot(1.80, 2.54, 1.10, 1.80, 1.70, 1.72, 'light.modernWing', 1.05);
   // Entry soffit architectural downlight aimed gently down across the walnut pivot door & single concrete step
-  const foyerLight = addArchDownSpot(0.76, 1.38, 1.06, 0.76, 0.05, 1.65, 0xffe0bc, 0.24, 4.2, 0.96);
+  const foyerLight = addArchDownSpot(0.76, 1.38, 1.06, 0.76, 0.05, 1.65, 'light.modernFoyer', 0.96);
 
   yield;
 
@@ -1936,18 +1930,15 @@ export function* buildModernBuilding(
       interiorWoodMat.emissiveIntensity = 0.36 + nightE * 0.44;
       interiorWallMat.emissiveIntensity = 0.44 + nightE * 0.44;
       lowerInteriorMat.emissiveIntensity = 0.12 + nightE * 0.38;
-      downlightMat.emissiveIntensity = 1.55 + nightE * 1.35;
-      livingLight.intensity = 0.32 + nightE * 2.05;
-      livingLight.distance = 4.6 + nightE * 2.4;
-      rightWingLight.intensity = 0.30 + nightE * 1.75;
-      rightWingLight.distance = 4.2 + nightE * 2.0;
-      foyerLight.intensity = 0.24 + nightE * 1.65;
-      foyerLight.distance = 4.2 + nightE * 2.2;
+      downlight.setNight(nightE);
+      livingLight(nightE);
+      rightWingLight(nightE);
+      foyerLight(nightE);
     },
     update: (time: number, dt: number) => {
       const breathe = 1.0 + Math.sin(time * 1.6) * 0.012;
-      livingLight.intensity = (0.32 + nightAmt * 2.05) * breathe;
-      rightWingLight.intensity = (0.30 + nightAmt * 1.75) * breathe;
+      livingLight(nightAmt, breathe);
+      rightWingLight(nightAmt, breathe);
       houseRaven.update(time, dt);
     },
   };

@@ -6,8 +6,8 @@ import { createFracturedRockGeo } from './triplanarPBR';
 import { triplanarMaterial } from '../look/material';
 import type { ProceduralTextureSet } from './textures';
 import { HEADRACE, HEADRACE_HALF_WIDTH, LAYOUT } from './layout';
-import { WATER_ENV_UNIFORMS, glslNumber, glslRgb, type WaterMaterial } from './water';
-import { look, watchLook } from '../look/layer';
+import { WATER_ENV_UNIFORMS, glslNumber, glslRgb, watchFragment, type WaterMaterial } from './water';
+import { look } from '../look/layer';
 import type { WaterBoilLook, WaterCurtainLook, WaterCutawayLook, WaterSprayLook } from '../look/atlas/water';
 import type { ParticleField } from './particles';
 
@@ -39,17 +39,6 @@ interface WaterSurface {
   prog: number; // 0 above the lip .. 1 at the foot and below it
   pile: number; // 1 at the foot of a fall, fading over PILE_RUN downstream
   slope: number;
-}
-
-/** Dev: a changed look entry gives `mat` new fragment text (one program compiles again). */
-function watchFragment(mat: THREE.ShaderMaterial, text: () => string): void {
-  if (import.meta.hot) {
-    watchLook(text, (t) => {
-      mat.dispose(); // releases the old program
-      mat.fragmentShader = t;
-      mat.needsUpdate = true;
-    });
-  }
 }
 
 function waterSurface(x: number, z: number): WaterSurface {

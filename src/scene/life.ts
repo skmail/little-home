@@ -2,6 +2,9 @@ import * as THREE from 'three';
 
 import { getTerrainHeight } from './terrain';
 import { standardMaterial } from '../look/material';
+import { look } from '../look/layer';
+import type { SmokeLook } from '../look/atlas/glow';
+import { glslRgb, watchFragment } from './water';
 import { WIND_UNIFORMS } from './wind';
 import { hexToLinearRGB } from './lifeSculpt';
 import { takeSculpt } from './sculptBake';
@@ -3159,6 +3162,114 @@ export function buildLifeAndAtmosphere(
     uWindStrength: WIND_UNIFORMS.uWindStrength,
   };
 
+  const smokeFragment = (w: SmokeLook) => /* glsl */ `
+      uniform float uTime;
+      uniform vec3 uSunDir;
+
+      varying vec2 vUv;
+      varying float vAge;
+      varying float vSeed;
+      varying float vAlpha;
+      varying vec3 vRight;
+      varying vec3 vUp;
+      varying vec3 vViewDir;
+
+      float hash21(vec2 p) {
+        p = fract(p * vec2(123.34, 456.21));
+        p += dot(p, p + 45.32);
+        return fract(p.x * p.y);
+      }
+
+      float vnoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        float a = hash21(i);
+        float b = hash21(i + vec2(1.0, 0.0));
+        float c = hash21(i + vec2(0.0, 1.0));
+        float d = hash21(i + vec2(1.0, 1.0));
+        return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+      }
+
+      float fbm(vec2 p) {
+        float v = 0.0;
+        float a = 0.52;
+        mat2 m = mat2(0.80, -0.60, 0.60, 0.80);
+        for (int i = 0; i < 4; i++) {
+          v += a * vnoise(p);
+          p = m * p * 2.05 + vec2(1.7, 3.1);
+          a *= 0.50;
+        }
+        return v;
+      }
+
+      void main() {
+        float r2 = dot(vUv, vUv);
+        if (r2 >= 1.0) discard;
+        float r = sqrt(r2);
+
+        // Crisp wispy cloud-lobe silhouette + progressive curl shredding as smoke rises and disperses!
+        float radial = pow(clamp(1.0 - r, 0.0, 1.0), 1.35);
+        float erode = mix(0.20, 0.54, smoothstep(0.08, 0.90, vAge));
+        // Exact early exits: fbm() < 1, so rawDensity below stays under these bounds, and smoothstep
+        // is monotonic, so alpha stays under smoothstep(bound) * vAlpha. Under 0.005 the pixel is
+        // discarded further down anyway; testing the bound first skips the noise on the puffs' outer
+        // rings (measured 2026-12-04: the smoke cost 1.66 ms a frame in the classic walk view).
+        if (smoothstep(erode, erode + 0.36, radial * 1.70) * vAlpha < 0.005) discard;
+
+        // Domain-warped internal churning curl turbulence (evolves continuously as puff rises!)
+        vec2 seedOff = vec2(fract(vSeed * 0.37) * 17.3, fract(vSeed * 0.73) * 19.7);
+        vec2 p = vUv * 2.45 + seedOff - vec2(0.0, vAge * 2.15 + uTime * 0.16);
+
+        vec2 warp = vec2(
+          fbm(p * 1.25 + vec2(2.3, 1.1)),
+          fbm(p * 1.25 + vec2(6.7, 4.9))
+        ) - 0.5;
+
+        float turb = fbm(p + warp * (1.15 + vAge * 1.05));
+        if (smoothstep(erode, erode + 0.36, radial * (0.30 + 1.08 * turb) + radial * 0.32) * vAlpha < 0.005) discard;
+        float fineWisp = fbm(p * 2.75 - warp * 1.35);
+
+        float rawDensity = radial * (0.30 + 1.08 * turb) + radial * 0.32 * fineWisp;
+        float density = smoothstep(erode, erode + 0.36, rawDensity);
+
+        float alpha = density * vAlpha;
+        if (alpha < 0.005) discard;
+
+        // Analytic pseudo-3D volumetric puff normal from spherical volume + crisp FBM cloud-lobe gradient!
+        float eps = 0.10;
+        float tX = fbm(p + vec2(eps, 0.0) + warp * (1.15 + vAge * 1.05));
+        float tY = fbm(p + vec2(0.0, eps) + warp * (1.15 + vAge * 1.05));
+        vec2 grad = vec2(turb - tX, turb - tY) * 5.2;
+
+        float zBulge = sqrt(max(0.02, 1.0 - r2));
+        vec3 nLocal = normalize(vec3(vUv.x * 0.68 + grad.x, vUv.y * 0.68 + grad.y, zBulge));
+        vec3 N = normalize(vRight * nLocal.x + vUp * nLocal.y + vViewDir * nLocal.z);
+
+        // Physical volumetric wrap-lighting + Beer-like internal core shading + sunlit golden silver-lining!
+        float ndl = dot(N, uSunDir);
+        float wrapLight = clamp(ndl * 0.64 + 0.44, 0.0, 1.0);
+        // Denser core shadow vs luminous translucent wispy tendrils
+        float thicknessAO = mix(1.04, 0.68, density * (1.0 - vAge * 0.38));
+        float rimScatter = pow(1.0 - max(0.0, dot(N, vViewDir)), 2.0) * clamp(ndl * 0.55 + 0.65, 0.0, 1.0);
+        float forwardScatter = pow(clamp(dot(-vViewDir, uSunDir) * 0.5 + 0.5, 0.0, 1.0), 2.4) * (1.0 - density * 0.65);
+
+        // Authentic woodsmoke palette (linear): delicate cool blue-ash shadow belly -> warm sunlit cream highlights!
+        vec3 shadowCol = ${glslRgb(w.shadow)};
+        vec3 litCol    = ${glslRgb(w.lit)};
+        vec3 rimCol    = ${glslRgb(w.rim)};
+
+        vec3 col = mix(shadowCol, litCol, smoothstep(0.08, 0.90, wrapLight) * thicknessAO);
+        col += rimCol * (rimScatter * 0.34 + forwardScatter * 0.16);
+
+        // Subtle warm cozy ember-glow reflection inside the lowest smoke wisps emerging from the flue
+        float hearthWarm = (1.0 - smoothstep(0.0, 0.16, vAge)) * 0.14;
+        col += ${glslRgb(w.ember)} * hearthWarm;
+
+        gl_FragColor = vec4(col, alpha);
+      }
+    `;
+
   const smokeMat = track(new THREE.ShaderMaterial({
     uniforms: smokeUniforms,
     transparent: true,
@@ -3263,114 +3374,9 @@ export function buildLifeAndAtmosphere(
         gl_Position = projectionMatrix * viewMatrix * vec4(worldPos, 1.0);
       }
     `,
-    fragmentShader: /* glsl */ `
-      uniform float uTime;
-      uniform vec3 uSunDir;
-
-      varying vec2 vUv;
-      varying float vAge;
-      varying float vSeed;
-      varying float vAlpha;
-      varying vec3 vRight;
-      varying vec3 vUp;
-      varying vec3 vViewDir;
-
-      float hash21(vec2 p) {
-        p = fract(p * vec2(123.34, 456.21));
-        p += dot(p, p + 45.32);
-        return fract(p.x * p.y);
-      }
-
-      float vnoise(vec2 p) {
-        vec2 i = floor(p);
-        vec2 f = fract(p);
-        f = f * f * (3.0 - 2.0 * f);
-        float a = hash21(i);
-        float b = hash21(i + vec2(1.0, 0.0));
-        float c = hash21(i + vec2(0.0, 1.0));
-        float d = hash21(i + vec2(1.0, 1.0));
-        return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
-      }
-
-      float fbm(vec2 p) {
-        float v = 0.0;
-        float a = 0.52;
-        mat2 m = mat2(0.80, -0.60, 0.60, 0.80);
-        for (int i = 0; i < 4; i++) {
-          v += a * vnoise(p);
-          p = m * p * 2.05 + vec2(1.7, 3.1);
-          a *= 0.50;
-        }
-        return v;
-      }
-
-      void main() {
-        float r2 = dot(vUv, vUv);
-        if (r2 >= 1.0) discard;
-        float r = sqrt(r2);
-
-        // Crisp wispy cloud-lobe silhouette + progressive curl shredding as smoke rises and disperses!
-        float radial = pow(clamp(1.0 - r, 0.0, 1.0), 1.35);
-        float erode = mix(0.20, 0.54, smoothstep(0.08, 0.90, vAge));
-        // Exact early exits: fbm() < 1, so rawDensity below stays under these bounds, and smoothstep
-        // is monotonic, so alpha stays under smoothstep(bound) * vAlpha. Under 0.005 the pixel is
-        // discarded further down anyway; testing the bound first skips the noise on the puffs' outer
-        // rings (measured 2026-12-04: the smoke cost 1.66 ms a frame in the classic walk view).
-        if (smoothstep(erode, erode + 0.36, radial * 1.70) * vAlpha < 0.005) discard;
-
-        // Domain-warped internal churning curl turbulence (evolves continuously as puff rises!)
-        vec2 seedOff = vec2(fract(vSeed * 0.37) * 17.3, fract(vSeed * 0.73) * 19.7);
-        vec2 p = vUv * 2.45 + seedOff - vec2(0.0, vAge * 2.15 + uTime * 0.16);
-
-        vec2 warp = vec2(
-          fbm(p * 1.25 + vec2(2.3, 1.1)),
-          fbm(p * 1.25 + vec2(6.7, 4.9))
-        ) - 0.5;
-
-        float turb = fbm(p + warp * (1.15 + vAge * 1.05));
-        if (smoothstep(erode, erode + 0.36, radial * (0.30 + 1.08 * turb) + radial * 0.32) * vAlpha < 0.005) discard;
-        float fineWisp = fbm(p * 2.75 - warp * 1.35);
-
-        float rawDensity = radial * (0.30 + 1.08 * turb) + radial * 0.32 * fineWisp;
-        float density = smoothstep(erode, erode + 0.36, rawDensity);
-
-        float alpha = density * vAlpha;
-        if (alpha < 0.005) discard;
-
-        // Analytic pseudo-3D volumetric puff normal from spherical volume + crisp FBM cloud-lobe gradient!
-        float eps = 0.10;
-        float tX = fbm(p + vec2(eps, 0.0) + warp * (1.15 + vAge * 1.05));
-        float tY = fbm(p + vec2(0.0, eps) + warp * (1.15 + vAge * 1.05));
-        vec2 grad = vec2(turb - tX, turb - tY) * 5.2;
-
-        float zBulge = sqrt(max(0.02, 1.0 - r2));
-        vec3 nLocal = normalize(vec3(vUv.x * 0.68 + grad.x, vUv.y * 0.68 + grad.y, zBulge));
-        vec3 N = normalize(vRight * nLocal.x + vUp * nLocal.y + vViewDir * nLocal.z);
-
-        // Physical volumetric wrap-lighting + Beer-like internal core shading + sunlit golden silver-lining!
-        float ndl = dot(N, uSunDir);
-        float wrapLight = clamp(ndl * 0.64 + 0.44, 0.0, 1.0);
-        // Denser core shadow vs luminous translucent wispy tendrils
-        float thicknessAO = mix(1.04, 0.68, density * (1.0 - vAge * 0.38));
-        float rimScatter = pow(1.0 - max(0.0, dot(N, vViewDir)), 2.0) * clamp(ndl * 0.55 + 0.65, 0.0, 1.0);
-        float forwardScatter = pow(clamp(dot(-vViewDir, uSunDir) * 0.5 + 0.5, 0.0, 1.0), 2.4) * (1.0 - density * 0.65);
-
-        // Authentic woodsmoke palette (linear): delicate cool blue-ash shadow belly -> warm sunlit cream highlights!
-        vec3 shadowCol = vec3(0.22, 0.26, 0.32);
-        vec3 litCol    = vec3(0.96, 0.91, 0.83);
-        vec3 rimCol    = vec3(1.18, 1.08, 0.90);
-
-        vec3 col = mix(shadowCol, litCol, smoothstep(0.08, 0.90, wrapLight) * thicknessAO);
-        col += rimCol * (rimScatter * 0.34 + forwardScatter * 0.16);
-
-        // Subtle warm cozy ember-glow reflection inside the lowest smoke wisps emerging from the flue
-        float hearthWarm = (1.0 - smoothstep(0.0, 0.16, vAge)) * 0.14;
-        col += vec3(0.48, 0.25, 0.09) * hearthWarm;
-
-        gl_FragColor = vec4(col, alpha);
-      }
-    `,
+    fragmentShader: smokeFragment(look('smoke.chimney')),
   }));
+  watchFragment(smokeMat, () => smokeFragment(look('smoke.chimney')));
 
   if (puffCount > 0) {
     const smokeMesh = new THREE.Mesh(smokeGeo, smokeMat);

@@ -53,6 +53,17 @@ export function glslNumber(n: number): string {
   return Number.isInteger(n) ? n.toFixed(1) : n.toFixed(Math.max(2, (String(n).split('.')[1] ?? '').length));
 }
 
+/** Dev: a changed look entry gives `mat` new fragment text (one program compiles again). */
+export function watchFragment(mat: THREE.ShaderMaterial, text: () => string): void {
+  if (import.meta.hot) {
+    watchLook(text, (t) => {
+      mat.dispose(); // releases the old program
+      mat.fragmentShader = t;
+      mat.needsUpdate = true;
+    });
+  }
+}
+
 export interface WaterMaterial {
   material: THREE.MeshStandardMaterial;
   setTime: (t: number) => void;

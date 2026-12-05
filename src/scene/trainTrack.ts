@@ -5,6 +5,9 @@ import { getRiverSample, getTerrainHeight } from './terrain';
 import { mulberry32 } from './noise';
 import type { ProceduralTextureSet } from './textures';
 import { mergeIndexed, mergePart } from './mergeParts';
+import { glslRgb } from './water';
+import { look, watchLook } from '../look/layer';
+import type { RailLook } from '../look/atlas/metal';
 import { lambertMaterial, standardMaterial, tinted, triplanarMaterial, watchTints, type Tinted } from '../look/material';
 
 export interface PortalFrame {
@@ -443,8 +446,10 @@ function ageSleeperMaterial(mat: THREE.MeshLambertMaterial, halfGauge: number, g
  * The swept rail geometry has flat per-face normals in track space, so the head top is the only
  * face that points straight up; the foot's top slopes (n.y ~0.96) and stays rusty.
  */
-function ageRailMaterial(mat: THREE.MeshLambertMaterial): void {
-  mat.customProgramCacheKey = () => 'railAge';
+function ageRailMaterial(mat: THREE.MeshLambertMaterial, r: RailLook): void {
+  const rust = glslRgb(r.rust);
+  const head = glslRgb(r.head);
+  mat.customProgramCacheKey = () => `railAge${rust}${head}`;
   mat.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>
@@ -464,8 +469,8 @@ function ageRailMaterial(mat: THREE.MeshLambertMaterial): void {
           vec3 p = vRailP;
           float m = slpNoise(p * 9.0) * 0.6 + slpNoise(p * 31.0) * 0.4;
           // Dark iron sides with only a hint of rust; the worn head is the brightest line on the track.
-          vec3 rust = vec3(0.034, 0.029, 0.026) * (0.8 + 0.45 * m);
-          vec3 steel = vec3(0.150, 0.152, 0.158) * (0.92 + 0.16 * slpNoise(p * 60.0));
+          vec3 rust = ${rust} * (0.8 + 0.45 * m);
+          vec3 steel = ${head} * (0.92 + 0.16 * slpNoise(p * 60.0));
           diffuseColor.rgb = mix(rust, steel, run);
         }`);
   };
@@ -761,7 +766,16 @@ export function* buildTrainTrack(
   // 2. PROCEDURAL MATERIALS (Burnished Steel Rails, Sunlit Oak & Riveted Iron!)
   // =========================================================================
   const railSteelMat = track(new THREE.MeshLambertMaterial());
-  ageRailMaterial(railSteelMat);
+  ageRailMaterial(railSteelMat, look('metal.railSteel'));
+  if (import.meta.hot) {
+    watchLook(
+      () => look('metal.railSteel'),
+      (r) => {
+        ageRailMaterial(railSteelMat, r);
+        railSteelMat.needsUpdate = true;
+      },
+    );
+  }
 
   const tiePlateIronMat = track(lambertMaterial('trestle.iron'));
   ageIronLatticeMaterial(tiePlateIronMat, true);
@@ -2243,11 +2257,7 @@ export function* buildTrainTrack(
     };
 
     // Natural pale braided hemp/sisal baling twine (contrasts cleanly without looking like dark brown worms!)
-    const twineMat = track(new THREE.MeshLambertMaterial({
-      color: 0xb6955c,
-      bumpMap: hayBumpTex,
-      bumpScale: 0.015,
-    }));
+    const twineMat = track(lambertMaterial('hayBale.twine', { bumpMap: hayBumpTex }));
 
     const bw = 0.44, bh = 0.23, bd = 0.29;
     // Shared exact deformation function so BOTH the welded rounded bale mesh AND the baling-twine loops match 1:1!

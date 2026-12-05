@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { lambertMaterial, standardMaterial, tinted, watchTints, type Tinted } from '../look/material';
+import { glowMaterial } from '../look/glow';
+import { look, watchLook } from '../look/layer';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 
 import { RAIL_TOP_OFFSET, TRACK_DECK, TRACK_GAUGE, type TrainTrackSystem } from './trainTrack';
@@ -1599,29 +1601,13 @@ export function* buildSteamTrain(
   ]);
 
   // Matte brushed tarred-canvas roof stays its own textured MeshLambertMaterial
-  const roofCanvasMat = track(new THREE.MeshLambertMaterial({
-    color: 0xb6a896,
-    map: roofPBR.map,
-  }));
+  const roofCanvasMat = track(lambertMaterial('train.roof', { map: roofPBR.map }));
 
-  const windowGlassMat = track(new THREE.MeshStandardMaterial({
-    color: 0x243138,
-    emissive: new THREE.Color(0xffb454),
-    emissiveIntensity: 0.10,
-    roughness: 0.12,
-    metalness: 0.36,
-    transparent: true,
-    opacity: 0.52,
-    envMapIntensity: 1.40,
-  }));
+  const windowGlass = glowMaterial('glow.coachWindow', { transparent: true });
+  const windowGlassMat = track(windowGlass.material);
 
-  const interiorLampMat = track(new THREE.MeshStandardMaterial({
-    color: 0x5c4a36,
-    emissive: new THREE.Color(0xffae42),
-    emissiveIntensity: 0.14,
-    roughness: 0.22,
-    metalness: 0.18,
-  }));
+  const interiorLamp = glowMaterial('glow.coachLamp');
+  const interiorLampMat = track(interiorLamp.material);
 
   const fireboxMat = track(new THREE.MeshStandardMaterial({
     color: 0xff6a1a,
@@ -1630,19 +1616,11 @@ export function* buildSteamTrain(
     roughness: 0.35,
   }));
 
-  const headlampMat = track(new THREE.MeshStandardMaterial({
-    color: 0xfff2ce,
-    emissive: new THREE.Color(0xffcc66),
-    emissiveIntensity: 0.85,
-    roughness: 0.12,
-  }));
+  const headlampGlass = glowMaterial('glow.trainHeadlamp');
+  const headlampMat = track(headlampGlass.material);
 
-  const tailLampMat = track(new THREE.MeshStandardMaterial({
-    color: 0xd42c22,
-    emissive: new THREE.Color(0xff3422),
-    emissiveIntensity: 0.55,
-    roughness: 0.22,
-  }));
+  const tailLamp = glowMaterial('glow.trainTailLamp');
+  const tailLampMat = track(tailLamp.material);
 
   // SOFTLY BEVELED SHARED PRIMITIVES (segments=1 -> 108 tris) + crisp unitBox (12 tris) for tiny <2cm trim & interior parts!
   const softBox = track(new RoundedBoxGeometry(1, 1, 1, 1, 0.12));
@@ -2075,7 +2053,23 @@ export function* buildSteamTrain(
 
   // Sculpted Arched Victorian Oil Headlamp Housing + Parabolic Brass Reflector + Scalloped Chimney + Convex Lens!
   addSculptedHeadlamp(locoBatch, smokeboxMat, brassMat, headlampMat, windowGlassMat, 0, 0.602, 0.678);
-  const headlampLight = new THREE.PointLight(0xffcb78, 0.0, 4.4, 2.0);
+  let head = look('light.trainHeadlamp');
+  const headlampLight = new THREE.PointLight(head.color, head.intensity, head.distance, 2.0);
+  // Lit at night and in a tunnel, whichever is brighter.
+  const setHeadlamp = () => {
+    headlampLight.intensity = Math.max(head.intensity + nightLevel * head.night, tunnelDarkness * head.tunnel);
+  };
+  if (import.meta.hot) {
+    watchLook(
+      () => look('light.trainHeadlamp'),
+      (h) => {
+        head = h;
+        headlampLight.color.set(h.color);
+        headlampLight.distance = h.distance;
+        setHeadlamp();
+      },
+    );
+  }
   headlampLight.position.set(0, 0.58, 0.98);
   locoRoot.add(headlampLight);
 
@@ -3104,11 +3098,11 @@ export function* buildSteamTrain(
     group,
     setNight: (nightE: number) => {
       nightLevel = nightE;
-      windowGlassMat.emissiveIntensity = 0.10 + nightE * 1.75;
-      interiorLampMat.emissiveIntensity = 0.14 + nightE * 3.8;
-      headlampMat.emissiveIntensity = 0.85 + nightE * 3.8;
-      tailLampMat.emissiveIntensity = 0.55 + nightE * 2.8;
-      headlampLight.intensity = Math.max(nightE * 2.6, tunnelDarkness * 1.85);
+      windowGlass.setNight(nightE);
+      interiorLamp.setNight(nightE);
+      headlampGlass.setNight(nightE);
+      tailLamp.setNight(nightE);
+      setHeadlamp();
       steamUniforms.uNight.value = nightE;
     },
     update: (time: number, dt: number) => {
@@ -3173,7 +3167,7 @@ export function* buildSteamTrain(
       const inTunnel = trackSys.isInsideTunnelU(stackU) || trackSys.isInsideTunnelU(currentU);
       const targetDark = inTunnel ? 1 : 0;
       tunnelDarkness += (targetDark - tunnelDarkness) * Math.min(1, clampedDt * 8.0);
-      headlampLight.intensity = Math.max(nightLevel * 2.6, tunnelDarkness * 1.85);
+      setHeadlamp();
 
       updateCarTransforms(currentU, distTraveled);
       locoRoot.updateMatrixWorld(false);

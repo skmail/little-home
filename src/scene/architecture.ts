@@ -12,7 +12,8 @@ import {
   TAILRACE,
   TAILRACE_HALF_WIDTH,
 } from './layout';
-import { addWaterAttributes, type WaterMaterial } from './water';
+import { addWaterAttributes, glslNumber, glslRgb, watchFragment, type WaterMaterial } from './water';
+import type { CottageWindowLook } from '../look/atlas/glow';
 import type { ParticleField } from './particles';
 import { createFracturedRockGeo } from './triplanarPBR';
 import {
@@ -398,42 +399,7 @@ function* buildArchitectureSteps(
   //   - Layer 1 (z = 0.34): Shadowed warm timber interior + dancing animated golden fireplace flame & glowing embers
   //   - Layer 2 (z = 0.11): Softly gathered gingham/linen cottage curtains with translucent warm fire-lit rim
   //   - Layer 3 (z = 0.00): Wavy antique crown glass, dusty leaded-pane corner shadow & glossy sky Fresnel!
-  const windowGlowUniforms = { uTime: { value: 0 }, uNight: { value: 0 } };
-  const windowGlowMat = track(new THREE.ShaderMaterial({
-    uniforms: windowGlowUniforms,
-    vertexShader: /* glsl */ `
-      varying vec2 vUv;
-      varying vec3 vWorldPos;
-      varying vec3 vWinRight;
-      varying vec3 vWinUp;
-      varying vec3 vWinNormal;
-      varying float vWinSeed;
-      void main() {
-        vUv = uv;
-        vec3 n = normal;
-        vec3 rAxis = vec3(1.0, 0.0, 0.0);
-        vec3 uAxis = vec3(0.0, 1.0, 0.0);
-        vec4 wp = vec4(position, 1.0);
-        vec3 origin = vec3(0.0);
-        #ifdef USE_INSTANCING
-          mat3 im = mat3(instanceMatrix);
-          n = im * n;
-          rAxis = im * rAxis;
-          uAxis = im * uAxis;
-          wp = instanceMatrix * wp;
-          origin = instanceMatrix[3].xyz;
-        #endif
-        mat3 mm = mat3(modelMatrix);
-        wp = modelMatrix * wp;
-        vWorldPos = wp.xyz;
-        vWinRight = normalize(mm * rAxis);
-        vWinUp = normalize(mm * uAxis);
-        vWinNormal = normalize(mm * n);
-        vWinSeed = fract(dot(origin, vec3(1.37, 2.71, 4.13)));
-        gl_Position = projectionMatrix * viewMatrix * wp;
-      }
-    `,
-    fragmentShader: /* glsl */ `
+  const windowFragment = (w: CottageWindowLook) => /* glsl */ `
       uniform float uTime;
       uniform float uNight;
       varying vec2 vUv;
@@ -485,13 +451,13 @@ function* buildArchitectureSteps(
         // Warm interior back room walls, subtle dark hearth shelf silhouette & soft amber fire bounce
         float wallGlow = exp(-length((rUv - vec2(hearthX, 0.32)) * vec2(1.45, 1.35)) * 1.85);
         float shelfMask = smoothstep(0.14, 0.10, rUv.y) * smoothstep(0.02, 0.18, abs(rUv.x - hearthX));
-        vec3 roomCol = mix(vec3(0.11, 0.045, 0.018), vec3(0.68, 0.28, 0.065), clamp(wallGlow * 1.15, 0.0, 1.0));
+        vec3 roomCol = mix(${glslRgb(w.room.dark)}, ${glslRgb(w.room.lit)}, clamp(wallGlow * 1.15, 0.0, 1.0));
         roomCol *= mix(1.0, 0.36, shelfMask);
         // Glowing orange hearth embers along bottom + bright flickering golden flame tongue!
         float embers = smoothstep(0.18, 0.02, abs(rUv.y - 0.12)) * smoothstep(0.36, 0.04, abs(rUv.x - hearthX)) * (0.65 + 0.35 * wNoise(rUv * 28.0 + tFire * 0.5));
-        roomCol += vec3(1.15, 0.38, 0.05) * embers * 0.85;
-        roomCol = mix(roomCol, vec3(1.48, 0.72, 0.16), clamp(flameTongue * 0.95, 0.0, 1.0));
-        roomCol += vec3(1.15, 0.96, 0.54) * flameCore * 0.95;
+        roomCol += ${glslRgb(w.embers)} * embers * 0.85;
+        roomCol = mix(roomCol, ${glslRgb(w.flame)}, clamp(flameTongue * 0.95, 0.0, 1.0));
+        roomCol += ${glslRgb(w.flameCore)} * flameCore * 0.95;
         roomCol *= flicker;
 
         // === LAYER 2 (z = 0.11): SOFT DRAPED LINEN/GINGHAM COTTAGE CURTAINS ===
@@ -513,9 +479,9 @@ function* buildArchitectureSteps(
         float checkX = smoothstep(0.45, 0.55, abs(fract(cUv.x * 22.0) - 0.5) * 2.0);
         float checkY = smoothstep(0.45, 0.55, abs(fract(cUv.y * 22.0) - 0.5) * 2.0);
         float gingham = 0.84 + 0.16 * (checkX * 0.5 + checkY * 0.5);
-        vec3 curtBase = vec3(0.42, 0.24, 0.14) * folds * gingham;
+        vec3 curtBase = ${glslRgb(w.curtain)} * folds * gingham;
         // Backlit hearth warmth glowing through linen curtains
-        vec3 curtLit = curtBase * (0.55 + 0.95 * wallGlow) + vec3(0.95, 0.48, 0.16) * curtRim * (0.55 + 0.55 * wallGlow);
+        vec3 curtLit = curtBase * (0.55 + 0.95 * wallGlow) + ${glslRgb(w.curtainRim)} * curtRim * (0.55 + 0.55 * wallGlow);
         vec3 interior = mix(roomCol, curtLit, curtMask * 0.90);
 
         // === LAYER 3 (z = 0.00): 4-PANE RECESSED GLASS BEVEL, DUSTY CORNERS & SKY FRESNEL ===
@@ -529,23 +495,61 @@ function* buildArchitectureSteps(
         float frostCorner = (1.0 - smoothstep(0.0, 0.22, paneEdge)) * (0.45 + 0.55 * wave2);
 
         interior *= mix(0.58, 1.0, paneAO) * mix(0.52, 1.0, casingAO);
-        interior = mix(interior, interior * 0.72 + vec3(0.32, 0.28, 0.22), frostCorner * 0.28);
+        interior = mix(interior, interior * 0.72 + ${glslRgb(w.frost)}, frostCorner * 0.28);
 
         // Physical wavy glass Schlick Fresnel catching daytime sky OR cool moonlit night sky + crisp glint
         vec3 N = normalize(Nbase + Rbase * ((wave1 - 0.5) * 0.14) + Ubase * ((wave2 - 0.5) * 0.14));
         float fresnel = 0.04 + 0.96 * pow(1.0 - max(dot(N, VtoEye), 0.0), 4.0);
-        vec3 skyRefl = mix(vec3(0.48, 0.58, 0.64), vec3(0.08, 0.14, 0.28), uNight);
+        vec3 skyRefl = mix(${glslRgb(w.sky.day)}, ${glslRgb(w.sky.night)}, uNight);
         vec3 H = normalize(VtoEye + normalize(vec3(-5.5, 10.5, 5.5)));
         float spec = pow(max(dot(N, H), 0.0), 84.0) * (0.65 + 0.55 * wave2);
 
         // Subtle natural indoor hearth warmth behind shaded glass panes in daylight, glowing rich amber at night!
-        float nightBoost = mix(1.12, 1.76, uNight);
+        float nightBoost = mix(${glslNumber(w.glow.day)}, ${glslNumber(w.glow.night)}, uNight);
         vec3 col = mix(interior * nightBoost, skyRefl, fresnel * mix(0.32, 0.22, uNight))
-                 + vec3(1.0, 0.96, 0.88) * spec * mix(0.42, 0.18, uNight);
+                 + ${glslRgb(w.glint)} * spec * mix(0.42, 0.18, uNight);
         gl_FragColor = vec4(col, 1.0);
       }
+    `;
+
+  const windowGlowUniforms = { uTime: { value: 0 }, uNight: { value: 0 } };
+  const windowGlowMat = track(new THREE.ShaderMaterial({
+    uniforms: windowGlowUniforms,
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      varying vec3 vWorldPos;
+      varying vec3 vWinRight;
+      varying vec3 vWinUp;
+      varying vec3 vWinNormal;
+      varying float vWinSeed;
+      void main() {
+        vUv = uv;
+        vec3 n = normal;
+        vec3 rAxis = vec3(1.0, 0.0, 0.0);
+        vec3 uAxis = vec3(0.0, 1.0, 0.0);
+        vec4 wp = vec4(position, 1.0);
+        vec3 origin = vec3(0.0);
+        #ifdef USE_INSTANCING
+          mat3 im = mat3(instanceMatrix);
+          n = im * n;
+          rAxis = im * rAxis;
+          uAxis = im * uAxis;
+          wp = instanceMatrix * wp;
+          origin = instanceMatrix[3].xyz;
+        #endif
+        mat3 mm = mat3(modelMatrix);
+        wp = modelMatrix * wp;
+        vWorldPos = wp.xyz;
+        vWinRight = normalize(mm * rAxis);
+        vWinUp = normalize(mm * uAxis);
+        vWinNormal = normalize(mm * n);
+        vWinSeed = fract(dot(origin, vec3(1.37, 2.71, 4.13)));
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
     `,
+    fragmentShader: windowFragment(look('glow.cottageWindow')),
   }));
+  watchFragment(windowGlowMat, () => windowFragment(look('glow.cottageWindow')));
 
   const darkRecessMat = track(new THREE.MeshStandardMaterial({
     color: 0x100e0a,

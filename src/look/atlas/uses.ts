@@ -79,6 +79,8 @@ export const lambertUses = area<Use<LambertWoodId | LambertMetalId | MatteId>>()
   'train.wood': { material: 'wood.tintedCoach' }, // cab, coach and boxcar wood
   'train.matte': { material: 'matte.tinted' }, // velvet, curtains, coal
   'modern.roofGarden': { material: 'matte.sedum' }, // the modern house's green-roof tufts
+  'hayBale.twine': { material: 'matte.twine' }, // the loops round the trackside hay bales
+  'train.roof': { material: 'matte.tarCanvas' }, // cab, coach and boxcar roofs
 });
 
 export type LambertUseId = keyof typeof lambertUses;

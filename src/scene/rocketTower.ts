@@ -11,6 +11,7 @@ import { takePaint } from './paintBake';
 import { ROCKET_TOTAL_HEIGHT, rocketRadiusAtY } from './rocketPaint';
 import { mergeIndexed, mergePart } from './mergeParts';
 import { standardMaterial, triplanarMaterial } from '../look/material';
+import { glowMaterial, lampLight } from '../look/glow';
 
 export { ROCKET_TOTAL_HEIGHT, rocketRadiusAtY };
 
@@ -464,17 +465,8 @@ export function* buildRocketTower(
 
   // Warm cozy amber-honey cabin window glass (matches REF 185,131,70 with crisp dark mullions!)
   const winGlowTex = createRocketWindowGlowTexture(track);
-  const windowGlowMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0xffd696,
-      map: winGlowTex,
-      emissive: new THREE.Color(0xee9638),
-      emissiveMap: winGlowTex,
-      emissiveIntensity: 1.12,
-      roughness: 0.24,
-      metalness: 0.05,
-    })
-  );
+  const windowGlow = glowMaterial('glow.rocketWindow', { map: winGlowTex, emissiveMap: winGlowTex });
+  const windowGlowMat = track(windowGlow.material);
 
   // Warm-balanced fractured charcoal-olive granite crag boulders
   const cragRockMat = track(triplanarMaterial('rocket.crag', textures));
@@ -2088,14 +2080,8 @@ export function* buildRocketTower(
   // =========================================================================
   // 9. WARM MODERN GARDEN PATH BOLLARD LIGHTS
   // =========================================================================
-  const bollardLampMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0xffe4aa,
-      emissive: new THREE.Color(0xffb44a),
-      emissiveIntensity: 2.2,
-      roughness: 0.22,
-    })
-  );
+  const bollardLamp = glowMaterial('glow.bollard');
+  const bollardLampMat = track(bollardLamp.material);
   const bollardBodyMat = track(standardMaterial('rocket.bollard'));
   const bollardSpots: Array<[number, number]> = [
     [4.65, 2.38],
@@ -2103,7 +2089,7 @@ export function* buildRocketTower(
     [7.25, 4.92],
     [-0.52, 2.15],
   ];
-  const bollardLights: THREE.PointLight[] = [];
+  const bollardLights: Array<(e: number) => void> = [];
   const bollardGroup = new THREE.Group();
   bollardGroup.name = 'modernPathBollards';
   for (let i = 0; i < bollardSpots.length; i++) {
@@ -2120,10 +2106,10 @@ export function* buildRocketTower(
     cap.position.set(bx, by + 0.39, bz);
     bollardGroup.add(cap);
     if (i === 0 || i === 1) {
-      const pt = new THREE.PointLight(0xffa642, 0.22, 2.2, 2.0);
+      const pt = new THREE.PointLight(0xffffff, 0, 0, 2.0); // colour and level: light.bollard
       pt.position.set(bx, by + 0.42, bz);
       bollardGroup.add(pt);
-      bollardLights.push(pt);
+      bollardLights.push(lampLight('light.bollard', pt));
     }
   }
   scene.add(bollardGroup);
@@ -2136,12 +2122,14 @@ export function* buildRocketTower(
   // Physically anchored night-only marine bulkhead sconce lights (placed right at the two glowing sconces,
   // with gentle intensity so they illuminate doors & steps warmly without blowing out the metal hull!)
   const midSconceR = rocketRadiusAtY(2.60) + 0.14;
-  const midSconceLight = new THREE.PointLight(0xffa448, 0.0, 2.8, 1.8);
+  const midSconceLight = new THREE.PointLight(0xffffff, 0, 0, 1.8); // colour and level: light.rocketSconce
+  const midSconce = lampLight('light.rocketSconce', midSconceLight);
   midSconceLight.position.set(Math.sin(0.12) * midSconceR, 2.60, Math.cos(0.12) * midSconceR);
   group.add(midSconceLight);
 
   const lowSconceR = rocketRadiusAtY(1.18) + 0.14;
-  const lowSconceLight = new THREE.PointLight(0xffa448, 0.0, 2.6, 1.8);
+  const lowSconceLight = new THREE.PointLight(0xffffff, 0, 0, 1.8);
+  const lowSconce = lampLight('light.rocketSconceLow', lowSconceLight);
   lowSconceLight.position.set(Math.sin(0.16) * lowSconceR, 1.18, Math.cos(0.16) * lowSconceR);
   group.add(lowSconceLight);
 
@@ -2158,19 +2146,16 @@ export function* buildRocketTower(
     rocketRadiusAtY,
     setNight: (nightE: number) => {
       nightAmt = nightE;
-      windowGlowMat.emissiveIntensity = 1.12 + nightE * 2.8;
-      bollardLampMat.emissiveIntensity = 2.2 + nightE * 3.8;
-      midSconceLight.intensity = nightE * 0.62;
-      lowSconceLight.intensity = nightE * 0.54;
-      for (const bl of bollardLights) {
-        bl.intensity = 0.22 + nightE * 2.4;
-        bl.distance = 2.2 + nightE * 2.2;
-      }
+      windowGlow.setNight(nightE);
+      bollardLamp.setNight(nightE);
+      midSconce(nightE);
+      lowSconce(nightE);
+      for (const at of bollardLights) at(nightE);
     },
     update: (time: number, _dt: number) => {
       const flicker = 1.0 + Math.sin(time * 2.4) * 0.025 + Math.cos(time * 4.1) * 0.012;
-      midSconceLight.intensity = nightAmt * 0.62 * flicker;
-      lowSconceLight.intensity = nightAmt * 0.54 * flicker;
+      midSconce(nightAmt, flicker);
+      lowSconce(nightAmt, flicker);
     },
   };
 }

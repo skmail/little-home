@@ -53,3 +53,16 @@ export const lambertMetal = area<LambertMaterial>()({
 });
 
 export type LambertMetalId = keyof typeof lambertMetal;
+
+/**
+ * The rails (trainTrack.ts): a shader paints them whole, so the entry is its two colours (linear RGB,
+ * into the shader text): the dark rusty sides and foot, and the running top worn to steel by the wheels.
+ */
+export interface RailLook {
+  rust: [number, number, number];
+  head: [number, number, number];
+}
+
+export const rail = area<RailLook>()({
+  'metal.railSteel': { rust: [0.034, 0.029, 0.026], head: [0.15, 0.152, 0.158] },
+});
