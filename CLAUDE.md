@@ -16,3 +16,7 @@
 ## Throwaway output
 
 - Builds, shots, recordings, logs, backups and patches from a probe go under `scratch/out/<area>/` (ignored). Harness scripts stay in `scratch/<area>/` and are committed.
+
+## Rocket tower doors
+
+- Plan and progress: `docs/rocket-doors.md`.
