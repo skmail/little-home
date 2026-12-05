@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "little-home-game": {
+      "command": "node",
+      "args": ["tools/claude-bridge/mcp.mjs"]
+    }
+  }
+}

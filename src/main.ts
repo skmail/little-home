@@ -753,6 +753,38 @@ if (!isCapture) {
     root: built.scene,
     getNight: () => built.getNightBlend(),
   });
+
+  // Enter messages the Claude session in iTerm2 (screenshot + debug). Dev only: a build drops it.
+  if (import.meta.env.DEV) {
+    void import('./dev/claudeBridge').then((m) =>
+      m.installClaudeBridge({
+        scene: sceneVariant,
+        control: controlMode,
+        camera: built.camera,
+        root: built.scene,
+        getNight: () => built.getNightBlend(),
+        renderer,
+        render: () => {
+          renderer.info.reset();
+          composer.render();
+        },
+        // Same flight as the number-key presets; Claude's pushed variants use it to show what they made.
+        flyTo: (pos, tgt) => {
+          if (!controls) return false;
+          autoOrbit = false;
+          controls.autoRotate = false;
+          flyStartPos.copy(built.camera.position);
+          flyStartTgt.copy(controls.target);
+          flyEndPos.copy(pos);
+          flyEndTgt.copy(tgt);
+          flyT = 0.0;
+          targetZoomDist = null;
+          lastInteractTime = performance.now();
+          return true;
+        },
+      })
+    );
+  }
 }
 
 if (isCapture || isProbe) {

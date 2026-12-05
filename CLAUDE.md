@@ -8,3 +8,7 @@
 - In `npm run dev`, saving an atlas, effect or `.glsl` file swaps it in place (no reload); the console says what was rebuilt.
 - A grade change replaces one stage chunk (`glsl.grade.*`, files in `src/look/glsl/grade/`), never the whole shader.
 - See it: `npx vite build --outDir scratch/look/dist && node scratch/look/look.mjs scratch/look/dist <name>` → `scratch/look/shots/<name>.jpg` (default left, effect right).
+
+## Showing work in the running game (dev)
+
+- `[from game]` lines come from the user in the game. To show variations live (no reload), use the `little-home-game` MCP tools: read `docs/game-bridge.md`.

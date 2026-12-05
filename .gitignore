@@ -46,3 +46,9 @@ scratch/foley/probe_app/
 scratch/foley/stage/
 scratch/foley/wav/
 scratch/foley/listen*/
+
+# Claude bridge messages from the game (dev only): screenshots and debug reports
+scratch/claude-bridge/
+
+# Variants Claude pushes into the game (temporary; a kept one moves into real code)
+src/dev/variants/

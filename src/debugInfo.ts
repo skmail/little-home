@@ -27,7 +27,7 @@ function nearestName(o: THREE.Object3D): string {
   return '';
 }
 
-function buildDebugInfo(src: DebugInfoSource): string {
+export function buildDebugInfo(src: DebugInfoSource): string {
   const cam = src.camera;
   cam.updateMatrixWorld();
   const pos = cam.getWorldPosition(new THREE.Vector3());

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
+import { claudeBridge } from './tools/claude-bridge/vitePlugin.ts';
 
 // Hot swap of the look, dev only (docs/plan.md, step 2). An edit to an atlas area, an effect, or a
 // .glsl file one of them imports re-runs only that module, and src/look/hot.ts rebuilds what read
@@ -30,4 +31,4 @@ const lookHot: Plugin = {
   },
 };
 
-export default defineConfig({ plugins: [lookHot] });
+export default defineConfig({ plugins: [lookHot, claudeBridge()] });
