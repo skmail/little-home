@@ -15,8 +15,14 @@
         vec2 sp = seaPlane + uCloudDrift * uTime * uSea.z;
         vec4 s = skyLayer(sp, seaFp, uSea.x, sunWay * 0.14);
         float seaCover = smoothstep(0.0, uSea.y + seaFp * 0.5, s.x);
-        float seaLit = clamp(0.55 + s.y * 6.0 + s.z * 0.25 + s.w * 0.6, 0.15, 1.0);
-        vec3 seaCloud = mix(sky, mix(uCloudShade, uCloudLit, seaLit), 0.45 + 0.55 * s.z);
+        // Form: the side that faces the sun is lit, the far side and the valleys fall into a cool
+        // shade; the gaps open onto deep air. The contrast curve keeps the tops bright and the
+        // bases clearly darker, so the layer reads as a heap, not a cream sheet.
+        float seaRaw = 0.24 + s.y * 15.0 + s.w * 2.6 + s.x * 0.3;
+        float seaLit = smoothstep(0.0, 1.0, seaRaw);
+        vec3 seaShade = mix(uCloudShade, uNadir, 0.45);
+        vec3 seaCloud = mix(seaShade, uCloudLit, seaLit);
+        seaCloud = mix(mix(sky, uNadir, 0.5), seaCloud, 0.35 + 0.65 * s.z);
         float seaHide = seaCover * seaFade;
         col = mix(col, seaCloud, seaHide);
         hide = max(hide, seaHide);
@@ -27,8 +33,8 @@
           vec2 np = nearPlane + uNearDrift * uTime * uNear.z;
           vec4 n = skyLayer(np, nearFp, uNear.y, sunWay * 0.14);
           float nearCover = smoothstep(0.0, uSea.y + nearFp * 0.5, n.x) * nearFade;
-          float nearLit = clamp(0.68 + n.y * 6.0 + n.w * 0.6, 0.3, 1.0);
-          col = mix(col, mix(sky, mix(uCloudShade, uCloudLit, nearLit), 0.5 + 0.5 * n.z), nearCover);
+          float nearLit = smoothstep(0.05, 0.95, 0.5 + n.y * 15.0 + n.w * 1.5);
+          col = mix(col, mix(sky, mix(mix(uCloudShade, uNadir, 0.45), uCloudLit, nearLit), 0.5 + 0.5 * n.z), nearCover);
           hide = max(hide, nearCover);
         }
       }

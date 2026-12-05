@@ -13,7 +13,7 @@
         vec2 p = plane + uCloudDrift * uTime * uCloudShape.z;
         vec4 c = skyLayer(p, fp, uCloudShape.x, sunWay * 0.14 - normalize(plane + vec2(1e-4)) * 0.1);
         float cover = smoothstep(0.0, uCloudShape.y + fp * 0.5, c.x);
-        float lit = clamp(0.5 + c.y * 6.0 - c.z * 0.38 + (1.0 - c.x) * 0.15 + c.w * 0.6, 0.1, 1.0);
+        float lit = smoothstep(0.0, 0.95, 0.55 + c.y * 12.0 - c.z * 0.45 + (1.0 - c.x) * 0.15 + c.w * 1.2);
         vec3 cloud = mix(uCloudShade, uCloudLit, lit);
         cloud = mix(sky, cloud, 0.5 + 0.5 * c.z);
         hide = cover * cloudFade * uCloudOpacity;
