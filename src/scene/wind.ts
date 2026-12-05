@@ -234,8 +234,8 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
           // per-plant spring (aPushTilt, integrated on the CPU in foliageSprings.ts): the walker sets
           // a target and the spring follows it with momentum and damping, so plants part, swing once
           // and settle smoothly instead of snapping with the walker's every step and turn.
-          // Spruce tiers are rings round a trunk that cannot tilt whole: their outer boughs bend per
-          // vertex from the walker's body segment instead.
+          // Spruce tiers are rings round a trunk that cannot tilt whole: each has a spring too, and its
+          // outer boughs swing aside round the trunk by it.
           #ifdef USE_INSTANCING
           if (uPlayerActive > 0.5 && uPushScale > 0.001) {
             vec3 instOrigin = (modelMatrix * instanceMatrix * vec4(0.0, uWindAnchorY, 0.0, 1.0)).xyz;
@@ -273,33 +273,23 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
               }
               // aPushTilt.z = 0..1 spring motion, so leaves tremble only while the plant swings.
               worldDelta += shiver * (aPushTilt.z * flex * 0.012);
-            } else if (length(instOrigin.xz - uPlayerPos.xz) < 3.0) {
+            } else if (aPushTilt.x != 0.0 || aPushTilt.y != 0.0) {
               // Spruce tier: one continuous disc of boughs round the trunk, so there are no separate
               // boughs to tilt, and a push that varies per vertex across the walker's path tears the
               // disc's large triangles into streaks. The tier yields as a whole instead: the boughs
-              // facing the walker swing aside round the trunk and dip. Each vertex turns about the
-              // trunk by angles smooth round the ring, so the disc bends and never tears; where it
-              // parts it stretches at most 2x.
-              // touch matches the ring's touch in foliageSprings.ts (its sound): the body is a segment
-              // from 0.85 ahead of the walker back to its trail point; the ring is touched once that
-              // segment reaches its rim, if the rim is level with the body.
+              // facing the walker swing aside round the trunk. Each vertex turns about the trunk by
+              // angles smooth round the ring, so the disc bends and never tears; where it parts it
+              // stretches at most 2x.
+              // aPushTilt.xy = the ring's push from foliageSprings.ts: toward the walker's side of the
+              // trunk, length = how far the body is into the ring, eased in and out by a damped spring.
               mat4 ringM = modelMatrix * instanceMatrix;
               float ringR = uRingRim.x * length(ringM[0].xz);
               float rimY = (ringM * vec4(0.0, uRingRim.y, 0.0, 1.0)).y;
-              vec2 bodyA = uPlayerPos.xz + uPlayerVel.xz * 0.07 + uPlayerHeading * 0.85;
-              vec2 bodyAB = uPlayerTrailPos.xz - bodyA;
-              float along = clamp(dot(instOrigin.xz - bodyA, bodyAB) / max(dot(bodyAB, bodyAB), 1e-5), 0.0, 1.0);
-              float dist = length(instOrigin.xz - (bodyA + bodyAB * along));
-              float reach = 0.68 * (1.0 - 0.35 * along);
-              float touch = (1.0 - smoothstep(0.0, reach, max(0.0, dist - ringR)))
-                          * smoothstep(feetY - 0.20, feetY + 0.02, rimY) * (1.0 - smoothstep(feetY + 0.56, feetY + 0.86, rimY));
-              // The boughs part round the walker's side of the trunk (the walker is never at the trunk).
-              vec2 toWalker = uPlayerPos.xz - instOrigin.xz;
-              float wd = length(toWalker);
-              touch *= smoothstep(0.02, 0.12, wd);
+              float touch = length(aPushTilt.xy);
               float r = length(relP.xz);
-              if (touch > 0.0005 && r > 1e-4) {
-                vec2 c = toWalker / wd;
+              if (r > 1e-4) {
+                vec2 c = aPushTilt.xy / touch;
+                touch = min(touch, 1.0);
                 vec2 u = relP.xz / r;
                 float cosD = dot(u, c);
                 float sinD = c.x * u.y - c.y * u.x;
@@ -320,7 +310,7 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
                 float rNew = r * cb + relP.y * sb;
                 vec3 moved = vec3(xz.x * (rNew / r), relP.y * cb - r * sb, xz.y * (rNew / r));
                 worldDelta += moved - relP;
-                worldDelta += shiver * (bend * h * h * clamp(uPlayerVel.y / 1.6, 0.0, 1.0) * 0.012);
+                worldDelta += shiver * (bend * h * h * aPushTilt.z * 0.012);
               }
             }
           }
@@ -352,7 +342,7 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
   };
   // All parameters are shader uniforms -> share ONE compiled GPU program per material class!
   // A filled slot is part of the key, so new slot text compiles new programs (the default key is unchanged).
-  mat.customProgramCacheKey = () => (isStandard ? 'wind_std_v14' : 'wind_lambert_v14') + (colorSlot === '' ? '' : `|${colorSlot}`);
+  mat.customProgramCacheKey = () => (isStandard ? 'wind_std_v15' : 'wind_lambert_v15') + (colorSlot === '' ? '' : `|${colorSlot}`);
   if (import.meta.hot) {
     watchProgram(readSlot, (text) => {
       colorSlot = text;

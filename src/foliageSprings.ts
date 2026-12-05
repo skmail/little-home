@@ -121,6 +121,11 @@ const OMEGA = 2 * Math.PI * 1.5;
 const SPRING_K = OMEGA * OMEGA;
 const SPRING_C = 2 * 0.42 * OMEGA;
 const MAX_SUBSTEP = 1 / 120;
+// Spruce rings: 1.3 Hz, damping ratio 0.85 -> eases in and out with no visible overshoot. An
+// overshoot would carry the push through zero and swing the boughs back toward the walker.
+const RING_OMEGA = 2 * Math.PI * 1.3;
+const RING_K = RING_OMEGA * RING_OMEGA;
+const RING_C = 2 * 0.85 * RING_OMEGA;
 // Body segment, matching the spruce bough path in wind.ts: 0.85 ahead along the heading.
 const LEAD = 0.85;
 // Simulate plants whose root is within this of the walker (lead + widest reach + wake).
@@ -152,10 +157,16 @@ interface SpringMesh {
   peak: Float32Array;
 }
 
-/** Spruce tiers: rings of boughs round a trunk, bent statelessly in the shader (wind.ts). Only
- *  their touch is tracked here, to time the sound by how fast the body enters or leaves a ring. */
+/** Spruce tiers: rings of boughs round a trunk that cannot tilt whole. Each ring's push is a vector
+ *  (toward the walker, length = touch) that follows its target through a damped spring; the shader
+ *  (wind.ts) parts the boughs round the trunk by it. The sound is timed by how fast it changes. */
 interface BoughRings {
   mesh: THREE.InstancedMesh;
+  attr: THREE.InstancedBufferAttribute;
+  tx: Float32Array;
+  tz: Float32Array;
+  vx: Float32Array;
+  vz: Float32Array;
   rx: Float32Array;
   ry: Float32Array;
   rz: Float32Array;
@@ -276,9 +287,12 @@ export class FoliageSprings {
     for (const r of this.rings) {
       for (let k = 0; k < r.liveCount; k++) {
         const i = r.live[k];
-        r.touch[i] = r.rate[i] = r.peak[i] = 0;
+        r.touch[i] = r.rate[i] = r.peak[i] = r.tx[i] = r.tz[i] = r.vx[i] = r.vz[i] = 0;
       }
       r.liveCount = 0;
+      (r.attr.array as Float32Array).fill(0);
+      r.attr.clearUpdateRanges();
+      r.attr.needsUpdate = true;
     }
   }
 
@@ -448,6 +462,10 @@ export class FoliageSprings {
           }
         }
       }
+      if (n === 0) continue;
+      const arr = r.attr.array as Float32Array;
+      let lo = r.mesh.count;
+      let hi = -1;
       let live = 0;
       for (let k = 0; k < n; k++) {
         const i = r.next[k];
@@ -460,25 +478,62 @@ export class FoliageSprings {
         const reach = 0.68 * (1 - 0.35 * along);
         const dist = Math.sqrt(dx * dx + dz * dz);
         const outside = Math.max(0, dist - r.radius[i]);
-        const touch =
+        // Touched once the body reaches the rim, if the rim is level with the body.
+        let touch =
           (1 - smoothstep(0, reach, outside)) *
           smoothstep(feetY - 0.2, feetY + 0.02, ry) *
           (1 - smoothstep(feetY + 0.56, feetY + 0.86, ry));
-        const rate = r.rate[i] + (((touch - r.touch[i]) / dt) * BOUGH_SPEED - r.rate[i]) * kRate;
-        r.touch[i] = touch;
+        // Target: toward the walker's side of the trunk (the boughs part round it), length = touch.
+        const wx = P.x - rx;
+        const wz = P.z - rz;
+        const wd = Math.sqrt(wx * wx + wz * wz);
+        touch *= smoothstep(0.02, 0.12, wd);
+        const gx = touch > 1e-4 ? (wx / wd) * touch : 0;
+        const gz = touch > 1e-4 ? (wz / wd) * touch : 0;
+        let tx = r.tx[i];
+        let tz = r.tz[i];
+        let vx = r.vx[i];
+        let vz = r.vz[i];
+        for (let s = 0; s < subN; s++) {
+          vx += (RING_K * (gx - tx) - RING_C * vx) * h;
+          vz += (RING_K * (gz - tz) - RING_C * vz) * h;
+          tx += vx * h;
+          tz += vz * h;
+        }
+        const restNow = gx === 0 && gz === 0 && tx * tx + tz * tz < REST_EPS * REST_EPS && vx * vx + vz * vz < 1e-6;
+        if (restNow) tx = tz = vx = vz = 0;
+        r.tx[i] = tx;
+        r.tz[i] = tz;
+        r.vx[i] = vx;
+        r.vz[i] = vz;
+        arr[i * 3] = tx;
+        arr[i * 3 + 1] = tz;
+        // Motion 0..1 drives the needle shiver.
+        arr[i * 3 + 2] = Math.min(1, Math.sqrt(vx * vx + vz * vz) / 2.5);
+        if (i < lo) lo = i;
+        if (i > hi) hi = i;
+        // The sound follows the boughs: the rate the push grows or eases.
+        const mag = Math.sqrt(tx * tx + tz * tz);
+        const rate = r.rate[i] + (((mag - r.touch[i]) / dt) * BOUGH_SPEED - r.rate[i]) * kRate;
+        r.touch[i] = mag;
         r.rate[i] = rate;
         const peak = trackPeak(r.peak, i, Math.abs(rate));
         if (peak > 0) {
           // Heard where the body meets the boughs: the ring's point nearest the walker.
-          const k = Math.min(r.radius[i], dist) / Math.max(dist, 1e-4);
+          const kk = Math.min(r.radius[i], dist) / Math.max(dist, 1e-4);
           // Boughs give way sideways off the body and swing back toward it.
-          const s = rate > 0 ? 1 : -1;
-          addSwing(r.family, rate > 0, nx, nz, peak, rx - dx * k, ry, rz - dz * k, dx * s, dz * s);
+          const sg = rate > 0 ? 1 : -1;
+          addSwing(r.family, rate > 0, nx, nz, peak, rx - dx * kk, ry, rz - dz * kk, dx * sg, dz * sg);
         }
-        if (touch > 1e-4 || Math.abs(rate) > 1e-3) r.live[live++] = i;
+        if (!restNow || Math.abs(rate) > 1e-3) r.live[live++] = i;
         else r.touch[i] = r.rate[i] = r.peak[i] = 0;
       }
       r.liveCount = live;
+      if (hi >= lo) {
+        r.attr.clearUpdateRanges();
+        r.attr.addUpdateRange(lo * 3, (hi - lo + 1) * 3);
+        r.attr.needsUpdate = true;
+      }
     }
   }
 }
@@ -509,8 +564,10 @@ export function replaceSectionPlants(springs: FoliageSprings, old: THREE.Object3
   for (const n of next.rings) {
     const o = twin(springs.rings, n);
     if (!o) continue;
-    for (const k of ['touch', 'rate', 'peak', 'live'] as const) n[k].set(o[k]);
+    for (const k of ['touch', 'rate', 'peak', 'live', 'tx', 'tz', 'vx', 'vz'] as const) n[k].set(o[k]);
     n.liveCount = o.liveCount;
+    (n.attr.array as Float32Array).set((o.attr.array as Float32Array).subarray(0, n.mesh.count * 3));
+    n.attr.needsUpdate = true;
   }
   const keep = <T extends { mesh: THREE.InstancedMesh }>(list: T[], add: T[]) =>
     list.splice(0, list.length, ...list.filter((o) => !under(o.mesh)), ...add);
@@ -524,11 +581,27 @@ function buildRings(
   family: FamilySwings,
 ): BoughRings {
   const count = obj.count;
+  const geo = obj.geometry;
+  let attr = geo.getAttribute('aPushTilt') as THREE.InstancedBufferAttribute | undefined;
+  if (!attr || attr.count < count) {
+    attr = new THREE.InstancedBufferAttribute(new Float32Array(count * 3), 3);
+    attr.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute('aPushTilt', attr);
+  } else {
+    (attr.array as Float32Array).fill(0);
+    attr.clearUpdateRanges();
+    attr.needsUpdate = true;
+  }
   const inst = new THREE.Matrix4();
   const world = new THREE.Matrix4();
   const p = new THREE.Vector3();
   const r: BoughRings = {
     mesh: obj,
+    attr,
+    tx: new Float32Array(count),
+    tz: new Float32Array(count),
+    vx: new Float32Array(count),
+    vz: new Float32Array(count),
     rx: new Float32Array(count),
     ry: new Float32Array(count),
     rz: new Float32Array(count),
