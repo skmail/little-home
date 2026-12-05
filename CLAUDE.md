@@ -12,3 +12,7 @@
 ## Showing work in the running game (dev)
 
 - `[from game]` lines come from the user in the game. To show variations live (no reload), use the `little-home-game` MCP tools: read `docs/game-bridge.md`.
+
+## Throwaway output
+
+- Builds, shots, recordings, logs, backups and patches from a probe go under `scratch/out/<area>/` (ignored). Harness scripts stay in `scratch/<area>/` and are committed.

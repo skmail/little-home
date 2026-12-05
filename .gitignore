@@ -52,3 +52,14 @@ scratch/claude-bridge/
 
 # Variants Claude pushes into the game (temporary; a kept one moves into real code)
 src/dev/variants/
+
+# Throwaway output (builds, recordings, logs, backups, patches): write it under scratch/out/.
+# Harness scripts stay in scratch/<area>/ and are committed.
+scratch/out/
+# Never source, wherever an older script still writes it.
+scratch/**/dist*/
+scratch/**/*.wav
+scratch/**/*.mp4
+scratch/**/*.tar
+scratch/**/*.before*.ts
+scratch/**/*.patch
