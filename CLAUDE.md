@@ -6,5 +6,6 @@
 - Find an id: `grep -rn "'<area>\." src/look/atlas/`. Read only that block.
 - Try an idea: write `src/look/effects/<name>.ts` (`export default { ... } satisfies Layer`, type-only imports), then open `?effect=<name>` (stack: `?effect=a,b`).
 - In `npm run dev`, saving an atlas, effect or `.glsl` file swaps it in place (no reload); the console says what was rebuilt.
+- In `npm run dev`, key L opens the look panel: sliders and pickers for what the scene reads, then "Save as effect" writes `src/look/effects/<name>.ts`.
 - A grade change replaces one stage chunk (`glsl.grade.*`, files in `src/look/glsl/grade/`), never the whole shader.
 - See it: `npx vite build --outDir scratch/look/dist && node scratch/look/look.mjs scratch/look/dist <name>` → `scratch/look/shots/<name>.jpg` (default left, effect right).

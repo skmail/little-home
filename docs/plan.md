@@ -31,7 +31,10 @@ flowchart LR
   `watchLook(read, apply)` records the ids that `read` looks up. After an update, `layer.ts` compares each id's default and layer values, before and after, and runs `apply` again only where an id changed.
   Watchers: the grade pass (uniform values; new text = one program), stone materials (values on the material), PBR sets (the generator runs again on the main thread, bytes into the live textures).
   A changed id that was read but has no watcher reloads the page. Proof: `node scratch/look/hot.mjs` (8 cases, real app on its own dev server).
-- [ ] 3. Dev panel: generated from the params of the active entries (numbers → sliders, colours → pickers). "Save as effect" writes the file. You open it; no key is chosen by me.
+- [x] 3. Dev panel (`src/look/panel.ts`, dev only). Key **L** opens a 320 px dock at the right: one group per id the scene has read, numbers as sliders (with a typed field), colours as pickers (`0xrrggbb` as sRGB, `[r, g, b]` `*Color` arrays as linear). A changed row is marked; its dot resets it.
+  The edits are one more layer, above the effects (`setPanelLayer` in `layer.ts`), applied through the step-2 watchers at most once a frame. There is no second update path.
+  "Save as effect": a name field, prefilled with the last effect in `?effect`. The file holds only the changed values. A new name creates `effects/<name>.ts` and loads `?effect=…,<name>`. The last effect's name saves into it, in place, but only if the panel wrote that file (first-line marker). Hand-written effects and other existing names are refused, with the reason. The dev server writes the file (`look-save` in `vite.config.ts`, over the HMR socket).
+  Proof: `node scratch/look/panel.mjs` (29 checks, real app on its own dev server).
 - [ ] 4. The other 13 stone uses (architecture, rocketTower, trainMountain, modernBuilding, terrain) move to `use` lines. Near-duplicate stones are merged only after a side-by-side and your choice.
 - [ ] 5. `extends` for entries, then the triplanar `procMode` chains (`triplanarPBR.ts:178`) become `surface.*` entries.
 - [ ] 6. Scenes as layers: `?scene=` loads `src/look/scenes/<name>.ts` (builders, camera, uses). The 32 `variant ===` branches move area by area.
@@ -46,3 +49,4 @@ flowchart LR
 | baseline (6983fc2) | 1,671,849 B | 42,453 B | — | — |
 | 1 | 1,676,672 B (+4.8 kB, +0.29 %), no extra chunk | 45,083 B (+2.6 kB) | programs identical (72 / 76 / 91, source hashes); pixel diff only on moving objects (wheel, train, water) | identical (28 / 28) |
 | 2 | 1,676,699 B (+27 B vs 1), no hot-swap code in the build | 45,083 B (same bytes) | programs identical (72 / 76 / 91) | not run: worker chunk same bytes |
+| 3 | 1,676,699 B: every build file byte-identical to step 2 (SHA-1) | same bytes | identical by bytes | identical by bytes |
