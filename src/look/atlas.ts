@@ -10,7 +10,7 @@ import { addedPasses, lens, post } from './atlas/post';
 import { roof } from './atlas/roof';
 import { stone } from './atlas/stone';
 import { moss, surface } from './atlas/surface';
-import { table } from './atlas/table';
+import { table, tableShadow } from './atlas/table';
 import {
   bladeDetailTexture,
   fernFrondTexture,
@@ -63,4 +63,5 @@ export type Atlas = typeof glslChunks &
   typeof waterBoil &
   typeof waterSpray &
   typeof waterCutaway &
-  typeof table;
+  typeof table &
+  typeof tableShadow;

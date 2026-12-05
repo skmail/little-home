@@ -54,11 +54,4 @@ export const SCENE_PARAMS = {
     edgeBaseY: 0.12,
     soilHeight: 0.74,
   },
-
-  // Analytic soft shadow of the plate and diorama on the table (circle fit to the reference shadow edge).
-  tableShadow: {
-    center: [-2.15, 2.05] as [number, number],
-    radius: 10.1,
-    softness: 1.15,
-  },
 };
