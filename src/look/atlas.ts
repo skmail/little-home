@@ -21,7 +21,7 @@ import {
 } from './atlas/texture';
 import { lambertUses, standardUses, trackPropTints, trainTints, triplanarUses } from './atlas/uses';
 import { lambertWood, wood } from './atlas/wood';
-import { water } from './atlas/water';
+import { water, waterBoil, waterCurtain, waterCutaway, waterSpray } from './atlas/water';
 
 export type Atlas = typeof glslChunks &
   typeof post &
@@ -58,4 +58,8 @@ export type Atlas = typeof glslChunks &
   typeof outlines &
   typeof foliage &
   typeof water &
+  typeof waterCurtain &
+  typeof waterBoil &
+  typeof waterSpray &
+  typeof waterCutaway &
   typeof table;

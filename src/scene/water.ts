@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { WATER_BACKDROP_UNIFORMS } from '../waterPass';
 import { WATER_SIM_UNIFORMS } from '../waterSimPass';
-import { glsl, look } from '../look/layer';
+import { glsl, look, watchLook } from '../look/layer';
+import type { WaterLook } from '../look/atlas/water';
 
 // Reworked Physical Water Surface Material driven by Real-Time GPU 2D Shallow-Water Simulation:
 //   - Live 256x256 RGBA16F wave heightfield & velocity field (`tWaterSim`) drives vertex swell,
@@ -40,6 +41,18 @@ export const WATER_ENV_UNIFORMS = {
 
 const FALL_WRAP = 64;
 
+/**
+ * A look colour or tint as GLSL text, spelled as the shaders were written by hand (two decimals at
+ * least, 1.0 for a whole number), so the program text stayed as it was when the constants moved into
+ * the atlas. One literal had no such rule: the falling sheet's `1.00` is now `1.0` (the same float).
+ */
+export function glslRgb(c: readonly number[]): string {
+  return `vec3(${c.map(glslNumber).join(', ')})`;
+}
+export function glslNumber(n: number): string {
+  return Number.isInteger(n) ? n.toFixed(1) : n.toFixed(Math.max(2, (String(n).split('.')[1] ?? '').length));
+}
+
 export interface WaterMaterial {
   material: THREE.MeshStandardMaterial;
   setTime: (t: number) => void;
@@ -47,7 +60,7 @@ export interface WaterMaterial {
 }
 
 export function createWaterMaterial(clipRadius: number): WaterMaterial {
-  const w = look('water.river');
+  let w = look('water.river');
   const uniforms = {
     uTime: WATER_ENV_UNIFORMS.uWaterTime,
     uNight: WATER_ENV_UNIFORMS.uWaterNight,
@@ -92,7 +105,7 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
   });
 
   // Reflection, refraction and underwater optics, after three's lights. Resolved once, at build.
-  const lightsPatch = glsl(`#include <lights_fragment_end>
+  const lightsPatch = (w: WaterLook) => glsl(`#include <lights_fragment_end>
         {
           // 1. Physical Water Fresnel (IOR 1.333 -> F0 = 0.02, rich atmospheric alpine reflection!)
           vec3 vDirW = normalize(vViewPosition);
@@ -138,9 +151,9 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
             float optDepth = min(max(refrThick * 0.88, dEff * 0.65), dEff * 1.35 + vFall * 0.6);
 
             // Spectral RGB Beer-Lambert Transmittance through the actual refracted riverbed!
-            vec3 glassTrans = exp(-optDepth * vec3(3.55, 1.18, 0.74));
+            vec3 glassTrans = exp(-optDepth * ${glslRgb(w.bedAbsorption)});
             float bodyBlend = clamp((1.0 - glassTrans.g) * 0.70 + aeratedVeil * 0.58 * modelEdge + vFall * 0.78, 0.0, 0.94);
-            vec3 refrAtten = refrCol * glassTrans * mix(vec3(1.0), vec3(0.32, 0.42, 0.54), uNight);
+            vec3 refrAtten = refrCol * glassTrans * mix(vec3(1.0), ${glslRgb(w.night.bedTint)}, uNight);
             vec3 transmitted = mix(refrAtten, litWaterBody, bodyBlend);
 
             // B) Continuous Zero-Crossing Secant SSR (smoothly faded across waterfall brink -> zero horizontal seam!)
@@ -197,7 +210,7 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
                                    * smoothstep(0.008, 0.09, finalUv.y) * (1.0 - smoothstep(0.91, 0.992, finalUv.y));
                     float distFade = 1.0 - smoothstep(0.45, 1.0, frac);
                     float entryConf = 1.0 - smoothstep(maxJump * 0.55, maxJump, dz);
-                    ssrCol = min(softRefl, vec3(2.8)) * mix(vec3(0.92, 0.96, 0.98), vec3(0.80, 0.86, 0.95), uNight);
+                    ssrCol = min(softRefl, vec3(2.8)) * mix(${glslRgb(w.reflection)}, ${glslRgb(w.night.reflection)}, uNight);
                     ssrVis = edgeFade * distFade * entryConf * thinReject * ssrFallFade;
                     break;
                   }
@@ -227,7 +240,7 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
           float sunAlignW = max(dot(reflDir, normalize(uSunDir)), 0.0);
           float broadGlint = pow(sunAlignW, 95.0) * 0.48;
           float diamondSparkle = pow(sunAlignW, 520.0) * 2.35;
-          vec3 glintCol = vec3(1.50, 1.38, 1.12);
+          vec3 glintCol = ${glslRgb(w.glint)};
           reflectedLight.directSpecular += glintCol * (broadGlint + diamondSparkle) * (1.0 - foam * 0.86) * waterBumpFade * modelEdge * (1.0 - uNight);
           reflectedLight.directSpecular *= mix(1.0, 0.38, uNight) * modelEdge;
 
@@ -235,14 +248,14 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
           float backLit = pow(max(dot(vWorldDirL, -normalize(uSunDir)), 0.0), 2.4) * 0.62 + 0.38;
           float crestLift = clamp(simH * 1.2 + 0.45, 0.2, 1.1);
           float subScatter = (smoothstep(0.02, 0.26, dEff) * (0.42 + 0.58 * spectralTrans.g) * crestLift + vFall * 0.80) * (1.0 - foam * 0.82);
-          vec3 sssCol = mix(vec3(0.035, 0.22, 0.21), vec3(0.008, 0.032, 0.064), uNight);
+          vec3 sssCol = mix(${glslRgb(w.scatter)}, ${glslRgb(w.night.scatter)}, uNight);
           reflectedLight.indirectDiffuse += sssCol * subScatter * backLit;
 
           // 5. Night: gentle warm lantern spill near the mill
           if (uNight > 0.02) {
             vec3 toMillLantern = vec3(-1.55, 1.75, 0.35) - vWorldPos;
             float lanternDiff = smoothstep(3.2, 0.5, length(toMillLantern)) * 0.08;
-            reflectedLight.directDiffuse += vec3(1.45, 0.72, 0.22) * lanternDiff * uNight * (1.0 - foam * 0.55);
+            reflectedLight.directDiffuse += ${glslRgb(w.night.lantern)} * lanternDiff * uNight * (1.0 - foam * 0.55);
           }
 
           // 6. Double-Sided Underwater Underside (Snell's Window + Total Internal Reflection!)
@@ -250,10 +263,10 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
             vec3 underN = normalize(vec3(wAnalyticGrad.x * 0.35, -1.0, wAnalyticGrad.y * 0.35));
             float cosUnder = clamp(dot(vWorldDirL, underN), 0.0, 1.0);
             float snellMask = smoothstep(0.54, 0.80, cosUnder);
-            vec3 snellSky = mix(vec3(0.52, 0.88, 0.90), vec3(0.07, 0.16, 0.28), uNight);
-            vec3 tirCol = mix(vec3(0.03, 0.26, 0.30), vec3(0.01, 0.05, 0.10), uNight);
+            vec3 snellSky = mix(${glslRgb(w.underwater.window)}, ${glslRgb(w.night.underwater.window)}, uNight);
+            vec3 tirCol = mix(${glslRgb(w.underwater.wall)}, ${glslRgb(w.night.underwater.wall)}, uNight);
             float rippleCaustic = smoothstep(0.25, 0.88, frothMask) * (0.45 + 0.55 * snellMask);
-            vec3 underCol = mix(tirCol, snellSky, snellMask) + mix(vec3(0.20, 0.48, 0.46), vec3(0.04, 0.09, 0.16), uNight) * rippleCaustic * 0.42;
+            vec3 underCol = mix(tirCol, snellSky, snellMask) + mix(${glslRgb(w.underwater.caustics)}, ${glslRgb(w.night.underwater.caustics)}, uNight) * rippleCaustic * 0.42;
             reflectedLight.directDiffuse = underCol;
             reflectedLight.indirectDiffuse = vec3(0.0);
             reflectedLight.directSpecular *= 0.25;
@@ -261,6 +274,8 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
             diffuseColor.a = mix(0.84, 0.52, snellMask) * modelEdge * frontRimFade;
           }
         }`);
+
+  let lights = lightsPatch(w);
 
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
@@ -538,23 +553,23 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
         //    Keep dEff clean & static-anchored at the shoreline (wave wobble fades to 0 near banks -> zero zoom flicker!)
         float shoreCalm = smoothstep(0.02, 0.18, vDepth);
         float dEff = max(0.0, vDepth + (simH * 0.028 + (cap.x - 0.5) * 0.018) * shoreCalm);
-        vec3 spectralTrans = exp(-dEff * vec3(4.25, 1.32, 0.84));
+        vec3 spectralTrans = exp(-dEff * ${glslRgb(w.absorption)});
         float depthAbsorb = 1.0 - spectralTrans.g;
         vec3 deepBody = mix(uMid, uDeep, smoothstep(0.16, 0.84, depthAbsorb) * (0.92 - 0.24 * turb));
         vec3 body = mix(uShallow, deepBody, smoothstep(0.03, 0.54, 1.0 - spectralTrans.r));
         // Gently darken immediate 0..8cm shoreline meniscus to wet riverbed tone (eliminates neon-cyan 1px edge outline!)
         body *= mix(0.62, 1.0, smoothstep(0.0, 0.10, dEff));
         // Crystal emerald-jade tint in sheltered still rock cove
-        body = mix(body, body * vec3(0.90, 1.10, 1.06), (1.0 - flowMask) * 0.42);
+        body = mix(body, body * ${glslRgb(w.stillTint)}, (1.0 - flowMask) * 0.42);
         // Deep velvety sapphire-indigo at Night
-        body *= mix(vec3(1.0), vec3(0.20, 0.30, 0.44), uNight);
+        body *= mix(vec3(1.0), ${glslRgb(w.night.body)}, uNight);
 
         // 4. SOFT SUNLIT SUBMERGED CAUSTICS (clean natural water clarity, zero PDE ring halos!)
         vec3 vWorldDir = normalize(cameraPosition - vWorldPos);
         if (causticFade > 0.01 && vFall < 0.75) {
           vec2 refrXZ = (vWorldXZ - vWorldDir.xz * (dEff * 0.42) + wAnalyticGrad * (0.03 + dEff * 0.05)) * 3.9;
           float cT = uTime * mix(0.45, 0.85, flowMask);
-          vec3 prismCaustic = evalCausticPrism(refrXZ, cT) * vec3(0.94, 1.10, 1.18) * spectralTrans;
+          vec3 prismCaustic = evalCausticPrism(refrXZ, cT) * ${glslRgb(w.caustics)} * spectralTrans;
           // Fade caustics smoothly to 0 right at the 0..14cm bank edge (thin puddles don't focus light!)
           float causticDepthFade = smoothstep(0.02, 0.16, dEff);
           float causticVis = (1.0 - vFall) * causticFade * causticDepthFade * mix(0.26, 0.34, 1.0 - flowMask) * mix(1.0, 0.28, uNight);
@@ -580,7 +595,7 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
           smoothstep(0.22, 0.86, foamEnergy) * (0.22 + 0.44 * frothMask) * flowMask,
           0.0, 0.46
         );
-        vec3 veilCol = mix(uShallow, uFoam, 0.46) * mix(vec3(1.0), vec3(0.24, 0.34, 0.50), uNight);
+        vec3 veilCol = mix(uShallow, uFoam, 0.46) * mix(vec3(1.0), ${glslRgb(w.night.veil)}, uNight);
         body = mix(body, veilCol, aeratedVeil);
 
         // Tier B: Soft organic whitewater froth strictly where waterfalls plunge & swirl (clean crystal river everywhere else!)
@@ -614,7 +629,7 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
           float waterfallFoam = max(smoothstep(ribbonTh, ribbonTh + ribbonW, strands) * fallBlend * 0.56, crestFroth);
           wAnalyticGrad += vec2((sB - 0.5) * 1.1, (sC - 0.5) * 0.45) * fallBlend;
           // Gentle shift into rich sunlit emerald-teal liquid depth (no sudden dark horizontal bar at the lip!)
-          vec3 fallCore = mix(uMid * vec3(0.80, 0.94, 0.97), uShallow * vec3(0.86, 0.97, 0.99), smoothstep(0.22, 0.78, strands))
+          vec3 fallCore = mix(uMid * ${glslRgb(w.fallFace.deep)}, uShallow * ${glslRgb(w.fallFace.shallow)}, smoothstep(0.22, 0.78, strands))
                         * mix(1.0, 0.34, uNight);
           body = mix(body, fallCore, fallBlend * 0.50);
           foam = max(foam * (1.0 - fallBlend * 0.65), waterfallFoam);
@@ -663,8 +678,8 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
         foam = clamp(max(foam, depthContact * smoothstep(0.46, 0.84, frothMask) * flowMask * smoothstep(0.18, 0.55, turb) * 0.48), 0.0, 1.0);
 
         // 3D subsurface-tinted bubble foam color (aqua troughs -> crisp sunlit ivory crests, moonlit at Night)
-        vec3 frothBase = mix(vec3(0.68, 0.88, 0.90), uFoam, smoothstep(0.20, 0.82, microBub * 0.55 + frothMask * 0.45));
-        vec3 froth = frothBase * mix(vec3(1.0), vec3(0.28, 0.38, 0.54), uNight);
+        vec3 frothBase = mix(${glslRgb(w.froth)}, uFoam, smoothstep(0.20, 0.82, microBub * 0.55 + frothMask * 0.45));
+        vec3 froth = frothBase * mix(vec3(1.0), ${glslRgb(w.night.froth)}, uNight);
         diffuseColor.rgb = mix(body, froth, foam);
 
         float frontRimFade = vWorldXZ.y > 0.0 ? (1.0 - smoothstep(uClipRadius - 0.22, uClipRadius - 0.01, length(vWorldXZ))) : 1.0;
@@ -699,9 +714,30 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
           normal = normalize(normal - viewRipple);
         }`
       )
-      .replace('#include <lights_fragment_end>', lightsPatch);
+      .replace('#include <lights_fragment_end>', lights);
   };
   material.customProgramCacheKey = () => 'water_sim_glass_v13';
+  if (import.meta.hot) {
+    // Hot swap: body colours, ripple and gloss go on the live material; the other colours and the
+    // sky chunk are shader text, so a change there compiles this one program again.
+    const textOf = ({ deep, mid, shallow, foam, bump, roughness, envMapIntensity, ...rest }: WaterLook) => JSON.stringify(rest);
+    watchLook(
+      () => ({ look: look('water.river'), lights: lightsPatch(look('water.river')) }),
+      (next) => {
+        const recompile = next.lights !== lights || textOf(next.look) !== textOf(w);
+        w = next.look;
+        lights = next.lights;
+        uniforms.uDeep.value.set(w.deep);
+        uniforms.uMid.value.set(w.mid);
+        uniforms.uShallow.value.set(w.shallow);
+        uniforms.uFoam.value.set(w.foam);
+        uniforms.uBump.value = w.bump;
+        material.roughness = w.roughness;
+        material.envMapIntensity = w.envMapIntensity;
+        if (recompile) material.dispose();
+      }
+    );
+  }
 
   return {
     material,

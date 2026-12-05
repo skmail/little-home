@@ -6,7 +6,9 @@ import { createFracturedRockGeo } from './triplanarPBR';
 import { triplanarMaterial } from '../look/material';
 import type { ProceduralTextureSet } from './textures';
 import { HEADRACE, HEADRACE_HALF_WIDTH, LAYOUT } from './layout';
-import { WATER_ENV_UNIFORMS, type WaterMaterial } from './water';
+import { WATER_ENV_UNIFORMS, glslNumber, glslRgb, type WaterMaterial } from './water';
+import { look, watchLook } from '../look/layer';
+import type { WaterBoilLook, WaterCurtainLook, WaterCutawayLook, WaterSprayLook } from '../look/atlas/water';
 import type { ParticleField } from './particles';
 
 export interface RiverSystem {
@@ -37,6 +39,17 @@ interface WaterSurface {
   prog: number; // 0 above the lip .. 1 at the foot and below it
   pile: number; // 1 at the foot of a fall, fading over PILE_RUN downstream
   slope: number;
+}
+
+/** Dev: a changed look entry gives `mat` new fragment text (one program compiles again). */
+function watchFragment(mat: THREE.ShaderMaterial, text: () => string): void {
+  if (import.meta.hot) {
+    watchLook(text, (t) => {
+      mat.dispose(); // releases the old program
+      mat.fragmentShader = t;
+      mat.needsUpdate = true;
+    });
+  }
 }
 
 function waterSurface(x: number, z: number): WaterSurface {
@@ -305,27 +318,7 @@ function* buildRiverSteps(
     uTime: { value: 0 },
     uSunDir: { value: new THREE.Vector3(-5.5, 10.5, 5.5).normalize() },
   };
-  const capMat = track(new THREE.ShaderMaterial({
-    uniforms: capUniforms,
-    transparent: true,
-    depthWrite: false,
-    side: THREE.FrontSide,
-    vertexShader: /* glsl */ `
-      attribute float aColH;
-      varying vec2 vUv;
-      varying vec3 vWorldPos;
-      varying vec3 vWorldNormal;
-      varying float vColH;
-      void main() {
-        vUv = uv;
-        vColH = aColH;
-        vec4 wp = modelMatrix * vec4(position, 1.0);
-        vWorldPos = wp.xyz;
-        vWorldNormal = normalize(mat3(modelMatrix) * normal);
-        gl_Position = projectionMatrix * viewMatrix * wp;
-      }
-    `,
-    fragmentShader: /* glsl */ `
+  const cutawayFragment = (c: WaterCutawayLook) => /* glsl */ `
       uniform float uTime;
       uniform vec3 uSunDir;
       varying vec2 vUv;
@@ -366,8 +359,8 @@ function* buildRiverSteps(
         float ndv = max(dot(N, V), 0.0);
 
         // True Beer-Lambert optical jewel-teal absorption (crystal clear near top -> deep emerald-indigo near bed)
-        vec3 shallowGlass = vec3(0.14, 0.42, 0.44);
-        vec3 deepGlass    = vec3(0.028, 0.125, 0.155);
+        vec3 shallowGlass = ${glslRgb(c.shallow)};
+        vec3 deepGlass    = ${glslRgb(c.deep)};
         float depthFactor = clamp(1.0 - exp(-depthFromTop * 2.8), 0.0, 1.0);
         vec3 waterCol = mix(shallowGlass, deepGlass, depthFactor);
 
@@ -376,7 +369,7 @@ function* buildRiverSteps(
         float caust2 = cNoise(vec2(vUv.x * 27.0 - uTime * 0.48, vUv.y * 7.0 + uTime * 0.22));
         float caustic = pow(clamp(1.0 - abs(caust1 - caust2) * 2.6, 0.0, 1.0), 3.0);
         float rayFade = smoothstep(0.05, 0.85, vUv.y);
-        waterCol += vec3(0.28, 0.56, 0.54) * caustic * rayFade * 0.42;
+        waterCol += ${glslRgb(c.caustics)} * caustic * rayFade * 0.42;
 
         // Subtle delicate suspended micro-bubbles inside the crystal water volume
         vec2 bubCell = vec2(vUv.x * 48.0, vUv.y * 16.0 - uTime * 0.12);
@@ -385,13 +378,13 @@ function* buildRiverSteps(
         float bRnd = cHash(bId);
         float bDist = length(bF - vec2((bRnd - 0.5) * 0.45, (fract(bRnd * 7.3) - 0.5) * 0.45));
         float bubble = smoothstep(0.11, 0.03, bDist) * step(0.84, bRnd) * smoothstep(0.15, 0.85, vUv.y);
-        waterCol += vec3(0.65, 0.86, 0.88) * bubble * 0.32;
+        waterCol += ${glslRgb(c.bubbles)} * bubble * 0.32;
 
         // Crisp glossy sunlit surface meniscus bead right at the top water-air edge (vUv.y ~ 0.94..1.0)
         float meniscus = smoothstep(0.90, 0.992, vUv.y);
         float meniscusSpec = smoothstep(0.955, 0.998, vUv.y);
-        waterCol = mix(waterCol, vec3(0.46, 0.72, 0.74), meniscus * 0.48);
-        waterCol += vec3(0.85, 0.94, 0.95) * meniscusSpec * 0.45;
+        waterCol = mix(waterCol, ${glslRgb(c.meniscus)}, meniscus * 0.48);
+        waterCol += ${glslRgb(c.meniscusSheen)} * meniscusSpec * 0.45;
 
         // Dark wet-soil contact shadow right along the bottom bed edge (grounds water into the soil cutaway!)
         float bedContact = 1.0 - smoothstep(0.0, 0.14, vUv.y);
@@ -399,19 +392,41 @@ function* buildRiverSteps(
 
         // Physical Schlick Fresnel glass reflection (catches cool sky & warm sun glints on curved crystal face)
         float fresnel = 0.04 + 0.96 * pow(1.0 - ndv, 4.2);
-        vec3 skyRefl = mix(vec3(0.54, 0.64, 0.70), vec3(0.96, 0.91, 0.82), smoothstep(-0.2, 0.8, dot(reflect(-V, N), uSunDir)));
+        vec3 skyRefl = mix(${glslRgb(c.sky)}, ${glslRgb(c.skySun)}, smoothstep(-0.2, 0.8, dot(reflect(-V, N), uSunDir)));
         vec3 H = normalize(V + uSunDir);
         float spec = pow(max(dot(N, H), 0.0), 96.0);
         waterCol = mix(waterCol, skyRefl, fresnel * 0.62);
-        waterCol += vec3(1.0, 0.95, 0.86) * spec * 0.42;
+        waterCol += ${glslRgb(c.sheen)} * spec * 0.42;
 
         // Crystal-clear optical alpha: genuinely transparent glass in top/mid so submerged rocks & bed show through!
         float baseAlpha = mix(0.26, 0.68, depthFactor);
         float alpha = clamp(baseAlpha + fresnel * 0.30 + meniscus * 0.24 + bedContact * 0.16, 0.0, 0.88) * bankFeather;
         gl_FragColor = vec4(waterCol, alpha);
       }
+    `;
+  const capMat = track(new THREE.ShaderMaterial({
+    uniforms: capUniforms,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.FrontSide,
+    vertexShader: /* glsl */ `
+      attribute float aColH;
+      varying vec2 vUv;
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+      varying float vColH;
+      void main() {
+        vUv = uv;
+        vColH = aColH;
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        vWorldNormal = normalize(mat3(modelMatrix) * normal);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
     `,
+    fragmentShader: cutawayFragment(look('water.cutaway')),
   }));
+  watchFragment(capMat, () => cutawayFragment(look('water.cutaway')));
 
   const capPos: number[] = [];
   const capUv: number[] = [];
@@ -588,40 +603,7 @@ function* buildRiverSteps(
   wfGeo.setIndex(wfIdx);
   wfGeo.computeVertexNormals();
 
-  const wfMat = track(new THREE.ShaderMaterial({
-    uniforms: {
-      uTime: WATER_ENV_UNIFORMS.uWaterTime,
-      uNight: WATER_ENV_UNIFORMS.uWaterNight,
-      uSunDir: WATER_ENV_UNIFORMS.uWaterSunDir,
-    },
-    transparent: true,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-    vertexShader: /* glsl */ `
-      uniform float uTime;
-      attribute float aLayer;
-      attribute float aSeed;
-      varying vec2 vUv;
-      varying float vLayer;
-      varying float vSeed;
-      varying vec3 vWorldPos;
-      varying vec3 vWorldNormal;
-      void main() {
-        vUv = uv;
-        vLayer = aLayer;
-        vSeed = aSeed;
-        // Subtle live hydrodynamic flutter along the pouring parabolic water sheets!
-        float midMask = sin(uv.y * 3.14159265) * sin(uv.x * 3.14159265);
-        float flutter = sin(uTime * 11.5 - uv.y * 16.0 + uv.x * 11.0 + aSeed * 5.0) * 0.65
-                      + cos(uTime * 17.0 - uv.y * 23.0 - uv.x * 7.5 + aSeed * 3.1) * 0.35;
-        vec3 p = position + normal * (flutter * (0.006 + aLayer * 0.009) * midMask);
-        vec4 wp = modelMatrix * vec4(p, 1.0);
-        vWorldPos = wp.xyz;
-        vWorldNormal = normalize(mat3(modelMatrix) * normal);
-        gl_Position = projectionMatrix * viewMatrix * wp;
-      }
-    `,
-    fragmentShader: /* glsl */ `
+  const curtainFragment = (c: WaterCurtainLook) => /* glsl */ `
       uniform float uTime;
       uniform float uNight;
       uniform vec3 uSunDir;
@@ -682,18 +664,18 @@ function* buildRiverSteps(
 
         // Natural aeration increases smoothly downward without barcode stripes
         float aerate = smoothstep(0.18, 0.85, vUv.y);
-        vec3 aquaCore = mix(vec3(0.06, 0.50, 0.56), vec3(0.36, 0.82, 0.84), smoothstep(0.26, 0.80, strands));
-        vec3 foamWhite = vec3(0.95, 0.99, 1.0);
-        vec3 sunWarm = vec3(1.03, 1.00, 0.94);
+        vec3 aquaCore = mix(${glslRgb(c.sheet.deep)}, ${glslRgb(c.sheet.lit)}, smoothstep(0.26, 0.80, strands));
+        vec3 foamWhite = ${glslRgb(c.foam)};
+        vec3 sunWarm = ${glslRgb(c.sun)};
 
         if (vLayer < 0.5) {
           // INNER LAYER: Silky backlit aquamarine liquid sheet seamlessly curving off the upper river!
           float ribbon = smoothstep(0.58 - aerate * 0.18, 0.88 - aerate * 0.12, strands);
           vec3 col = mix(aquaCore, foamWhite, ribbon * 0.68);
           float sss = pow(max(dot(V, -L), 0.0), 2.0) * 0.45 + 0.55;
-          col += vec3(0.05, 0.28, 0.28) * (1.0 - ribbon * 0.7) * sss * (1.0 - uNight * 0.82);
-          col *= mix(sunDiff * sunWarm, vec3(0.22, 0.34, 0.50), uNight);
-          col += vec3(1.0, 0.97, 0.90) * (spec * 0.48 + fresnel * 0.18 * (1.0 - uNight * 0.6));
+          col += ${glslRgb(c.scatter)} * (1.0 - ribbon * 0.7) * sss * (1.0 - uNight * 0.82);
+          col *= mix(sunDiff * sunWarm, ${glslRgb(c.night.sheet)}, uNight);
+          col += ${glslRgb(c.sheen)} * (spec * 0.48 + fresnel * 0.18 * (1.0 - uNight * 0.6));
           float alpha = clamp((0.44 + ribbon * 0.38 + fresnel * 0.14) * edgeMask, 0.0, 0.86);
           gl_FragColor = vec4(col, alpha);
         } else {
@@ -701,14 +683,49 @@ function* buildRiverSteps(
           float veilMask = smoothstep(0.56 - aerate * 0.16, 0.86 - aerate * 0.10, strands) * (0.45 + 0.55 * fineThread);
           float alpha = veilMask * (0.22 + 0.74 * aerate) * edgeMask * 0.78;
           if (alpha < 0.01) discard;
-          vec3 col = mix(vec3(0.76, 0.94, 0.95), foamWhite, smoothstep(0.35, 0.85, strands));
-          col *= mix((0.74 + 0.32 * sunDiff) * sunWarm, vec3(0.24, 0.36, 0.54), uNight);
-          col += vec3(1.0, 0.98, 0.92) * spec * 0.32;
+          vec3 col = mix(${glslRgb(c.veil)}, foamWhite, smoothstep(0.35, 0.85, strands));
+          col *= mix((0.74 + 0.32 * sunDiff) * sunWarm, ${glslRgb(c.night.veil)}, uNight);
+          col += ${glslRgb(c.veilSheen)} * spec * 0.32;
           gl_FragColor = vec4(col, alpha);
         }
       }
+    `;
+  const wfMat = track(new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: WATER_ENV_UNIFORMS.uWaterTime,
+      uNight: WATER_ENV_UNIFORMS.uWaterNight,
+      uSunDir: WATER_ENV_UNIFORMS.uWaterSunDir,
+    },
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    vertexShader: /* glsl */ `
+      uniform float uTime;
+      attribute float aLayer;
+      attribute float aSeed;
+      varying vec2 vUv;
+      varying float vLayer;
+      varying float vSeed;
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+      void main() {
+        vUv = uv;
+        vLayer = aLayer;
+        vSeed = aSeed;
+        // Subtle live hydrodynamic flutter along the pouring parabolic water sheets!
+        float midMask = sin(uv.y * 3.14159265) * sin(uv.x * 3.14159265);
+        float flutter = sin(uTime * 11.5 - uv.y * 16.0 + uv.x * 11.0 + aSeed * 5.0) * 0.65
+                      + cos(uTime * 17.0 - uv.y * 23.0 - uv.x * 7.5 + aSeed * 3.1) * 0.35;
+        vec3 p = position + normal * (flutter * (0.006 + aLayer * 0.009) * midMask);
+        vec4 wp = modelMatrix * vec4(p, 1.0);
+        vWorldPos = wp.xyz;
+        vWorldNormal = normalize(mat3(modelMatrix) * normal);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
     `,
+    fragmentShader: curtainFragment(look('water.curtain')),
   }));
+  watchFragment(wfMat, () => curtainFragment(look('water.curtain')));
   const wfCurtainsMesh = new THREE.Mesh(wfGeo, wfMat);
   wfCurtainsMesh.name = 'waterfallCurtains3D';
   wfCurtainsMesh.renderOrder = 3;
@@ -766,35 +783,7 @@ function* buildRiverSteps(
   boilGeo.setIndex(boilIdx);
   boilGeo.computeVertexNormals();
 
-  const boilMat = track(new THREE.ShaderMaterial({
-    uniforms: {
-      uTime: WATER_ENV_UNIFORMS.uWaterTime,
-      uNight: WATER_ENV_UNIFORMS.uWaterNight,
-      uSunDir: WATER_ENV_UNIFORMS.uWaterSunDir,
-    },
-    transparent: true,
-    depthWrite: false,
-    vertexShader: /* glsl */ `
-      uniform float uTime;
-      attribute float aSeed;
-      varying vec2 vUv;
-      varying float vSeed;
-      varying vec3 vWorldNormal;
-      void main() {
-        vUv = uv;
-        vSeed = aSeed;
-        vec2 d = (uv - 0.5) * 2.0;
-        float r = length(d);
-        float centerW = 1.0 - smoothstep(0.15, 0.95, r);
-        // Live undulating aerated plunge cushion boil!
-        float pulse = sin(uTime * 7.8 - r * 8.0 + aSeed * 4.0) * 0.6
-                    + cos(uTime * 11.4 + d.x * 6.5 - d.y * 5.2 + aSeed * 2.1) * 0.4;
-        vec3 p = position + vec3(0.0, pulse * 0.015 * centerW, 0.0);
-        vWorldNormal = normalize(mat3(modelMatrix) * normal);
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
-      }
-    `,
-    fragmentShader: /* glsl */ `
+  const boilFragment = (b: WaterBoilLook) => /* glsl */ `
       uniform float uTime;
       uniform float uNight;
       uniform vec3 uSunDir;
@@ -841,12 +830,42 @@ function* buildRiverSteps(
         if (alpha < 0.01) discard;
 
         float sunLit = max(dot(normalize(vWorldNormal), normalize(uSunDir)), 0.0) * 0.45 + 0.55;
-        vec3 col = mix(vec3(0.56, 0.88, 0.90), vec3(0.97, 0.99, 1.0), smoothstep(0.28, 0.78, coreBoil * 0.7 + froth * 0.6));
-        col *= mix(vec3(sunLit * 1.04, sunLit * 1.01, sunLit * 0.96), vec3(0.22, 0.34, 0.50), uNight);
+        vec3 col = mix(${glslRgb(b.thin)}, ${glslRgb(b.dense)}, smoothstep(0.28, 0.78, coreBoil * 0.7 + froth * 0.6));
+        col *= mix(vec3(${b.sun.map((n) => `sunLit * ${glslNumber(n)}`).join(', ')}), ${glslRgb(b.night)}, uNight);
         gl_FragColor = vec4(col, alpha);
       }
+    `;
+  const boilMat = track(new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: WATER_ENV_UNIFORMS.uWaterTime,
+      uNight: WATER_ENV_UNIFORMS.uWaterNight,
+      uSunDir: WATER_ENV_UNIFORMS.uWaterSunDir,
+    },
+    transparent: true,
+    depthWrite: false,
+    vertexShader: /* glsl */ `
+      uniform float uTime;
+      attribute float aSeed;
+      varying vec2 vUv;
+      varying float vSeed;
+      varying vec3 vWorldNormal;
+      void main() {
+        vUv = uv;
+        vSeed = aSeed;
+        vec2 d = (uv - 0.5) * 2.0;
+        float r = length(d);
+        float centerW = 1.0 - smoothstep(0.15, 0.95, r);
+        // Live undulating aerated plunge cushion boil!
+        float pulse = sin(uTime * 7.8 - r * 8.0 + aSeed * 4.0) * 0.6
+                    + cos(uTime * 11.4 + d.x * 6.5 - d.y * 5.2 + aSeed * 2.1) * 0.4;
+        vec3 p = position + vec3(0.0, pulse * 0.015 * centerW, 0.0);
+        vWorldNormal = normalize(mat3(modelMatrix) * normal);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+      }
     `,
+    fragmentShader: boilFragment(look('water.boil')),
   }));
+  watchFragment(boilMat, () => boilFragment(look('water.boil')));
   const plungeBoilMesh = new THREE.Mesh(boilGeo, boilMat);
   plungeBoilMesh.name = 'waterfallPlungeBoil3D';
   plungeBoilMesh.renderOrder = 3;
@@ -919,6 +938,24 @@ function* buildRiverSteps(
     sprayAlphaAttr.needsUpdate = true;
   }
 
+  const sprayFragment = (m: WaterSprayLook) => /* glsl */ `
+      uniform sampler2D uMap;
+      uniform float uNight;
+      varying float vAlpha;
+      void main() {
+        vec2 pc = gl_PointCoord - 0.5;
+        float r2 = dot(pc, pc);
+        if (r2 > 0.25) discard;
+        vec4 tex = texture2D(uMap, gl_PointCoord);
+        // Ultra-soft sunlit airy mist strictly over the plunge water (zero blurry dots over boulders!)
+        float radialFeather = exp(-r2 * 16.0) * smoothstep(0.25, 0.06, r2);
+        float a = tex.a * radialFeather * vAlpha * 0.42;
+        if (a < 0.008) discard;
+        vec3 col = mix(${glslRgb(m.thin)}, ${glslRgb(m.dense)}, tex.a);
+        col *= mix(vec3(1.0), ${glslRgb(m.night)}, uNight);
+        gl_FragColor = vec4(col, a);
+      }
+    `;
   const sprayMat = track(new THREE.ShaderMaterial({
     uniforms: { uMap: { value: textures.smokeSprite }, uNight: WATER_ENV_UNIFORMS.uWaterNight },
     transparent: true,
@@ -934,25 +971,9 @@ function* buildRiverSteps(
         gl_Position = projectionMatrix * mvPos;
       }
     `,
-    fragmentShader: /* glsl */ `
-      uniform sampler2D uMap;
-      uniform float uNight;
-      varying float vAlpha;
-      void main() {
-        vec2 pc = gl_PointCoord - 0.5;
-        float r2 = dot(pc, pc);
-        if (r2 > 0.25) discard;
-        vec4 tex = texture2D(uMap, gl_PointCoord);
-        // Ultra-soft sunlit airy mist strictly over the plunge water (zero blurry dots over boulders!)
-        float radialFeather = exp(-r2 * 16.0) * smoothstep(0.25, 0.06, r2);
-        float a = tex.a * radialFeather * vAlpha * 0.42;
-        if (a < 0.008) discard;
-        vec3 col = mix(vec3(0.92, 0.98, 0.99), vec3(1.02, 1.01, 0.98), tex.a);
-        col *= mix(vec3(1.0), vec3(0.14, 0.20, 0.32), uNight);
-        gl_FragColor = vec4(col, a);
-      }
-    `,
+    fragmentShader: sprayFragment(look('water.spray')),
   }));
+  watchFragment(sprayMat, () => sprayFragment(look('water.spray')));
   const sprayPoints = new THREE.Points(sprayGeo, sprayMat);
   sprayPoints.name = 'waterfallSpray3D';
   sprayPoints.renderOrder = 4;

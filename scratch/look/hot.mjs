@@ -56,11 +56,13 @@ const nextSwap = async (since, ms = 30000) => {
 // The tints the tint case looks for in the batched vertex colours, as linear RGB (three's working space).
 const lin = (hex) => [16, 8, 0].map((sh) => ((hex >> sh) & 255) / 255).map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
 const TINTS = [0x18181b, 0x80181b].map(lin);
+// Step 11a: shader text the water cases put into the river and the falling-sheet programs.
+const PROBES = ['glintCol = vec3(1.25, 1.38, 1.12)', 'aquaCore = mix(vec3(0.03, 0.50, 0.56)'];
 
 // Live state: programs (three's ids grow with each compile), the grade uniform as the GPU holds
 // it, and the river stone materials as the renderer binds them.
 const state = (page) =>
-  page.evaluate((tints) => {
+  page.evaluate(({ tints, probes }) => {
     const r = window.__RENDERER__;
     const gl = r.getContext();
     const progs = r.info.programs;
@@ -118,8 +120,10 @@ const state = (page) =>
     let canopySSS = null;
     for (const m of lamberts) if (m.color.getHex() === 0xe6dad0 && m.map) canopySSS = r.properties.get(m).uniforms?.uFoliageSSS?.value ?? null;
     const sky = window.__SCENE__.background?.getHexString?.() ?? null;
-    return { canopySSS, sky, leaf, aperture, sun, lightingProbe, maxProgramId: Math.max(...progs.map((p) => p.id)), programs: progs.length, graniteCool: loc ? gl.getUniform(grade.program, loc) : null, stones, standards, roofs, lambertColors, tinted };
-  }, TINTS);
+    // Step 11a: programs whose fragment source holds each probe text.
+    const probed = probes.map((t) => progs.filter((p) => gl.getShaderSource(fragOf(p)).includes(t)).length);
+    return { probed, canopySSS, sky, leaf, aperture, sun, lightingProbe, maxProgramId: Math.max(...progs.map((p) => p.id)), programs: progs.length, graniteCool: loc ? gl.getUniform(grade.program, loc) : null, stones, standards, roofs, lambertColors, tinted };
+  }, { tints: TINTS, probes: PROBES });
 
 async function openPage(query) {
   const page = await (await browser.newContext({ viewport: VIEW })).newPage();
@@ -216,6 +220,14 @@ try {
   await hotCase(plain, 'shared moss (moss.color red 0.16 -> 0.1)', 'atlas/surface.ts', "'moss.color': [0.16, 0.24, 0.05]", "'moss.color': [0.1, 0.24, 0.05]", (b, a, c, s) =>
     /moss\.color \(\d+ rebuilt\)/.test(s) && b.stones.length > 0 && b.stones.every((x, i) => Math.abs(a.stones[i].mossR / x.mossR - 0.1 / 0.16) < 1e-5)
       ? true : `compiled ${c}, uMossCol.x ${b.stones.map((x) => x.mossR)} -> ${a.stones.map((x) => x.mossR)}`);
+  // Step 11a: a river colour inside its shader text (one program again, the source holds it), and a
+  // colour of the falling sheets (a ShaderMaterial of river.ts: its new text compiles one program).
+  await hotCase(plain, 'water shader colour (water.river glint 1.5 -> 1.25)', 'atlas/water.ts', 'glint: [1.5, 1.38, 1.12]', 'glint: [1.25, 1.38, 1.12]', (b, a, c, s) =>
+    s.includes('water.river (1 rebuilt)') && c === 1 && b.probed[0] === 0 && a.probed[0] === 1 && a.programs === b.programs
+      ? true : `compiled ${c}, programs with the glint ${b.probed[0]} -> ${a.probed[0]}, programs ${b.programs} -> ${a.programs}`);
+  await hotCase(plain, 'falls colour (water.curtain sheet deep 0.06 -> 0.03)', 'atlas/water.ts', 'sheet: { deep: [0.06, 0.5, 0.56]', 'sheet: { deep: [0.03, 0.5, 0.56]', (b, a, c, s) =>
+    s.includes('water.curtain (1 rebuilt)') && c === 1 && b.probed[1] === 0 && a.probed[1] === 1 && a.programs === b.programs
+      ? true : `compiled ${c}, programs with the sheet ${b.probed[1]} -> ${a.probed[1]}, programs ${b.programs} -> ${a.programs}`);
   await plain.context().close();
 
   // Step 5b, in the train scene: a Lambert wood value (trestle struts and the fence share one
