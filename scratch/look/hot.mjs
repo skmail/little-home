@@ -57,7 +57,8 @@ const nextSwap = async (since, ms = 30000) => {
 const lin = (hex) => [16, 8, 0].map((sh) => ((hex >> sh) & 255) / 255).map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
 const TINTS = [0x18181b, 0x80181b].map(lin);
 // Step 11a: shader text the water cases put into the river and the falling-sheet programs.
-const PROBES = ['glintCol = vec3(1.25, 1.38, 1.12)', 'aquaCore = mix(vec3(0.03, 0.50, 0.56)'];
+// Step 11c: the uniform a table shadow with a reach declares.
+const PROBES = ['glintCol = vec3(1.25, 1.38, 1.12)', 'aquaCore = mix(vec3(0.03, 0.50, 0.56)', '// hot probe roof', 'uniform vec2 uReach'];
 
 // Live state: programs (three's ids grow with each compile), the grade uniform as the GPU holds
 // it, and the river stone materials as the renderer binds them.
@@ -87,7 +88,11 @@ const state = (page) =>
     const roofs = [...all].filter((m) => m.customProgramCacheKey?.().startsWith('triplanar_v6_roof')).map((m) => {
       const p = r.properties.get(m);
       const fs = p.currentProgram && gl.getAttachedShaders(p.currentProgram.program).find((x) => gl.getShaderParameter(x, gl.SHADER_TYPE) === gl.FRAGMENT_SHADER);
-      return { microGrain: p.uniforms?.uMicroGrain?.value, damp: fs && /dampBase \* ([\d.]+)\)/.exec(gl.getShaderSource(fs))?.[1] };
+      // Step 11b: the roof texture (pbr.mossyRoof) as the material binds it.
+      const tex = p.uniforms?.uPbrAlbedo?.value;
+      let texSum = 0;
+      if (tex) for (let i = 0; i < tex.image.data.length; i += 97) texSum += tex.image.data[i];
+      return { microGrain: p.uniforms?.uMicroGrain?.value, damp: fs && /dampBase \* ([\d.]+)\)/.exec(gl.getShaderSource(fs))?.[1], texVersion: tex?.version, texSum };
     });
     // Lambert materials (matte wood and metal) by colour, and the vertices of batched meshes that
     // hold each probe tint.
@@ -122,7 +127,25 @@ const state = (page) =>
     const sky = window.__SCENE__.background?.getHexString?.() ?? null;
     // Step 11a: programs whose fragment source holds each probe text.
     const probed = probes.map((t) => progs.filter((p) => gl.getShaderSource(fragOf(p)).includes(t)).length);
-    return { probed, canopySSS, sky, leaf, aperture, sun, lightingProbe, maxProgramId: Math.max(...progs.map((p) => p.id)), programs: progs.length, graniteCool: loc ? gl.getUniform(grade.program, loc) : null, stones, standards, roofs, lambertColors, tinted };
+    // Step 11b: the modern green-roof tufts' colour (use modern.roofGarden).
+    let sedum = null;
+    for (const m of lamberts) if (m.userData.lookUse === 'modern.roofGarden') sedum = m.color.getHexString();
+    // Step 11c: the table's analytic shadow (table.shadow) as the material holds it.
+    let table = null;
+    window.__SCENE__.traverse((o) => {
+      const u = o.material?.uniforms;
+      if (u?.uRadius && u?.uLit) table = { soft: u.uSoft.value, reach: u.uReach ? u.uReach.value.toArray() : null };
+    });
+    // Step 11d: every colour map the scene binds, by uuid (version and a byte sum), to see which maps a texture value refills.
+    const maps = {};
+    window.__SCENE__.traverse((o) => [o.material].flat().forEach((m) => {
+      const t = m?.map;
+      if (!t?.image?.data || maps[t.uuid]) return;
+      let sum = 0;
+      for (let i = 0; i < t.image.data.length; i += 97) sum += t.image.data[i];
+      maps[t.uuid] = { version: t.version, sum };
+    }));
+    return { maps, table, sedum, probed, canopySSS, sky, leaf, aperture, sun, lightingProbe, maxProgramId: Math.max(...progs.map((p) => p.id)), programs: progs.length, graniteCool: loc ? gl.getUniform(grade.program, loc) : null, stones, standards, roofs, lambertColors, tinted };
   }, { tints: TINTS, probes: PROBES });
 
 async function openPage(query) {
@@ -212,8 +235,8 @@ try {
       ? true : `compiled ${c}, uAperture ${b.aperture} -> ${a.aperture}`);
   // Step 9: a plant kind's value on its live uniform, the sky entry on the live background, and the
   // shared moss colour on every stone that reads it (a material's mossTint multiplies it).
-  await hotCase(plain, 'foliage value (foliage.broadleafCanopy translucency 0.22 -> 0.3)', 'atlas/foliage.ts', "'foliage.broadleafCanopy': { color: 0xe6dad0, translucency: 0.22 }", "'foliage.broadleafCanopy': { color: 0xe6dad0, translucency: 0.3 }", (b, a, c, s) =>
-    s.includes('foliage.broadleafCanopy (1 rebuilt)') && c === 0 && Math.abs(b.canopySSS - 0.22) < 1e-6 && Math.abs(a.canopySSS - 0.3) < 1e-6
+  await hotCase(plain, 'foliage value (foliage.broadleafCanopy translucency 0.22 -> 0.3)', 'atlas/foliage.ts', "translucency: 0.22,\n    palette: { hue: { oak: 0.11", "translucency: 0.3,\n    palette: { hue: { oak: 0.11", (b, a, c, s) =>
+    /foliage\.broadleafCanopy \(\d+ rebuilt\)/.test(s) && c === 0 && Math.abs(b.canopySSS - 0.22) < 1e-6 && Math.abs(a.canopySSS - 0.3) < 1e-6
       ? true : `compiled ${c}, uFoliageSSS ${b.canopySSS} -> ${a.canopySSS}`);
   await hotCase(plain, 'sky value (light.classic sky day 0xc1b4a4 -> 0x80b4a4)', 'atlas/light.ts', 'day: 0xc1b4a4', 'day: 0x80b4a4', (b, a, c, s) =>
     /light\.classic \(\d+ rebuilt\)/.test(s) && c === 0 && b.sky === 'c1b4a4' && a.sky === '80b4a4' ? true : `compiled ${c}, sky ${b.sky} -> ${a.sky}`);
@@ -228,7 +251,34 @@ try {
   await hotCase(plain, 'falls colour (water.curtain sheet deep 0.06 -> 0.03)', 'atlas/water.ts', 'sheet: { deep: [0.06, 0.5, 0.56]', 'sheet: { deep: [0.03, 0.5, 0.56]', (b, a, c, s) =>
     s.includes('water.curtain (1 rebuilt)') && c === 1 && b.probed[1] === 0 && a.probed[1] === 1 && a.programs === b.programs
       ? true : `compiled ${c}, programs with the sheet ${b.probed[1]} -> ${a.probed[1]}, programs ${b.programs} -> ${a.programs}`);
+  // Step 11b: the roof colour slot (empty by default: nothing inserted) puts its text into the one
+  // roof program, and a moss value of the roof texture refills the live roof map.
+  await hotCase(plain, 'roof colour slot (surface.roof color)', 'atlas/surface.ts', "color: ''", "color: '// hot probe roof'", (b, a, c, s) =>
+    s.includes('surface.roof (2 rebuilt)') && c >= 1 && b.probed[2] === 0 && a.probed[2] === 1 && a.programs === b.programs
+      ? true : `compiled ${c}, programs with the slot text ${b.probed[2]} -> ${a.probed[2]}, programs ${b.programs} -> ${a.programs}`);
+  await hotCase(plain, 'roof texture value (pbr.mossyRoof moss hollow 0.045 -> 0.08)', 'atlas/pbr.ts', 'hollow: [0.045,', 'hollow: [0.08,', (b, a, c, s) =>
+    s.includes('pbr.mossyRoof (1 rebuilt)') && c === 0 && a.roofs.length === 2 && a.roofs.every((x, i) => x.texVersion > b.roofs[i].texVersion && x.texSum !== b.roofs[i].texSum)
+      ? true : `compiled ${c}, roofs ${JSON.stringify(b.roofs)} -> ${JSON.stringify(a.roofs)}`);
+  // Step 11c: the table's shadow shape. A reach gives the table new text (one program, with uReach);
+  // the softness and the reach reach the live uniforms.
+  await hotCase(plain, 'table shadow (table.shadow softness 1.15 -> 1.6, reach [0, 0] -> [-6, 0])', 'atlas/table.ts', 'softness: 1.15, reach: [0, 0]', 'softness: 1.6, reach: [-6, 0]', (b, a, c, s) =>
+    s.includes('table.shadow (1 rebuilt)') && c === 1 && b.probed[3] === 0 && a.probed[3] === 1 && a.programs === b.programs &&
+    b.table.reach === null && a.table.soft === 1.6 && a.table.reach?.[0] === -6 && a.table.reach?.[1] === 0
+      ? true : `compiled ${c}, programs with uReach ${b.probed[3]} -> ${a.probed[3]}, table ${JSON.stringify(b.table)} -> ${JSON.stringify(a.table)}`);
+  // Step 11d: a wood colour of a canvas texture (texture.oakPlank tint) repaints its live map, and only it.
+  await hotCase(plain, 'wood texture colour (texture.oakPlank tint red 1.06 -> 1.2)', 'atlas/texture.ts', 'tint: [1.06, 0.9, 0.7]', 'tint: [1.2, 0.9, 0.7]', (b, a, c, s) => {
+    const changed = Object.keys(b.maps).filter((k) => a.maps[k] && a.maps[k].version > b.maps[k].version && a.maps[k].sum !== b.maps[k].sum);
+    const refilled = Object.keys(b.maps).filter((k) => a.maps[k] && a.maps[k].version > b.maps[k].version);
+    return s.includes('texture.oakPlank (1 rebuilt)') && c === 0 && changed.length === 1 && refilled.length === 1
+      ? true : `compiled ${c}, maps refilled ${refilled.length}, changed ${changed.length} of ${Object.keys(b.maps).length}`;
+  });
   await plain.context().close();
+
+  // Step 11b, in the modern scene: the green-roof tufts' material value on the live material.
+  const modern = await openPage('&scene=modern');
+  await hotCase(modern, 'Lambert matte value (matte.sedum color 0xffffff -> 0xa08452)', 'atlas/matte.ts', "'matte.sedum': { color: 0xffffff }", "'matte.sedum': { color: 0xa08452 }", (b, a, c, s) =>
+    s.includes('matte.sedum (1 rebuilt)') && b.sedum === 'ffffff' && a.sedum === 'a08452' ? true : `compiled ${c}, sedum ${b.sedum} -> ${a.sedum}`);
+  await modern.context().close();
 
   // Step 5b, in the train scene: a Lambert wood value (trestle struts and the fence share one
   // material), and a use tint, which repaints the coal's vertices in the merged train batch.
@@ -249,5 +299,5 @@ try {
 for (const r of results) console.log(`${r.ok ? 'PASS' : 'FAIL'} ${r.name}${r.swap ? ` | ${r.swap} in ${r.swapMs} ms, ${r.compiled} compiled | back: ${r.back}` : ''}${r.why ? ` | ${r.why}` : ''}`);
 const errors = logs.filter((l) => /PAGEERROR|\[hmr\] Failed|\[look\] no hot swap/.test(l.text));
 for (const e of errors) console.log(`LOG ${e.text.slice(0, 200)}`);
-console.log(`page loads: ${navs} (expected 3: one per page)`);
-process.exit(results.every((r) => r.ok) && navs === 3 && errors.length === 0 ? 0 : 1);
+console.log(`page loads: ${navs} (expected 4: one per page)`);
+process.exit(results.every((r) => r.ok) && navs === 4 && errors.length === 0 ? 0 : 1);

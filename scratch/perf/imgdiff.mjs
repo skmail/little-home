@@ -1,5 +1,5 @@
 // Look guard: same frames from two builds, compared pixel by pixel.
-// Use: node scratch/perf/imgdiff.mjs <distA> <distB> [--only=case,case] [--out=dir]
+// Use: node scratch/perf/imgdiff.mjs <distA> <distB> [--only=case,case] [--out=dir] [--query=&effect=name]
 // Both pages step the same fixed clock (t = 10 s + k/60), so wind, water and animals pose alike.
 // A vs A (same dist twice) gives the floor (particles that use Math.random, GPU nondeterminism).
 // Reports mean |diff| (0-255), the 99.9th percentile and the share of pixels over 8 levels.
@@ -18,7 +18,7 @@ const caseNames = only.length ? only : [...SCENES.map((s) => `${s}-orbit`), `${S
 
 // The start camera drifts with the auto-orbit before the probe stops it, so B reuses A's camera.
 const shot = async (browser, dist, name, cam) => {
-  const { page } = await openCase(browser, dist, name);
+  const { page } = await openCase(browser, dist, name, { query: flag('query') });
   const used = await page.evaluate((cam) => {
     const c = cam ?? window.__PROBE_CAM__;
     for (let k = 0; k < 90; k++) {
