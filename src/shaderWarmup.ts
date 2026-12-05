@@ -94,7 +94,8 @@ export async function warmProgramsAsync(
   onProgress?: (fraction: number) => void
 ): Promise<number> {
   const programs = renderer.info.programs as WarmProgram[];
-  const before = programs.length;
+  // A set, not a count: a live look swap drops programs too (dev).
+  const before = new Set(programs);
   const prevTarget = renderer.getRenderTarget();
   for (let i = 0; i < jobs.length; i++) {
     const job = jobs[i];
@@ -105,7 +106,7 @@ export async function warmProgramsAsync(
     const pause = sliceYield();
     if (pause) await pause;
   }
-  const fresh = programs.slice(before);
+  const fresh = programs.filter((p) => !before.has(p));
   if (!wait) return fresh.length;
 
   if (renderer.extensions.has('KHR_parallel_shader_compile')) {
@@ -124,4 +125,19 @@ export async function warmProgramsAsync(
     if (pause) await pause;
   }
   return fresh.length;
+}
+
+/**
+ * Resolves once the GPU has run every command sent so far: a fence, polled once a frame, so the
+ * main thread never waits. A sync call made after it (a program's first use) finds the GPU process idle.
+ */
+export async function gpuDrained(gl: WebGL2RenderingContext): Promise<void> {
+  const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+  if (sync === null) return;
+  gl.flush();
+  try {
+    while (gl.getSyncParameter(sync, gl.SYNC_STATUS) !== gl.SIGNALED) await nextPaintFrame();
+  } finally {
+    gl.deleteSync(sync);
+  }
 }

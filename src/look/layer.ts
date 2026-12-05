@@ -193,7 +193,9 @@ export function glsl(source: string): string {
 
 interface Watcher {
   read: () => unknown;
-  apply: (value: unknown) => void;
+  apply: (value: unknown, prepared: unknown) => void;
+  /** Work that does not touch the live objects (a worker, a new render target); its result goes to apply. */
+  prepare?: (value: unknown) => Promise<unknown>;
   /** The atlas ids the last read() looked up. */
   ids: Set<string>;
 }
@@ -217,12 +219,36 @@ function track(w: Watcher): unknown {
 /**
  * Dev only. `read` builds a value from atlas entries; `apply` puts a new value on the live
  * objects. After a hot update, `apply(read())` runs again only when an entry that `read` looked
- * up has changed. Call it inside `if (import.meta.hot)`, so a build drops it with its closures.
+ * up has changed. Heavy work goes in `prepare`: it runs first, while the old look stays on screen,
+ * and its result is apply's second argument. Call it inside `if (import.meta.hot)`, so a build
+ * drops it with its closures.
  */
-export function watchLook<T>(read: () => T, apply: (value: T) => void): void {
-  const w: Watcher = { read, apply: apply as (value: unknown) => void, ids: new Set() };
+export function watchLook<T, P = undefined>(read: () => T, apply: (value: T, prepared: P) => void, prepare?: (value: T) => Promise<P>): void {
+  const w: Watcher = {
+    read,
+    apply: apply as Watcher['apply'],
+    prepare: prepare as Watcher['prepare'],
+    ids: new Set(),
+  };
   track(w);
   watchers.push(w);
+}
+
+/**
+ * Dev only: how the watchers' changes reach the screen. The default applies them at once; main.ts
+ * sets one that holds the frame, applies them, and compiles the new programs before it draws again.
+ */
+let commit: (apply: () => void) => Promise<void> = async (apply) => apply();
+export function setLookCommit(c: (apply: () => void) => Promise<void>): void {
+  commit = c;
+}
+
+// The swaps in flight, one after the other.
+let swapDone: Promise<void> = /* @__PURE__ */ Promise.resolve();
+
+/** Dev only: resolves when the look of the last swap is on screen; rejects when that swap failed. */
+export function lookSwapDone(): Promise<void> {
+  return swapDone;
 }
 
 /** Dev only: before a hot update re-runs atlas or effect modules. */
@@ -245,10 +271,17 @@ export function setEffects(names: string[]): Promise<{ previous: string[]; unwat
     beginLookSwap();
     stack = layers;
     stackNames = [...names];
-    return { previous, unwatched: endLookSwap() };
+    const unwatched = endLookSwap();
+    await swapDone;
+    return { previous, unwatched };
   });
   effectsQueue = run.catch(() => undefined);
   return run;
+}
+
+/** Dev only: the names of the running effect stack (a repaint worker loads the same). */
+export function currentEffects(): string[] {
+  return [...stackNames];
 }
 
 /** Dev only: the new layer of a loaded effect whose file changed (the look-hot plugin's accept() calls it). */
@@ -276,8 +309,9 @@ function same(a: unknown, b: unknown): boolean {
 
 /**
  * Dev only: after the update. Finds the ids whose default or layer value changed and runs again
- * only the watchers that read one. Returns the changed ids that were read, but by no watcher:
- * the caller reloads the page for those, as nothing else can apply them.
+ * only the watchers that read one: their prepare work first, then every apply in one task, through
+ * the commit (lookSwapDone() says when it is on screen). Returns the changed ids that were read, but
+ * by no watcher: the caller reloads the page for those, as nothing else can apply them.
  */
 export function endLookSwap(): string[] {
   if (swap === null) return [];
@@ -293,7 +327,16 @@ export function endLookSwap(): string[] {
   const hit = watchers.filter((w) => changed.some((id) => w.ids.has(id)));
   const unwatched = changed.filter((id) => everRead.has(id) && !hit.some((w) => w.ids.has(id)));
   if (unwatched.length > 0) return unwatched;
-  for (const w of hit) w.apply(track(w));
-  console.info(`[look] hot swap: ${changed.join(', ')} (${hit.length} rebuilt)`);
+  // Read now: the stack may change again before the swap runs.
+  const values = hit.map(track);
+  const run = async () => {
+    const prepared = await Promise.all(hit.map((w, i) => w.prepare?.(values[i])));
+    // All applies in one task, so no frame shows half of the new look.
+    await commit(() => {
+      for (let i = 0; i < hit.length; i++) hit[i].apply(values[i], prepared[i]);
+    });
+    console.info(`[look] hot swap: ${changed.join(', ')} (${hit.length} rebuilt)`);
+  };
+  swapDone = swapDone.catch(() => undefined).then(run);
   return [];
 }

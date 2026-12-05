@@ -45,13 +45,10 @@ const glslFloat = (n: number) => (String(n).split('.')[1]?.length ?? 0) >= 2 ? S
 const glslVec3 = (v: Vec3) => `vec3(${v.map(glslFloat).join(', ')})`;
 
 /**
- * Bakes the studio environment (light.environment) into a PMREM map: a sky dome and three bright
- * cards, so glaze, wet stone, water and iron catch image-based light and reflections.
+ * The studio environment (light.environment): a sky dome and three bright cards, so glaze, wet
+ * stone, water and iron catch image-based light and reflections.
  */
-function buildProceduralStudioEnvironment(renderer: THREE.WebGLRenderer, env: EnvironmentLight): THREE.WebGLRenderTarget {
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  pmrem.compileEquirectangularShader();
-
+function studioEnvScene(env: EnvironmentLight): THREE.Scene {
   const envScene = new THREE.Scene();
   envScene.background = new THREE.Color(env.background);
 
@@ -85,13 +82,11 @@ function buildProceduralStudioEnvironment(renderer: THREE.WebGLRenderer, env: En
   // The sun's card (drives the specular highlights on water, wet granite and iron), the cool sky
   // softbox from the front left (sky in shadowed cavities and water), and the overhead sky card
   // (the water's Fresnel reflections).
-  const cards = (
-    [
-      [env.key, 14, 14],
-      [env.fill, 24, 16],
-      [env.rim, 20, 14],
-    ] as const
-  ).map(([panel, w, h]) => {
+  for (const [panel, w, h] of [
+    [env.key, 14, 14],
+    [env.fill, 24, 16],
+    [env.rim, 20, 14],
+  ] as const) {
     const card = new THREE.Mesh(
       new THREE.PlaneGeometry(w, h),
       new THREE.MeshBasicMaterial({ color: new THREE.Color(...panel.color), side: THREE.DoubleSide })
@@ -99,19 +94,30 @@ function buildProceduralStudioEnvironment(renderer: THREE.WebGLRenderer, env: En
     card.position.set(...panel.position);
     card.lookAt(0, 0, 0);
     envScene.add(card);
-    return card;
-  });
+  }
 
+  return envScene;
+}
+
+/** Bakes the studio environment's scene into a PMREM map, and frees the scene. */
+function buildProceduralStudioEnvironment(
+  renderer: THREE.WebGLRenderer,
+  envScene: THREE.Scene,
+  // Dev: one generator for the load and every live swap, so its blur program compiles once.
+  keptPmrem?: THREE.PMREMGenerator
+): THREE.WebGLRenderTarget {
+  const pmrem = keptPmrem ?? new THREE.PMREMGenerator(renderer);
+  if (!keptPmrem) pmrem.compileEquirectangularShader();
   const envRT = pmrem.fromScene(envScene, 0.035);
 
   // Clean up temporary generator resources
-  domeGeo.dispose();
-  domeMat.dispose();
-  for (const card of cards) {
-    card.geometry.dispose();
-    card.material.dispose();
-  }
-  pmrem.dispose();
+  envScene.traverse((o) => {
+    const m = o as THREE.Mesh<THREE.BufferGeometry, THREE.Material>;
+    if (!m.isMesh) return;
+    m.geometry.dispose();
+    m.material.dispose();
+  });
+  if (!keptPmrem) pmrem.dispose();
 
   return envRT;
 }
@@ -192,16 +198,31 @@ async function assembleBuiltScene(
   scene.background = new THREE.Color(L.sky.day);
 
   // The studio environment (light.environment), baked once into a PMREM map.
-  let envRT = track(buildProceduralStudioEnvironment(renderer, look('light.environment')));
+  const devPmrem = import.meta.hot ? new THREE.PMREMGenerator(renderer) : undefined;
+  let envRT = track(buildProceduralStudioEnvironment(renderer, studioEnvScene(look('light.environment')), devPmrem));
   scene.environment = envRT.texture;
   scene.environmentIntensity = L.environment;
   if (import.meta.hot) {
+    // The bake's target format (PMREM: half float, linear), so the warmed programs are the ones it uses.
+    const envTarget = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, colorSpace: THREE.LinearSRGBColorSpace });
+    const envCamera = new THREE.PerspectiveCamera(90, 1, 0.1, 100);
     watchLook(
       () => look('light.environment'),
-      (env) => {
+      (_, envScene: THREE.Scene) => {
         envRT.dispose();
-        envRT = track(buildProceduralStudioEnvironment(renderer, env));
+        envRT = track(buildProceduralStudioEnvironment(renderer, envScene, devPmrem));
         scene.environment = envRT.texture;
+      },
+      // The new scene's programs compile while the old look stays on screen; the bake waits for the
+      // swap's held frame, as its first use of a program asks the GPU process and waits behind the frames.
+      async (env) => {
+        const envScene = studioEnvScene(env);
+        const target = renderer.getRenderTarget();
+        renderer.setRenderTarget(envTarget);
+        const ready = renderer.compileAsync(envScene, envCamera);
+        renderer.setRenderTarget(target);
+        await ready;
+        return envScene;
       }
     );
   }

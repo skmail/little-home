@@ -148,6 +148,36 @@ flowchart LR
     Done: `metal.railSteel` (the rail shader's rust and worn-head colours, in its text; the program key holds them, so a new colour compiles a new program); `matte.twine` with the use `hayBale.twine`; `matte.tarCanvas` with the use `train.roof` (Lambert, the maps from the call). Proof and load: as f. Reach: `scratch/look/reach/sootRails.ts` (day): black rails, an orange canvas roof (`scratch/look/shots/sootRails.jpg`).
     Open: colour `params` for the paint-worker textures (`paintOakBark`, `paintRocketHullRows`, `paintRocketFins`, `paintHatchSteel`, `paintBoardConcrete`, `paintInteriorWall`, `paintWarmOakInterior`, `paintWeatherStreak`, `paintTerrainGroundMap`; the paint worker must import their atlas area and get the effect stack, as the texture worker does) and the local scene textures (hay, knit, concrete).
 
+- [x] 12. A live effect switch with no freeze (dev). Before, `setEffects` ran every watcher in one task, and the next frame compiled every new program in one block. Target: no main-thread block over 33 ms in any switch.
+  Measured with `scratch/look/swap_probe.mjs` (own dev server, headless Chrome on the real GPU, Retina size; each effect on, then off, on a new page per scene and effect). "Block" is the longest main-thread block (long tasks, rAF callbacks, the watcher run). "Gap" is the longest time between two frames; the gap of a quiet page is 26-32 ms here (the GPU-bound frame), so a gap under about 35 ms is the floor. Timing hooks live only in the probe (it rewrites the served `layer.ts`).
+  Before, by phase: amberink: the lighting slot drops every lit material, and the first frame compiles and links 43-67 programs (GL program calls 456-681 ms of a 507-749 ms frame). goldenEvening: the environment bake in its watcher (78-112 ms: a new PMREM generator compiles its programs each time), then 10-20 programs in the first frame. granite: the stone texture forge on the main thread (103-115 ms). Texture uploads and buffer writes: under 8 ms in every switch.
+  Fix: a swap now has two phases (`layer.ts`). (1) `prepare` work runs while the old look stays on screen and animates: textures repaint in a dev worker (`src/look/repaintWorker.ts`, started by a plain path, so a build has no such file); the environment scene compiles its programs with `compileAsync`. (2) The commit (`main.ts`, `setLookCommit`) holds the last frame, waits for the GPU to finish the frames in flight (a fence, `gpuDrained`), runs every apply in one task, and compiles the new programs with the load's warm path (`warmProgramsAsync`: sliced, with the parallel-compile wait). The next frame draws the whole new look. The dev environment keeps one PMREM generator. `endLookSwap` stays sync for the reload decision; `lookSwapDone()` says when the look is on screen.
+  Why the fence: the first use of a new program reads its info log, a sync call. While frames run, it waits behind them (46-73 ms for the one dome program); with the GPU idle it takes under 1 ms.
+  Worst block per scene, before → after: classic 645 → 13 ms, modern 712 → 11 ms, train 749 → 12 ms. Worst gap after: 35 / 34 / 27 ms (quiet 32 / 31 / 26).
+  Not fixed: the held frame. While the new programs compile, the picture stays still: 58-348 ms (amberink 235-348 ms, goldenEvening 131-267 ms, granite 58-168 ms); the new look shows 151-394 ms after the switch. The old look cannot animate meanwhile: the watchers change the live materials, and three keys a built-in program by its parameters, not its chunk text, so the old programs are dropped. To animate the old look, every look text must be in the program key (no `dispose()`), so old and new programs live side by side.
+  Proof: `swap_probe.mjs` before → after (table below); `live_effects.mjs --shots` passes (9 switches; the live page equals a page loaded with `?effect=`, 0 values differ); `hot.mjs` 27 / 27 (two stale foliage-case lines fixed in the working copy); `tsc` clean. Build: main chunk +79 B (the environment bake split in two for the dev path, a set in the warm), every worker byte-identical, no dev worker in `dist`.
+
+  | scene | switch | before: block (ms) | programs | GL program calls (ms) | watcher run (ms, largest) | after: block (ms) | gap (ms) | held (ms) | shown after (ms) |
+  |---|---|---|---|---|---|---|---|---|---|
+  | classic | amberink on | 645 | 47 | 591 | 7 (glsl.lighting 6) | 7 | 35 | 287 | 298 |
+  | classic | amberink off | 507 | 43 | 456 | 7 (glsl.lighting 6) | 10 | 30 | 313 | 313 |
+  | classic | goldenEvening on | 168 | 20 | 254 | 114 (light.environment 112) | 12 | 27 | 267 | 394 |
+  | classic | goldenEvening off | 99 | 12 | 164 | 99 (light.environment 98) | 13 | 31 | 202 | 291 |
+  | classic | granite on | 105 | 1 | 23 | 105 (textures 104) | 8 | 28 | 127 | 334 |
+  | classic | granite off | 107 | 1 | 20 | 107 (textures 107) | 7 | 26 | 139 | 327 |
+  | modern | amberink on | 712 | 51 | 651 | 6 (glsl.lighting 5) | 8 | 30 | 317 | 325 |
+  | modern | amberink off | 544 | 48 | 488 | 3 (glsl.lighting 2) | 8 | 30 | 348 | 350 |
+  | modern | goldenEvening on | 146 | 18 | 226 | 108 (light.environment 106) | 7 | 27 | 189 | 304 |
+  | modern | goldenEvening off | 106 | 10 | 158 | 106 (light.environment 105) | 10 | 34 | 166 | 263 |
+  | modern | granite on | 103 | 1 | 22 | 103 (textures 103) | 11 | 27 | 168 | 376 |
+  | modern | granite off | 115 | 1 | 20 | 115 (textures 115) | 11 | 27 | 109 | 313 |
+  | train | amberink on | 749 | 67 | 681 | 5 (glsl.lighting 5) | 6 | 25 | 235 | 240 |
+  | train | amberink off | 593 | 63 | 529 | 7 (glsl.lighting 7) | 10 | 25 | 337 | 338 |
+  | train | goldenEvening on | 163 | 20 | 215 | 80 (light.environment 78) | 10 | 24 | 131 | 151 |
+  | train | goldenEvening off | 95 | 12 | 171 | 95 (light.environment 94) | 12 | 27 | 170 | 245 |
+  | train | granite on | 107 | 1 | 15 | 107 (textures 107) | 9 | 24 | 58 | 261 |
+  | train | granite off | 104 | 1 | 15 | 104 (textures 104) | 11 | 22 | 93 | 291 |
+
 Later (structure, not look; not needed for a vibe):
 - Scenes as layers: `?scene=` loads `src/look/scenes/<name>.ts` (builders, camera, uses). The 32 `variant ===` branches move area by area.
 - Terrain features as data: brook / mill race / pond modules (`terrain.ts:278, :393, :735, :827` today). `getTerrainHeight` cost per call is measured before and after; if the loop is slower, the feature list compiles into one function at load.
@@ -172,3 +202,4 @@ Later (structure, not look; not needed for a vibe):
 | 11b | 1,669,043 B (+356 B, +0.02 % vs 11a) | 52,202 B (+26 B: pbr `params`) | programs identical by source (72 / 76 / 91); every material's values identical; pixel diff at the floor (see 11b) | identical (28); all 33 worker maps identical, default and granite |
 | 11c | 1,669,569 B (+526 B, +0.03 % vs 11b) | same bytes | programs identical by source (72 / 76 / 91); every material's values identical; pixel diff at the floor but the moving train (see 11c) | not run: no texture changed |
 | 11d | 1,669,548 B (−21 B vs 11c); other workers byte-identical | 52,235 B (+33 B: colour `params`, less `forgeAgedWood`) | programs identical by source (72 / 76 / 91); every material's values identical; pixel diff at the floor but the moving train (see 11d) | identical (28); worker maps 32 / 33 identical, the 33rd is the deleted `pbr.agedWood` |
+| 12 | 1,675,399 B (+79 B vs HEAD 05ab864: 1,675,320 B); every worker byte-identical | same bytes | not run: the change is in the dev swap path; load programs unchanged in the build | not run: no texture changed |

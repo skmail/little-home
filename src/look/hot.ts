@@ -3,10 +3,10 @@
 // that module. Here the update is bracketed: layer.ts compares the entries before and after and
 // rebuilds only what read a changed one. Callers sit inside `if (import.meta.hot)`, so a build
 // drops this module.
-import { beginLookSwap, endLookSwap, look, setEffects, watchLook } from './layer';
+import { beginLookSwap, currentEffects, endLookSwap, look, lookSwapDone, setEffects, watchLook } from './layer';
 import { pbrSets, type PbrId } from './atlas/pbr';
-import { forgePbrSet, refillPBRSet, type RawPBRCollection } from '../scene/pbrMaterialForge';
-import { drawTexture, refillTexture, TEXTURE_PARTS, type ProceduralTextureSet } from '../scene/textures';
+import { refillPBRSet, type RawPBRCollection, type RawPBRMaterialData } from '../scene/pbrMaterialForge';
+import { refillTexture, TEXTURE_PARTS, type ProceduralTextureSet, type TextureMaps } from '../scene/textures';
 
 const LOOK_MODULE = /^\/src\/look\/(atlas|effects)\//;
 
@@ -19,7 +19,13 @@ export function installLookHotSwap(hot: NonNullable<ImportMeta['hot']>): void {
     // Vite drops what a listener throws, so a failed swap says so here and reloads.
     try {
       const unwatched = endLookSwap();
-      if (unwatched.length === 0) return;
+      if (unwatched.length === 0) {
+        lookSwapDone().catch((err) => {
+          console.error('[look] hot swap failed: reloading', err);
+          location.reload();
+        });
+        return;
+      }
       console.info(`[look] no hot swap for ${unwatched.join(', ')}: reloading`);
     } catch (err) {
       console.error('[look] hot swap failed: reloading', err);
@@ -28,20 +34,59 @@ export function installLookHotSwap(hot: NonNullable<ImportMeta['hot']>): void {
   });
 }
 
-/** A changed texture generator or value runs the generator again here, on the main thread, into the live textures. */
+// One repaint worker for the textures of one swap (repaintWorker.ts); a new one for the next swap
+// imports the atlas files as they are then.
+let repaint: { worker: Worker; left: number } | null = null;
+let job = 0;
+
+/** The generator of `id` run again in the repaint worker, with the running effect stack. */
+function repaintInWorker<T>(id: string): Promise<T> {
+  // A plain path, not new URL(): the build must not emit this dev-only worker.
+  repaint ??= { worker: new Worker('/src/look/repaintWorker.ts', { type: 'module' }), left: 0 };
+  const r = repaint;
+  const n = ++job;
+  r.left++;
+  return new Promise<T>((ok, fail) => {
+    const done = () => {
+      r.worker.removeEventListener('message', onMessage);
+      if (--r.left === 0) {
+        r.worker.terminate();
+        if (repaint === r) repaint = null;
+      }
+    };
+    const onMessage = (e: MessageEvent<{ job: number; result?: T; error?: string }>) => {
+      if (e.data.job !== n) return;
+      done();
+      if (e.data.error !== undefined) fail(new Error(`repaint ${id}: ${e.data.error}`));
+      else ok(e.data.result as T);
+    };
+    r.worker.addEventListener('message', onMessage);
+    r.worker.onerror = (e) => fail(new Error(`repaint worker: ${e.message}`));
+    r.worker.postMessage({ job: n, id, effects: currentEffects() });
+  });
+}
+
+/**
+ * A changed texture generator or value runs the generator again in a worker; the bytes go into the
+ * live textures with the rest of the swap.
+ */
 export function watchTextures(set: ProceduralTextureSet): void {
   for (const id of Object.keys(pbrSets) as PbrId[]) {
     const pbrSet = set.pbr[id.slice('pbr.'.length) as keyof RawPBRCollection];
-    watchLook(() => look(id), () => refillPBRSet(pbrSet, forgePbrSet(id)));
+    watchLook(
+      () => look(id),
+      (_, raw: RawPBRMaterialData) => refillPBRSet(pbrSet, raw),
+      () => repaintInWorker<RawPBRMaterialData>(id)
+    );
   }
   for (const t of Object.values(TEXTURE_PARTS).flat()) {
     watchLook(
       () => look(t.id),
-      () => {
-        const maps = drawTexture(t.id);
+      (_, maps: TextureMaps) => {
         refillTexture(set[t.map], maps.map);
         if (t.bump && maps.bump) refillTexture(set[t.bump], maps.bump);
-      }
+      },
+      () => repaintInWorker<TextureMaps>(t.id)
     );
   }
 }

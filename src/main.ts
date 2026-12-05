@@ -14,7 +14,7 @@ import { VolumetricAndLocalExposurePass } from './volumetricPass';
 import { WaterBackdropRenderPass } from './waterPass';
 import { bakeFlowObstacleTextureAsync } from './waterSimPass';
 import { createSliceYield, nextPaintFrame } from './frameYield';
-import { passWarmJobs, sceneWarmJobs, warmProgramsAsync } from './shaderWarmup';
+import { gpuDrained, passWarmJobs, sceneWarmJobs, warmProgramsAsync } from './shaderWarmup';
 import { HybridShadowSystem, installHybridPCSSShadowChunk } from './scene/hybridShadows';
 import { installLightRangeSkip } from './scene/lightLoop';
 import { getControlMode, getSceneVariant, SCENE_PARAMS, SCENE_VARIANTS } from './scene/params';
@@ -22,7 +22,7 @@ import { createFirstPersonController, type FirstPersonHandle } from './firstPers
 import { installDebugCopy } from './debugInfo';
 import { updateProceduralFavicon } from './favicon';
 import './look/atlas';
-import { EFFECT_NAMES, effectNamesFromQuery, glsl, loadLayers, look, watchLook } from './look/layer';
+import { EFFECT_NAMES, effectNamesFromQuery, glsl, loadLayers, look, setLookCommit, watchLook } from './look/layer';
 import { effectUrl, installLookHotSwap, showEffects } from './look/hot';
 import { addedPasses } from './look/post';
 
@@ -316,6 +316,29 @@ const warmedPrograms = await warmProgramsAsync(
   (f) => setLoaderProgress(96 + f * 3, 'Warming optics & shadows…')
 );
 loadLog?.note(`warmed ${warmedPrograms} programs`);
+// Dev: a live look swap (an effect switch, a hot edit) holds the last frame on screen, applies the
+// whole new look at once, and compiles its programs with the load's warm path; the next frame draws
+// the new look whole, with no long block.
+let lookHold = false;
+if (import.meta.hot) {
+  setLookCommit(async (apply) => {
+    lookHold = true;
+    try {
+      // The frames in flight finish first, so the first use of a new program (a sync call) does
+      // not wait behind them.
+      await gpuDrained(renderer.getContext() as WebGL2RenderingContext);
+      apply();
+      await warmProgramsAsync(
+        renderer,
+        [...sceneWarmJobs(built.scene, built.camera, composer.readBuffer), ...passWarmJobs(composer, composer.readBuffer)],
+        createSliceYield(8, true),
+        true
+      );
+    } finally {
+      lookHold = false;
+    }
+  });
+}
 if (!isCapture) await nextPaintFrame();
 hybridShadows.update(renderer, true);
 if (!isCapture) await nextPaintFrame();
@@ -897,6 +920,7 @@ const liveSunDir = new THREE.Vector3();
 
 function animate(now: number) {
   requestAnimationFrame(animate);
+  if (import.meta.hot && lookHold) return;
   frame(now);
 }
 
