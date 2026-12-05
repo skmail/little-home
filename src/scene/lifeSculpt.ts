@@ -90,9 +90,9 @@ export function buildSculptedSheepGeometry(headTilt = 0.28, headTurn = 0.08, see
       const dx = x - p[0], dy = y - p[1], dz = z - p[2];
       dWool = smin(dWool, Math.sqrt(dx * dx + dy * dy + dz * dz) - p[3], 0.032);
     }
-    // Delicate fine curly wool fleece dimples
-    curl = Math.sin(x * 92.0 + y * 74.0) * Math.cos(z * 88.0 - x * 48.0) * 0.0036
-      + (fbm2D(x * 38.0 + seed * 0.1, z * 38.0 + y * 34.0, 2, seed) - 0.5) * 0.0068;
+    // Broad soft fleece locks. No periodic term: a sine lattice drew parallel ridges that low sun
+    // turned into stripes across the back.
+    curl = (fbm2D(x * 25.0 + seed * 0.1, z * 25.0 + y * 21.0, 3, seed) - 0.5) * 0.010;
     dWool -= curl;
 
     // Fluffy creamy wool topknot curling right between the ears
@@ -105,42 +105,58 @@ export function buildSculptedSheepGeometry(headTilt = 0.28, headTurn = 0.08, see
   };
 
   // Face. Works in the head frame: needs toHead() first. Every feature is at least 2 head cells wide.
-  const EYE_X = 0.021, EYE_Y = 0.013, EYE_Z = 0.0245, EYE_R = 0.0085;
+  const EYE_X = 0.021, EYE_Y = 0.013, EYE_Z = 0.0325, EYE_R = 0.0085;
+  // Ear frame: a flat leaf blade, not a tube. u runs from the root to the drooping tip, n is the
+  // blade normal (the inner face looks forward), w is the blade's width.
+  const EAR0 = [-0.006, 0.011, 0.026], EAR1 = [-0.016, -0.024, 0.071];
+  const earLen = Math.hypot(EAR1[0] - EAR0[0], EAR1[1] - EAR0[1], EAR1[2] - EAR0[2]);
+  const eu = [(EAR1[0] - EAR0[0]) / earLen, (EAR1[1] - EAR0[1]) / earLen, (EAR1[2] - EAR0[2]) / earLen];
+  const en0 = [1 - eu[0] * eu[0], -eu[0] * eu[1], -eu[0] * eu[2]];
+  const enL = Math.hypot(en0[0], en0[1], en0[2]);
+  const en = [en0[0] / enL, en0[1] / enL, en0[2] / enL];
+  const ew = [eu[1] * en[2] - eu[2] * en[1], eu[2] * en[0] - eu[0] * en[2], eu[0] * en[1] - eu[1] * en[0]];
+  const earC = [EAR0[0] + eu[0] * earLen * 0.54, EAR0[1] + eu[1] * earLen * 0.54, EAR0[2] + eu[2] * earLen * 0.54];
   let dEye = 0, dEar = 0, dEarHollow = 0, dNostril = 0, dMouth = 0;
   const evalHead = (): number => {
     const ahz = Math.abs(hz);
-    // Rounded Suffolk head with a convex Roman nose, a narrow muzzle and a lower jaw set back under it
-    const cranium = sdEllipsoid(hx, hy, hz, 0.002, 0.008, 0.0, 0.042, 0.036, 0.035);
-    const muzzle = sdCapsule(hx, hy, hz, 0.014, 0.002, 0.0, 0.058, -0.015, 0.0, 0.028, 0.0185);
-    const bridge = sdEllipsoid(hx, hy, hz, 0.036, 0.012, 0.0, 0.030, 0.015, 0.017);
-    const nosePad = sdEllipsoid(hx, hy, hz, 0.068, -0.019, 0.0, 0.013, 0.012, 0.0165);
-    const cheek = sdEllipsoid(hx, hy, ahz, 0.018, -0.005, 0.022, 0.022, 0.018, 0.015);
-    const jaw = sdCapsule(hx, hy, hz, 0.006, -0.022, 0.0, 0.056, -0.029, 0.0, 0.015, 0.0105);
-    let d = smin(smin(cranium, muzzle, 0.018), nosePad, 0.010);
-    d = smin(d, bridge, 0.012);
-    d = smin(d, cheek, 0.012);
-    d = smin(d, jaw, 0.007);
+    // Rounded head, a soft full muzzle with a gentle nose line, and a lower jaw set back under it
+    const cranium = sdEllipsoid(hx, hy, hz, 0.002, 0.008, 0.0, 0.043, 0.038, 0.037);
+    const muzzle = sdCapsule(hx, hy, hz, 0.014, 0.002, 0.0, 0.056, -0.015, 0.0, 0.029, 0.021);
+    const bridge = sdEllipsoid(hx, hy, hz, 0.034, 0.009, 0.0, 0.030, 0.013, 0.018);
+    const nosePad = sdEllipsoid(hx, hy, hz, 0.066, -0.019, 0.0, 0.014, 0.0135, 0.018);
+    const cheek = sdEllipsoid(hx, hy, ahz, 0.018, -0.005, 0.021, 0.024, 0.019, 0.017);
+    const jaw = sdCapsule(hx, hy, hz, 0.006, -0.022, 0.0, 0.050, -0.028, 0.0, 0.016, 0.011);
+    let d = smin(smin(cranium, muzzle, 0.022), nosePad, 0.014);
+    d = smin(d, bridge, 0.018);
+    d = smin(d, cheek, 0.016);
+    d = smin(d, jaw, 0.013);
 
-    // Mouth: a shallow slit between the muzzle and the jaw, visible from the front and the side
-    dMouth = sdEllipsoid(hx, hy, hz, 0.060, -0.0315, 0.0, 0.024, 0.0022, 0.024);
-    d = smax(d, -dMouth, 0.002);
-    // Nostrils: two comma hollows on the front of the nose pad
-    dNostril = sdEllipsoid(hx, hy, ahz, 0.0775, -0.0140, 0.0085, 0.0055, 0.0035, 0.0042);
-    d = smax(d, -dNostril, 0.002);
+    // Mouth: a shallow soft crease between the muzzle and the jaw
+    dMouth = sdEllipsoid(hx, hy, hz, 0.064, -0.0305, 0.0, 0.014, 0.0013, 0.020);
+    d = smax(d, -dMouth, 0.003);
+    // Nostrils: two small comma hollows on the front of the nose pad
+    dNostril = sdEllipsoid(hx, hy, ahz, 0.0775, -0.0140, 0.0085, 0.0050, 0.0030, 0.0038);
+    d = smax(d, -dNostril, 0.0025);
 
-    // Eyes on the sides of the head: brow ridge above, a socket, the eyeball, and a lid hood over its top
-    const brow = sdEllipsoid(hx, hy, ahz, 0.020, 0.024, 0.024, 0.015, 0.007, 0.010);
-    d = smin(d, brow, 0.008);
-    const socket = sdEllipsoid(hx, hy, ahz, EYE_X, EYE_Y, 0.031, 0.0105, 0.0090, 0.0080);
-    d = smax(d, -socket, 0.004);
-    dEye = sdSphere(hx, hy, ahz, EYE_X, EYE_Y, EYE_Z, EYE_R);
-    const lid = smax(sdSphere(hx, hy, ahz, EYE_X, EYE_Y, EYE_Z, EYE_R + 0.003), EYE_Y + 0.0025 - hy, 0.003);
+    // Eyes on the sides of the head: a low soft brow, and an almond eyeball that sits just proud of
+    // the face under a thin upper lid. No socket: a carved socket ringed the eye like a hollow.
+    const brow = sdEllipsoid(hx, hy, ahz, 0.020, 0.023, 0.022, 0.014, 0.0055, 0.008);
+    d = smin(d, brow, 0.010);
+    dEye = sdEllipsoid(hx, hy, ahz, EYE_X, EYE_Y, EYE_Z, EYE_R * 1.15, EYE_R * 0.92, EYE_R);
+    const lid = smax(
+      sdEllipsoid(hx, hy, ahz, EYE_X, EYE_Y, EYE_Z, EYE_R * 1.15 + 0.0015, EYE_R * 0.92 + 0.0015, EYE_R + 0.0015),
+      EYE_Y + 0.0055 - hy, 0.003);
     d = smin(d, lid, 0.004);
 
-    // Drooping tulip-shaped Suffolk ears with a concave inner shell
-    const earOuter = sdCapsule(hx, hy, ahz, -0.006, 0.012, 0.026, -0.016, -0.024, 0.072, 0.0145, 0.0105);
-    dEarHollow = sdCapsule(hx, hy, ahz, -0.001, 0.006, 0.033, -0.008, -0.024, 0.068, 0.0080, 0.0058);
-    dEar = smax(earOuter, -dEarHollow, 0.004);
+    // Drooping leaf ears: a flat blade with a shallow cupped inner face, rooted by a small knob
+    const px = hx - earC[0], py = hy - earC[1], pz = ahz - earC[2];
+    const lu = px * eu[0] + py * eu[1] + pz * eu[2];
+    const ln = px * en[0] + py * en[1] + pz * en[2];
+    const lw = px * ew[0] + py * ew[1] + pz * ew[2];
+    const blade = sdEllipsoid(lu, ln, lw, 0.0, 0.0, 0.0, earLen * 0.54, 0.0066, 0.0138);
+    const root = sdSphere(hx, hy, ahz, EAR0[0], EAR0[1], EAR0[2], 0.0085);
+    dEarHollow = sdEllipsoid(lu, ln, lw, 0.003, 0.0056, 0.0, earLen * 0.42, 0.0038, 0.0084);
+    dEar = smax(smin(blade, root, 0.008), -dEarHollow, 0.003);
     return smin(d, dEar, 0.008);
   };
 
@@ -161,17 +177,21 @@ export function buildSculptedSheepGeometry(headTilt = 0.28, headTurn = 0.08, see
     );
   };
 
-  // Rich tactile Suffolk sheep palette: creamy lanolin wool, warm oatmeal fleece crevices, espresso face
+  // Palette: creamy lanolin wool with light oatmeal crevices, a warm dark brown-grey face, a soft
+  // dark eye with a lighter lid ring, and a fringe tone where the face runs into the wool.
   const woolHi = hexToLinearRGB(0xf4ead4);
-  const woolCrevice = hexToLinearRGB(0xbba688);
-  const faceDark = hexToLinearRGB(0x2d241f);
-  const muzzleLight = hexToLinearRGB(0x5a4c41);
-  const nosePadCol = hexToLinearRGB(0x3a302c);
-  const hollowDark = hexToLinearRGB(0x0f0b09);
-  const innerEar = hexToLinearRGB(0x886157);
-  const eyeIris = hexToLinearRGB(0xa87432);
-  const eyePupil = hexToLinearRGB(0x0c0907);
-  const hoofBlack = hexToLinearRGB(0x14110f);
+  const woolCrevice = hexToLinearRGB(0xd4c4a8);
+  const faceDark = hexToLinearRGB(0x4a3d35);
+  const muzzleLight = hexToLinearRGB(0x6e5e52);
+  const nosePadCol = hexToLinearRGB(0x3e3431);
+  const hollowDark = hexToLinearRGB(0x241c17);
+  const innerEar = hexToLinearRGB(0x8c6a5e);
+  const faceFringe = hexToLinearRGB(0x8d7d6d);
+  const eyeIris = hexToLinearRGB(0x241812);
+  const eyePupil = hexToLinearRGB(0x0f0a08);
+  const eyeRing = hexToLinearRGB(0x7a6656);
+  const eyeCatch = hexToLinearRGB(0x9c9088);
+  const hoofBlack = hexToLinearRGB(0x231d19);
 
   const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
   const out: [number, number, number] = [0, 0, 0];
@@ -184,16 +204,25 @@ export function buildSculptedSheepGeometry(headTilt = 0.28, headTurn = 0.08, see
     const dLegs = evalLegs(x, y, z);
     const ao = 0.70 + 0.32 * Math.max(0, ny * 0.62 + 0.38);
 
-    // 1. Eye: amber iris with the horizontal bar pupil of a sheep; edges are soft over 2 vertices
-    if (dEye < dSkin + 0.0008 && dEye < dWool) {
+    // 1. Eye: a dark brown eye with a soft horizontal pupil, lightening at its edge into the lid ring.
+    // eyeT ramps over about a vertex where the eyeball meets the lids, so the eye outline is smooth.
+    const eyeT = dEye < dWool ? clamp01((dSkin + 0.0015 - dEye) / 0.0028) : 0;
+    let er = 0, eg = 0, eb = 0;
+    if (eyeT > 0) {
       const ex = Math.abs(hx - EYE_X - 0.001), ey = Math.abs(hy - EYE_Y);
-      const pupil = (1 - clamp01((ex - 0.0040) / 0.0028)) * (1 - clamp01((ey - 0.0016) / 0.0026));
-      const rim = clamp01((Math.sqrt(ex * ex + ey * ey) - EYE_R * 0.74) / (EYE_R * 0.26));
-      const k = Math.max(pupil, rim * 0.85);
-      out[0] = eyeIris[0] + (eyePupil[0] - eyeIris[0]) * k;
-      out[1] = eyeIris[1] + (eyePupil[1] - eyeIris[1]) * k;
-      out[2] = eyeIris[2] + (eyePupil[2] - eyeIris[2]) * k;
-      return out;
+      const pupil = (1 - clamp01((ex - 0.0035) / 0.0035)) * (1 - clamp01((ey - 0.0014) / 0.0032));
+      const rim = clamp01((Math.sqrt(ex * ex + ey * ey) - EYE_R * 0.70) / (EYE_R * 0.30));
+      const k = pupil * 0.8;
+      er = eyeIris[0] + (eyePupil[0] - eyeIris[0]) * k;
+      eg = eyeIris[1] + (eyePupil[1] - eyeIris[1]) * k;
+      eb = eyeIris[2] + (eyePupil[2] - eyeIris[2]) * k;
+      const r = rim * 0.25;
+      er += (eyeRing[0] - er) * r; eg += (eyeRing[1] - eg) * r; eb += (eyeRing[2] - eb) * r;
+      // One small soft catch-light, high and forward, so the eye reads as wet and alive
+      const cx = hx - EYE_X - 0.0028, cy = hy - EYE_Y - 0.0030;
+      const c = (1 - clamp01((Math.sqrt(cx * cx + cy * cy) - 0.0006) / 0.0020)) * 0.5;
+      er += (eyeCatch[0] - er) * c; eg += (eyeCatch[1] - eg) * c; eb += (eyeCatch[2] - eb) * c;
+      if (eyeT >= 1) { out[0] = er; out[1] = eg; out[2] = eb; return out; }
     }
 
     // 2. Hooves
@@ -206,28 +235,35 @@ export function buildSculptedSheepGeometry(headTilt = 0.28, headTurn = 0.08, see
     const dDark = Math.min(dSkin, dLegs);
     const tWool = clamp01((dDark - dWool) * 95.0 + 0.5);
     const f = fbm2D(x * 42.0 + 4.1, z * 42.0 + y * 36.0, 2, seed + 19);
-    const curlBright = clamp01(0.56 + curl * 45.0 + (f - 0.5) * 0.32);
+    const curlBright = clamp01(0.62 + curl * 80.0 + (f - 0.5) * 0.26);
     const wr = (woolCrevice[0] + (woolHi[0] - woolCrevice[0]) * curlBright) * ao;
     const wg = (woolCrevice[1] + (woolHi[1] - woolCrevice[1]) * curlBright) * ao;
     const wb = (woolCrevice[2] + (woolHi[2] - woolCrevice[2]) * curlBright) * ao;
 
-    // 4. Face: lighter muzzle, grey nose pad, dark nostrils and mouth line, dusty-pink inner ear
+    // 4. Face: lighter muzzle, soft nose pad, gentle nostril and mouth shading, a lid ring round the
+    // eye, a fringe tone where the face meets the wool, and a dusty-pink inner ear. Every blend is a
+    // ramp over a few vertices, so no colour edge steps along the grid.
     const onHead = dSkin < dLegs ? 1 : 0;
-    const snoutT = clamp01((hx - 0.036) / 0.030) * onHead * 0.7;
-    const padT = clamp01((hx - 0.066) / 0.008) * clamp01((hy + 0.030) / 0.008) * onHead;
-    const hollowT = Math.max(1 - clamp01(dNostril / 0.0045), (1 - clamp01(dMouth / 0.0045)) * 0.8) * onHead;
-    const earInT = dEarHollow < 0.006 && dEar < 0.010 && hx > -0.018 ? 0.62 : 0.0;
+    const snoutT = clamp01((hx - 0.034) / 0.032) * onHead * 0.7;
+    const padT = clamp01((hx - 0.064) / 0.010) * clamp01((hy + 0.030) / 0.010) * onHead * 0.8;
+    const hollowT = Math.max((1 - clamp01(dNostril / 0.0045)) * 0.85, (1 - clamp01(dMouth / 0.0045)) * 0.45) * onHead;
+    const ringT = (1 - clamp01((dEye - 0.0005) / 0.0035)) * onHead * 0.4;
+    const fringeT = (1 - clamp01(dWool / 0.010)) * clamp01((dEar - 0.002) / 0.006) * onHead * 0.5;
+    const earInT = (1 - clamp01((dEarHollow - 0.0005) / 0.0035)) * (1 - clamp01((dEar - 0.002) / 0.004)) * 0.6;
     let fr = faceDark[0] + (muzzleLight[0] - faceDark[0]) * snoutT;
     let fg = faceDark[1] + (muzzleLight[1] - faceDark[1]) * snoutT;
     let fb = faceDark[2] + (muzzleLight[2] - faceDark[2]) * snoutT;
     fr += (nosePadCol[0] - fr) * padT; fg += (nosePadCol[1] - fg) * padT; fb += (nosePadCol[2] - fb) * padT;
     fr += (hollowDark[0] - fr) * hollowT; fg += (hollowDark[1] - fg) * hollowT; fb += (hollowDark[2] - fb) * hollowT;
+    fr += (eyeRing[0] - fr) * ringT; fg += (eyeRing[1] - fg) * ringT; fb += (eyeRing[2] - fb) * ringT;
+    fr += (faceFringe[0] - fr) * fringeT; fg += (faceFringe[1] - fg) * fringeT; fb += (faceFringe[2] - fb) * fringeT;
     fr += (innerEar[0] - fr) * earInT; fg += (innerEar[1] - fg) * earInT; fb += (innerEar[2] - fb) * earInT;
     const fShade = (0.78 + 0.28 * Math.max(0, ny * 0.5 + nz * 0.2 + 0.4)) * (0.90 + 0.20 * f);
 
     out[0] = fr * fShade + (wr - fr * fShade) * tWool;
     out[1] = fg * fShade + (wg - fg * fShade) * tWool;
     out[2] = fb * fShade + (wb - fb * fShade) * tWool;
+    out[0] += (er - out[0]) * eyeT; out[1] += (eg - out[1]) * eyeT; out[2] += (eb - out[2]) * eyeT;
     return out;
   };
 
