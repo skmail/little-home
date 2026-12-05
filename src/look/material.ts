@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { applyTriplanarPBR, type TriplanarSurface } from '../scene/triplanarPBR';
 import type { ProceduralTextureSet } from '../scene/textures';
 import { look, watchLook } from './layer';
+import { markLookUse } from './outline';
 import type { Atlas } from './atlas';
 import type { LambertMaterial, StandardMaterial, TriplanarMaterial } from './atlas/surface';
 import type { LambertUseId, StandardUseId, TintUseId, TriplanarUseId } from './atlas/uses';
@@ -20,6 +21,7 @@ export function triplanarMaterial(use: TriplanarUseId, textures: ProceduralTextu
   };
   const r = read();
   const mat = dress(new THREE.MeshStandardMaterial(), r.m, r.surface, textures, place);
+  markLookUse(mat, use);
   if (import.meta.hot) {
     watchLook(read, (s) => {
       dress(mat, s.m, s.surface, textures, place);
@@ -65,6 +67,7 @@ export function standardMaterial(use: StandardUseId, maps: StandardMaps = {}): T
   const read = () => look(look(use).material);
   const mat = new THREE.MeshStandardMaterial(maps);
   setStandard(mat, read());
+  markLookUse(mat, use);
   if (import.meta.hot) {
     watchLook(read, (s) => {
       setStandard(mat, s);
@@ -93,6 +96,7 @@ export function lambertMaterial(use: LambertUseId, maps: LambertMaps = {}): THRE
   const read = () => look(look(use).material);
   const mat = new THREE.MeshLambertMaterial(maps);
   setLambert(mat, read());
+  markLookUse(mat, use);
   if (import.meta.hot) {
     watchLook(read, (s) => {
       setLambert(mat, s);

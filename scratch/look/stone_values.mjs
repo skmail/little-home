@@ -2,7 +2,8 @@
 // parameters and the uniforms the renderer binds (program sources alone do not hold uniform values).
 // Every other MeshStandardMaterial / MeshPhysicalMaterial (wood, metal and the rest) and every
 // MeshLambertMaterial: its look parameters, its maps and its program key. Textures are compared by
-// size and content hash. Batched meshes: a hash of their vertex colours (the tints). Lists what differs.
+// size and content hash. Batched meshes: a hash of their vertex colours (the tints). The light rig
+// (lights, shadows, backdrop, environment strength, exposure, the post chain). Lists what differs.
 // Use: node scratch/look/stone_values.mjs <distA> <distB> [case,case] [--ignore=key,key]
 // --ignore drops keys from the comparison: for a uniform a change removed on purpose (say which).
 import path from 'node:path';
@@ -56,7 +57,31 @@ const values = async (browser, dist, name) => {
       `lambert ${LAM.filter((k) => m[k] !== undefined && m[k] !== null).map((k) => `${k}=${JSON.stringify(val(m[k]))}`).join(' ')}` +
       ` key=${m.customProgramCacheKey()}`.slice(0, 200)
     );
-    return std.concat(lam, vcols, [...mats].map((m) => {
+    // The light rig (step 6): every light with its shadow, the scene's backdrop and environment
+    // strength, the grade's exposure, the ivy's sun, and the post chain's passes in order.
+    const v3 = (v) => v.toArray().map((n) => +n.toFixed(6));
+    const rig = [];
+    window.__SCENE__.traverse((o) => {
+      if (!o.isLight) return;
+      const LIGHT = ['type', 'name', 'color', 'groundColor', 'intensity', 'distance', 'decay', 'angle', 'penumbra', 'castShadow', 'visible'];
+      let l = `light ${LIGHT.filter((k) => o[k] !== undefined).map((k) => `${k}=${JSON.stringify(val(o[k]))}`).join(' ')} pos=${v3(o.position)} parent=${o.parent?.name || o.parent?.type}`;
+      if (o.target) l += ` target=${v3(o.target.position)}`;
+      if (o.castShadow && o.shadow) {
+        const s = o.shadow;
+        const c = s.camera;
+        l += ` mapSize=${v3(s.mapSize)} bias=${s.bias} normalBias=${s.normalBias} radius=${s.radius} blurSamples=${s.blurSamples}`;
+        l += ` cam=${['near', 'far', 'left', 'right', 'top', 'bottom'].map((k) => c[k]).filter((x) => x !== undefined).join(',')}`;
+      }
+      rig.push(l);
+    });
+    const sc = window.__SCENE__;
+    rig.push(`light scene background=${JSON.stringify(val(sc.background))} environmentIntensity=${sc.environmentIntensity} env=${sc.environment ? `${sc.environment.image?.width}x${sc.environment.image?.height}` : 'none'}`);
+    const passes = window.__COMPOSER__?.passes ?? [];
+    rig.push(`light passes=${passes.length}:${passes.map((p) => (p.needsSwap ? "s" : "n") + (p.material?.fragmentShader?.length ?? "")).join(",")} exposure=${passes.map((p) => p.uniforms?.uExposure?.value).filter((x) => x !== undefined).join(',')}`);
+    const ivy = new Set();
+    sc.traverse((o) => [o.material].flat().forEach((m) => { const u = m && r.properties.get(m).uniforms?.uIvySunDir; if (u) ivy.add(JSON.stringify(v3(u.value))); }));
+    rig.push(`light ivySun=${[...ivy].join(',') || 'none'}`);
+    return std.concat(lam, vcols, rig, [...mats].map((m) => {
       const u = r.properties.get(m).uniforms ?? {};
       const tri = Object.keys(u)
         .filter((k) => /^u(Tri|Top|Moss|Wet|Micro|Stone|Masonry|Ground|Pbr|Joint)/.test(k))
@@ -75,10 +100,12 @@ let same = true;
 try {
   for (const name of cases) {
     const [va, vb] = [await values(browser, a, name), await values(browser, b, name)];
+    // DUMP=1 prints A's light lines, to see what the rig comparison holds.
+    if (process.env.DUMP) for (const l of va.filter((k) => k.startsWith('light'))) console.log(`  A ${l.slice(0, 400)}`);
     const onlyA = va.filter((k) => !vb.includes(k));
     const onlyB = vb.filter((k) => !va.includes(k));
     same &&= onlyA.length === 0 && onlyB.length === 0;
-    const count = (l) => ['triplanar', 'standard', 'lambert', 'vcolors'].map((t) => `${l.filter((k) => k.startsWith(t)).length} ${t}`).join(' + ');
+    const count = (l) => ['triplanar', 'standard', 'lambert', 'vcolors', 'light'].map((t) => `${l.filter((k) => k.startsWith(t)).length} ${t}`).join(' + ');
     console.log(`${name}: A ${count(va)}, B ${count(vb)}; differ: ${onlyA.length + onlyB.length}`);
     // A pair with the same keys in the same order prints only its differing values.
     const keysOf = (l) => l.split(' ').map((t) => t.split('=')[0]).join(' ');

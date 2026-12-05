@@ -24,6 +24,7 @@ import { updateProceduralFavicon } from './favicon';
 import './look/atlas';
 import { EFFECT_NAMES, effectNamesFromQuery, glsl, loadLayers, look, watchLook } from './look/layer';
 import { installLookHotSwap } from './look/hot';
+import { addedPasses } from './look/post';
 
 // Effect layers resolve before anything is built; with no ?effect this fetches nothing.
 const effectNames = effectNamesFromQuery(window.location.search);
@@ -242,7 +243,7 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
     ...volumetricPass.uniforms,
     tDiffuse: { value: null },
     tDof: { value: lensPass.texture },
-    uExposure: { value: SCENE_PARAMS.tone.exposure },
+    uExposure: { value: look('light.exposure') },
     uVignette: { value: isCapture ? 0.09 : isFirstPerson ? 0.11 : 0.17 },
     uLiveOptics: { value: isCapture ? 0.0 : 1.0 },
     uModernLook: sharedModernLookUniform,
@@ -277,7 +278,11 @@ if (import.meta.hot) {
   });
 }
 const gradePass = new ShaderPass(CinematicGradeShader);
+// Passes an effect adds (post.added), each at its place around the grade.
+const added = addedPasses();
+for (const p of added.beforeGrade) composer.addPass(p);
 composer.addPass(gradePass);
+for (const p of added.afterGrade) composer.addPass(p);
 
 
 // Custom Hybrid Static+Dynamic Contact-Hardening PCSS Shadow System:

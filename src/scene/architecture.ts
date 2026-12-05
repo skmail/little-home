@@ -191,14 +191,6 @@ function mergeStaticMeshesByMaterial(
   }
 }
 
-export function buildArchitecture(...args: Parameters<typeof buildArchitectureSteps>): ArchitectureRefs {
-  const steps = buildArchitectureSteps(...args);
-  for (;;) {
-    const r = steps.next();
-    if (r.done) return r.value;
-  }
-}
-
 /**
  * The same build, handing the main thread back at each stage boundary so the loader repaints: the
  * train's track, mountain and locomotive took 412 ms in one block (desktop, measured 2026-12-04).
@@ -215,7 +207,7 @@ export async function buildArchitectureAsync(
   }
 }
 
-/** buildArchitecture as stages: each `yield` is a point where the async build may repaint. */
+/** The architecture build as stages: each `yield` is a point where the async build may repaint. */
 function* buildArchitectureSteps(
   scene: THREE.Scene,
   textures: ProceduralTextureSet,

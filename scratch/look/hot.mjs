@@ -1,4 +1,4 @@
-// Proves the look hot swap (docs/plan.md step 2) in the real app on its own Vite dev server: each
+// Proves the look hot swap (docs/plan.md steps 2-6) in the real app on its own Vite dev server: each
 // case edits one look file, waits for the "[look] hot swap" line, checks the live object (GPU
 // uniform, material value, texture bytes) and the programs compiled, then restores the file and
 // waits for the swap back. Fails when the page navigates more than once (a reload) or a check fails.
@@ -102,7 +102,12 @@ const state = (page) =>
       }
     });
     const lambertColors = [...lamberts].map((m) => m.color.getHexString());
-    return { maxProgramId: Math.max(...progs.map((p) => p.id)), programs: progs.length, graniteCool: loc ? gl.getUniform(grade.program, loc) : null, stones, standards, roofs, lambertColors, tinted };
+    // Step 6: the sun's live intensity, and the programs whose fragment source holds the lighting probe.
+    let sun = null;
+    window.__SCENE__.traverse((o) => o.isDirectionalLight && o.castShadow && (sun = o.intensity));
+    const fragOf = (p) => gl.getAttachedShaders(p.program).find((x) => gl.getShaderParameter(x, gl.SHADER_TYPE) === gl.FRAGMENT_SHADER);
+    const lightingProbe = progs.filter((p) => gl.getShaderSource(fragOf(p)).includes('// hot probe lighting')).length;
+    return { sun, lightingProbe, maxProgramId: Math.max(...progs.map((p) => p.id)), programs: progs.length, graniteCool: loc ? gl.getUniform(grade.program, loc) : null, stones, standards, roofs, lambertColors, tinted };
   }, TINTS);
 
 async function openPage(query) {
@@ -175,6 +180,13 @@ try {
     s.includes('roof.mossySlab (2 rebuilt)') && a.roofs.length === 2 && a.roofs.every((x) => Math.abs(x.microGrain - 0.4) < 1e-6) ? true : `roofs ${JSON.stringify(a.roofs)}`);
   await hotCase(plain, 'surface GLSL (surface.roof dampWeight 0.18 -> 0.3)', 'atlas/surface.ts', 'dampWeight: 0.18', 'dampWeight: 0.3', (b, a, c, s) =>
     s.includes('surface.roof (2 rebuilt)') && c >= 1 && b.roofs.every((x) => x.damp === '0.18') && a.roofs.every((x) => x.damp === '0.3') ? true : `compiled ${c}, ${JSON.stringify(b.roofs)} -> ${JSON.stringify(a.roofs)}`);
+  // Step 6: a light rig value (the classic sun; the rig and each ivy material read it) goes on the live
+  // light, and the lighting slot's text recompiles every lit program with it.
+  await hotCase(plain, 'light value (light.classic key intensity 6.65 -> 5.2)', 'atlas/light.ts', 'intensity: 6.65', 'intensity: 5.2', (b, a, c, s) =>
+    /light\.classic \(\d+ rebuilt\)/.test(s) && c === 0 && b.sun === 6.65 && a.sun === 5.2 ? true : `compiled ${c}, sun ${b.sun} -> ${a.sun}`);
+  await hotCase(plain, 'lighting slot text (glsl.lighting.direct)', 'atlas/glsl.ts', "'glsl.lighting.direct': ''", "'glsl.lighting.direct': '// hot probe lighting'", (b, a, c, s) =>
+    s.includes('glsl.lighting.direct (1 rebuilt)') && c >= 10 && b.lightingProbe === 0 && a.lightingProbe >= 10 && a.programs <= b.programs + 2
+      ? true : `compiled ${c}, programs with the probe ${b.lightingProbe} -> ${a.lightingProbe}, programs ${b.programs} -> ${a.programs}`);
   await plain.context().close();
 
   // Step 5b, in the train scene: a Lambert wood value (trestle struts and the fence share one

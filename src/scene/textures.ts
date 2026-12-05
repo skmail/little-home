@@ -1803,7 +1803,3 @@ export function hydrateProceduralTextures(
     },
   };
 }
-
-export function createProceduralTextures(maxAniso = 8): ProceduralTextureSet {
-  return hydrateProceduralTextures(generateProceduralTexturesRaw(), maxAniso);
-}

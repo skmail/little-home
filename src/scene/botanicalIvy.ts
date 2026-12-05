@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { mulberry32 } from './noise';
 import { applyWindSway } from './wind';
-import { SCENE_PARAMS } from './params';
+import { look, watchLook } from '../look/layer';
 
 export interface IvyWallCascade {
   x0: number;
@@ -193,7 +193,10 @@ function appendVineTube(
 export function createBotanicalIvyLeafMaterial(
   track: <T extends { dispose: () => void }>(obj: T) => T
 ): THREE.MeshLambertMaterial {
-  const sunDir = new THREE.Vector3(...SCENE_PARAMS.lights.keyPosition).normalize();
+  // The classic scene's sun in every scene, set once: the leaves do not follow the day/night blend.
+  const sunPosition = () => look('light.classic').key.position;
+  const sunDir = new THREE.Vector3(...sunPosition()).normalize();
+  if (import.meta.hot) watchLook(sunPosition, (p) => sunDir.set(...p).normalize());
   const ivyLeafMat = track(new THREE.MeshLambertMaterial({
     color: 0xffffff,
     vertexColors: true,

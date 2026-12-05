@@ -93,15 +93,6 @@ function isSoftWindVegetation(mesh: THREE.Mesh): boolean {
 
 type WalkGridOptions = { terrainMeshes: THREE.Object3D[]; waterMaterial: THREE.Material; ignoreSubtrees: string[] };
 
-/** The walk grid built in one go (the synchronous scene build). */
-export function buildWalkGrid(renderer: THREE.WebGLRenderer, scene: THREE.Scene, opts: WalkGridOptions): WalkGrid {
-  const steps = buildWalkGridSteps(renderer, scene, opts);
-  for (;;) {
-    const r = steps.next();
-    if (r.done) return r.value;
-  }
-}
-
 /** The walk grid with a repaint between stages, so the loader does not freeze on it (~115 ms in one
  * task on the desktop before, measured 2026-12-04). */
 export async function buildWalkGridAsync(

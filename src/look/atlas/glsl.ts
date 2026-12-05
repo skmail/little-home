@@ -28,4 +28,10 @@ export const glslChunks = area<string>()({
   'glsl.grade.water': gradeWater, // 6. first-person underwater optics, wet lens
   'glsl.grade.tonemap': gradeTonemap, // 7. vignette, tonemap call
   'glsl.grade.grain': gradeGrain, // 8. grain, anti-banding dither, output
+  // Every lit material (three's lights_fragment_begin, src/look/lighting.ts): runs once for each
+  // direct light (sun, fills, lamps) before three adds it, inside main(). In scope: `directLight`
+  // (.color with the shadow already applied, .direction toward the light), `geometryPosition`,
+  // `geometryNormal`, `geometryViewDir` (view space), `material.diffuseColor`, `reflectedLight`.
+  // Empty by default, and then the chunk is not touched: programs stay as three builds them.
+  'glsl.lighting.direct': '',
 });

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { SCENE_PARAMS } from './params';
+import { look } from '../look/layer';
 import { linearForDisplay } from './tone';
 import type { ProceduralTextureSet } from './textures';
 import { BACKDROP_RENDER_ORDER } from './drawOrder';
@@ -36,7 +37,7 @@ export function buildPlateAndTable(
   // Studio tabletop. The reference backdrop is one flat colour with one large soft shadow, so the
   // table is an unlit shader: an analytic disc shadow (fit to the reference shadow edge) plus
   // occlusion that deepens toward the plate. This costs one cheap full-screen-ish quad and no shadow map.
-  const exposure = SCENE_PARAMS.tone.exposure;
+  const exposure = look('light.exposure');
   const P = SCENE_PARAMS.tableShadow;
   const dayLit = linearForDisplay(193, 180, 164, exposure);
   const dayShade = linearForDisplay(112, 113, 113, exposure);

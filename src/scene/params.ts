@@ -38,11 +38,6 @@ export const SCENE_PARAMS = {
             target: [0.45, 0.90, 0.20] as [number, number, number],
           },
 
-  // Studio background & table (exact reference #bfb4a3)
-  table: {
-    color: 0xc1b4a4, // sRGB (193,180,164), sampled from the reference backdrop
-  },
-
   // Ceramic plate
   plate: {
     outerRadius: 10.0,
@@ -60,28 +55,6 @@ export const SCENE_PARAMS = {
     soilHeight: 0.74,
   },
 
-  // Unreal Engine–inspired high-contrast lighting rig:
-  // warm golden sun key from back-right, cool atmospheric sky shadow fill from front-left,
-  // warm sunlit ground-bounce fill from low front-right (Lumen GI separation), and velvety deep crevices.
-  lights: {
-    keyColor: 0xffe5be,
-    keyIntensity: 6.7,
-    keyPosition: [16.6, 15.8, -4.4] as [number, number, number],
-    hemiSky: 0x80b0e6,
-    hemiGround: 0x0b0e07,
-    hemiIntensity: 0.25,
-    fillColor: 0x8cb4df,
-    fillIntensity: 0.42,
-    fillPosition: [-10.5, 7.2, 14.5] as [number, number, number],
-    bounceColor: 0xffd2a4,
-    bounceIntensity: 0.36,
-    bouncePosition: [9.0, 3.2, 13.5] as [number, number, number],
-    envIntensity: 0.16,
-  },
-  // Tone: exposure is applied before ACES; grade values are applied after it.
-  tone: {
-    exposure: 1.0,
-  },
   // Analytic soft shadow of the plate and diorama on the table (circle fit to the reference shadow edge).
   tableShadow: {
     center: [-2.15, 2.05] as [number, number],

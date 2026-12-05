@@ -78,15 +78,6 @@ type RiverArgs = [
   particles: ParticleField,
 ];
 
-/** The river built in one go (the synchronous scene build). */
-export function buildRiver(...args: RiverArgs): RiverSystem {
-  const steps = buildRiverSteps(...args);
-  for (;;) {
-    const r = steps.next();
-    if (r.done) return r.value;
-  }
-}
-
 /** The river with a repaint between sections: one ~160 ms task on a 4x throttled CPU before
  * (measured 2026-12-04). */
 export async function buildRiverAsync(yieldFrame: () => Promise<void>, ...args: RiverArgs): Promise<RiverSystem> {

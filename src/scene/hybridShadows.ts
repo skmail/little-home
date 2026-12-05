@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
+import { look, watchLook } from '../look/layer';
+import type { ShadowLook } from '../look/atlas/light';
 
 /**
  * Custom Hybrid Static+Dynamic Hardware-Bilinear Tent PCF Shadow Engine (WebGL2)
@@ -215,11 +217,16 @@ export class HybridShadowSystem {
 
     this.classifySceneCasters();
 
-    // Configure keyLight shadow parameters & sync orthographic projectionMatrix
+    // Configure keyLight shadow parameters & sync orthographic projectionMatrix. The map size is
+    // this system's; the look of the shadow (softness, bias) is the atlas entry light.shadow.
     keyLight.shadow.mapSize.set(SHADOW_SIZE, SHADOW_SIZE);
-    keyLight.shadow.bias = -0.00045;
-    keyLight.shadow.normalBias = 0.036;
-    keyLight.shadow.radius = 2.6;
+    const setLook = (s: ShadowLook) => {
+      keyLight.shadow.bias = s.bias;
+      keyLight.shadow.normalBias = s.normalBias;
+      keyLight.shadow.radius = s.radius;
+    };
+    setLook(look('light.shadow'));
+    if (import.meta.hot) watchLook(() => look('light.shadow'), setLook);
     keyLight.shadow.camera.updateProjectionMatrix();
     if (keyLight.shadow.map && keyLight.shadow.map !== this.combinedShadowRT) {
       keyLight.shadow.map.dispose();

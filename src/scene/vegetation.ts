@@ -1874,12 +1874,6 @@ type VegetationArgs = [
   variant?: SceneVariant,
 ];
 
-/** The vegetation built in one go (the synchronous scene build). */
-export function buildVegetation(...args: VegetationArgs): void {
-  const steps = buildVegetationSteps(...args);
-  while (!steps.next().done);
-}
-
 /** The vegetation with a repaint between sections: one ~130 ms task on a 4x throttled CPU before
  * (measured 2026-12-04). */
 export async function buildVegetationAsync(yieldFrame: () => Promise<void>, ...args: VegetationArgs): Promise<void> {

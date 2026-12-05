@@ -1,9 +1,13 @@
 import { nextPaintFrame } from '../frameYield';
 import * as THREE from 'three';
 import { SCENE_PARAMS, type SceneVariant } from './params';
-import { createProceduralTextures, type ProceduralTextureSet } from './textures';
+import type { ProceduralTextureSet } from './textures';
 import { createProceduralTexturesAsync } from './textureLoader';
 import { watchPbrTextures } from '../look/hot';
+import { look, watchLook } from '../look/layer';
+import type { EnvironmentLight, Vec3 } from '../look/atlas/light';
+import { installLightingSlot } from '../look/lighting';
+import { addOutlineHulls } from '../look/outline';
 import { sculptJobsForVariant } from './sculptJobs';
 import { sculptsReady, startSculptBake, takeSculpt } from './sculptBake';
 import { paintJobsForVariant } from './paintJobs';
@@ -11,14 +15,14 @@ import { paintsReady, startPaintBake, takePaint } from './paintBake';
 import { splitTwoPassTransparent } from './transparentTwoPass';
 import { buildPlateAndTable } from './plateAndTable';
 import { buildTerrain, getTerrainHeight, setTerrainVariant } from './terrain';
-import { buildRiver, buildRiverAsync } from './river';
-import { buildArchitecture, buildArchitectureAsync } from './architecture';
-import { buildVegetation, buildVegetationAsync } from './vegetation';
+import { buildRiverAsync, type RiverSystem } from './river';
+import { buildArchitectureAsync, type ArchitectureRefs } from './architecture';
+import { buildVegetationAsync } from './vegetation';
 import { createWaterMaterial } from './water';
 import { createParticleField } from './particles';
 import { buildLifeAndAtmosphere } from './life';
 import { buildFarmyardAnimals, FARMYARD_GROUP_NAME } from './farmyard';
-import { buildWalkGrid, buildWalkGridAsync } from './walkGrid';
+import { buildWalkGridAsync } from './walkGrid';
 import { WIND_UNIFORMS } from './wind';
 
 export interface BuiltScene {
@@ -36,16 +40,20 @@ export interface BuiltScene {
   dispose: () => void;
 }
 
+/** A GLSL float literal: always a decimal point, at least two decimals (the dome's own text). */
+const glslFloat = (n: number) => (String(n).split('.')[1]?.length ?? 0) >= 2 ? String(n) : n.toFixed(2);
+const glslVec3 = (v: Vec3) => `vec3(${v.map(glslFloat).join(', ')})`;
+
 /**
- * Generates a procedural golden-hour studio + sunlit sky PMREM HDRI environment map
- * so ceramic glaze, wet granite, water speculars, ironwork & waxy petals catch realistic IBL reflections.
+ * Bakes the studio environment (light.environment) into a PMREM map: a sky dome and three bright
+ * cards, so glaze, wet stone, water and iron catch image-based light and reflections.
  */
-function buildProceduralStudioEnvironment(renderer: THREE.WebGLRenderer): THREE.WebGLRenderTarget {
+function buildProceduralStudioEnvironment(renderer: THREE.WebGLRenderer, env: EnvironmentLight): THREE.WebGLRenderTarget {
   const pmrem = new THREE.PMREMGenerator(renderer);
   pmrem.compileEquirectangularShader();
 
   const envScene = new THREE.Scene();
-  envScene.background = new THREE.Color(0x9fb2be);
+  envScene.background = new THREE.Color(env.background);
 
   // Overhead sky zenith + earthy ground bounce dome
   const domeGeo = new THREE.SphereGeometry(40, 24, 16);
@@ -62,9 +70,9 @@ function buildProceduralStudioEnvironment(renderer: THREE.WebGLRenderer): THREE.
       varying vec3 vDir;
       void main() {
         float y = vDir.y;
-        vec3 skyZenith = vec3(0.34, 0.58, 0.88);
-        vec3 skyHorizon = vec3(1.10, 0.94, 0.76);
-        vec3 groundCol = vec3(0.14, 0.17, 0.10);
+        vec3 skyZenith = ${glslVec3(env.zenith)};
+        vec3 skyHorizon = ${glslVec3(env.horizon)};
+        vec3 groundCol = ${glslVec3(env.ground)};
         vec3 col = y >= 0.0
           ? mix(skyHorizon, skyZenith, pow(y, 0.58))
           : mix(skyHorizon * 0.55, groundCol, pow(-y, 0.50));
@@ -74,44 +82,35 @@ function buildProceduralStudioEnvironment(renderer: THREE.WebGLRenderer): THREE.
   });
   envScene.add(new THREE.Mesh(domeGeo, domeMat));
 
-  // Crisp golden-hour HDR sun key panel (drives rich specular highlights on water, wet granite & iron!)
-  const keyPanel = new THREE.Mesh(
-    new THREE.PlaneGeometry(14, 14),
-    new THREE.MeshBasicMaterial({ color: new THREE.Color(8.2, 7.0, 5.2), side: THREE.DoubleSide })
-  );
-  keyPanel.position.set(...SCENE_PARAMS.lights.keyPosition);
-  keyPanel.lookAt(0, 0, 0);
-  envScene.add(keyPanel);
-
-  // Cool clear azure sky bounce softbox from front-left (reflects cool sky depth into shadowed cavities & water!)
-  const fillPanel = new THREE.Mesh(
-    new THREE.PlaneGeometry(24, 16),
-    new THREE.MeshBasicMaterial({ color: new THREE.Color(1.35, 1.85, 2.55), side: THREE.DoubleSide })
-  );
-  fillPanel.position.set(-14, 14, 12);
-  fillPanel.lookAt(0, 0, 0);
-  envScene.add(fillPanel);
-
-  // Crisp overhead sky skylight card for liquid-glass water Fresnel reflections
-  const rimPanel = new THREE.Mesh(
-    new THREE.PlaneGeometry(20, 14),
-    new THREE.MeshBasicMaterial({ color: new THREE.Color(2.2, 2.45, 2.75), side: THREE.DoubleSide })
-  );
-  rimPanel.position.set(2, 18, -12);
-  rimPanel.lookAt(0, 0, 0);
-  envScene.add(rimPanel);
+  // The sun's card (drives the specular highlights on water, wet granite and iron), the cool sky
+  // softbox from the front left (sky in shadowed cavities and water), and the overhead sky card
+  // (the water's Fresnel reflections).
+  const cards = (
+    [
+      [env.key, 14, 14],
+      [env.fill, 24, 16],
+      [env.rim, 20, 14],
+    ] as const
+  ).map(([panel, w, h]) => {
+    const card = new THREE.Mesh(
+      new THREE.PlaneGeometry(w, h),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(...panel.color), side: THREE.DoubleSide })
+    );
+    card.position.set(...panel.position);
+    card.lookAt(0, 0, 0);
+    envScene.add(card);
+    return card;
+  });
 
   const envRT = pmrem.fromScene(envScene, 0.035);
 
   // Clean up temporary generator resources
   domeGeo.dispose();
   domeMat.dispose();
-  keyPanel.geometry.dispose();
-  (keyPanel.material as THREE.Material).dispose();
-  fillPanel.geometry.dispose();
-  (fillPanel.material as THREE.Material).dispose();
-  rimPanel.geometry.dispose();
-  (rimPanel.material as THREE.Material).dispose();
+  for (const card of cards) {
+    card.geometry.dispose();
+    card.material.dispose();
+  }
   pmrem.dispose();
 
   return envRT;
@@ -122,57 +121,6 @@ export interface BuildSceneOptions {
   yieldFrames?: boolean;
   maxAnisotropy?: number;
   variant?: SceneVariant;
-}
-
-/** Single source of truth for daytime lighting presets across initial assembly and live Day<->Night transitions. */
-function getDayLightPreset(variant: SceneVariant) {
-  if (variant === 'train') {
-    return {
-      keyColor: 0xffe9ce,
-      keyIntensity: 5.85,
-      keyPosition: [16.4, 15.2, -2.6] as [number, number, number],
-      hemiSky: 0x8eb8e2,
-      hemiGround: 0x221d16,
-      hemiIntensity: 0.28,
-      fillColor: 0x8bb4de,
-      fillIntensity: 0.38,
-      fillPosition: [-10.5, 7.2, 14.5] as [number, number, number],
-      bounceColor: 0xffd8b4,
-      bounceIntensity: 0.0,
-      bouncePosition: [9.0, 3.2, 13.5] as [number, number, number],
-      envIntensity: 0.19,
-    };
-  }
-  if (variant === 'modern') {
-    return {
-      keyColor: 0xffebd2,
-      keyIntensity: 6.10,
-      keyPosition: [16.4, 15.4, -2.4] as [number, number, number],
-      hemiSky: 0x90bce4,
-      hemiGround: 0x1a1a14,
-      hemiIntensity: 0.28,
-      fillColor: 0x8db6e0,
-      fillIntensity: 0.39,
-      fillPosition: [-10.5, 7.2, 14.5] as [number, number, number],
-      bounceColor: 0xffdcb8,
-      bounceIntensity: 0.34,
-      bouncePosition: [9.0, 3.2, 13.5] as [number, number, number],
-      envIntensity: 0.18,
-    };
-  }
-  return {
-    ...SCENE_PARAMS.lights,
-    keyColor: 0xffe9ce,
-    keyIntensity: 6.65,
-    hemiSky: 0x8ab8e4,
-    hemiGround: 0x1e1b14,
-    hemiIntensity: 0.26,
-    fillColor: 0x88b2e0,
-    fillIntensity: 0.38,
-    bounceColor: 0xffd8b4,
-    bounceIntensity: 0.32,
-    envIntensity: 0.16,
-  };
 }
 
 export async function buildSceneAsync(
@@ -207,16 +155,6 @@ export async function buildSceneAsync(
   return assembleBuiltScene(aspect, renderer, textures, onProgress, maybeYield, variant);
 }
 
-export function buildScene(
-  aspect: number,
-  renderer: THREE.WebGLRenderer,
-  variant: SceneVariant = 'classic'
-): BuiltScene {
-  const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
-  const textures = createProceduralTextures(maxAniso);
-  return assembleBuiltSceneSync(aspect, renderer, textures, variant);
-}
-
 async function assembleBuiltScene(
   aspect: number,
   renderer: THREE.WebGLRenderer,
@@ -247,44 +185,53 @@ async function assembleBuiltScene(
   track(textures);
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(SCENE_PARAMS.table.color);
+  // Before any material of the scene compiles.
+  installLightingSlot(scene);
+  // The light rig: atlas entries (src/look/atlas/light.ts), the day rig of this scene.
+  const L = look(`light.${variant}`);
+  scene.background = new THREE.Color(L.background);
 
-  // Procedural Golden-Hour Studio PMREM HDRI Environment (realistic IBL bounce on water, rock, glaze & iron!)
-  const envRT = track(buildProceduralStudioEnvironment(renderer));
+  // The studio environment (light.environment), baked once into a PMREM map.
+  let envRT = track(buildProceduralStudioEnvironment(renderer, look('light.environment')));
   scene.environment = envRT.texture;
-  scene.environmentIntensity = SCENE_PARAMS.lights.envIntensity;
+  scene.environmentIntensity = L.environment;
+  if (import.meta.hot) {
+    watchLook(
+      () => look('light.environment'),
+      (env) => {
+        envRT.dispose();
+        envRT = track(buildProceduralStudioEnvironment(renderer, env));
+        scene.environment = envRT.texture;
+      }
+    );
+  }
 
   const camera = new THREE.PerspectiveCamera(SCENE_PARAMS.camera.fov, aspect, 0.5, 140);
   camera.position.set(...SCENE_PARAMS.camera.position);
   camera.lookAt(...SCENE_PARAMS.camera.target);
 
-  const L = getDayLightPreset(variant);
-  scene.environmentIntensity = L.envIntensity;
-  const hemi = new THREE.HemisphereLight(L.hemiSky, L.hemiGround, L.hemiIntensity);
+  const hemi = new THREE.HemisphereLight(L.hemi.sky, L.hemi.ground, L.hemi.intensity);
   scene.add(hemi);
 
-  const key = new THREE.DirectionalLight(L.keyColor, L.keyIntensity);
-  key.position.set(...L.keyPosition);
+  const key = new THREE.DirectionalLight(L.key.color, L.key.intensity);
+  key.position.set(...L.key.position);
   key.castShadow = true;
-  key.shadow.mapSize.set(1024, 1024);
+  // The shadow camera is fitted to the plate. Map size, bias and softness: HybridShadowSystem
+  // (main.ts) and the entry light.shadow.
   key.shadow.camera.near = 4;
   key.shadow.camera.far = 44;
   key.shadow.camera.left = -9.8;
   key.shadow.camera.right = 9.8;
   key.shadow.camera.top = 9.8;
   key.shadow.camera.bottom = -9.8;
-  key.shadow.bias = -0.00035;
-  key.shadow.normalBias = 0.012;
-  key.shadow.radius = 3.6;
-  key.shadow.blurSamples = 8;
   scene.add(key);
 
-  const coolSkyFill = new THREE.DirectionalLight(L.fillColor, L.fillIntensity);
-  coolSkyFill.position.set(...L.fillPosition);
+  const coolSkyFill = new THREE.DirectionalLight(L.fill.color, L.fill.intensity);
+  coolSkyFill.position.set(...L.fill.position);
   scene.add(coolSkyFill);
 
-  const warmBounce = new THREE.DirectionalLight(L.bounceColor, L.bounceIntensity);
-  warmBounce.position.set(...L.bouncePosition);
+  const warmBounce = new THREE.DirectionalLight(L.bounce.color, L.bounce.intensity);
+  warmBounce.position.set(...L.bounce.position);
   // On train scene, warm bounce is folded into studio PMREM HDRI + warm hemisphere ground bounce (-33% direct BRDF cost!)
   if (!isTrain) scene.add(warmBounce);
 
@@ -390,6 +337,8 @@ async function assembleBuiltScene(
   // After the walk grid, which finds the water by its material.
   splitTwoPassTransparent(scene, track);
   farmyard.attachWalkGrid(walkGrid);
+  // Last: a hull set (an effect's outline.hulls) finds every mesh the build made.
+  addOutlineHulls(scene, track);
   if (import.meta.env.DEV) {
     Object.assign(window, {
       __ANIMALS__: {
@@ -400,160 +349,6 @@ async function assembleBuiltScene(
       },
     });
   }
-
-  return createLightingController({
-    scene,
-    camera,
-    hemi,
-    key,
-    coolSkyFill,
-    warmBounce,
-    villageLantern,
-    castleBrazier,
-    frontLantern,
-    millLantern,
-    plateTable,
-    water,
-    particles,
-    river,
-    arch,
-    life,
-    farmyard,
-    disposables,
-    variant,
-  });
-}
-
-function assembleBuiltSceneSync(
-  aspect: number,
-  renderer: THREE.WebGLRenderer,
-  textures: ProceduralTextureSet,
-  variant: SceneVariant = 'classic'
-): BuiltScene {
-  const isModern = variant === 'modern';
-  const isTrain = variant === 'train';
-  const isNonClassic = isModern || isTrain;
-  setTerrainVariant(variant);
-  const disposables: Array<{ dispose: () => void }> = [];
-  const track = <T extends { dispose: () => void }>(obj: T): T => {
-    disposables.push(obj);
-    return obj;
-  };
-  track(textures);
-
-  const scene = new THREE.Scene();
-  scene.background = new THREE.Color(SCENE_PARAMS.table.color);
-
-  const envRT = track(buildProceduralStudioEnvironment(renderer));
-  scene.environment = envRT.texture;
-  scene.environmentIntensity = SCENE_PARAMS.lights.envIntensity;
-
-  const camera = new THREE.PerspectiveCamera(SCENE_PARAMS.camera.fov, aspect, 0.5, 140);
-  camera.position.set(...SCENE_PARAMS.camera.position);
-  camera.lookAt(...SCENE_PARAMS.camera.target);
-
-  const L = getDayLightPreset(variant);
-  scene.environmentIntensity = L.envIntensity;
-  const hemi = new THREE.HemisphereLight(L.hemiSky, L.hemiGround, L.hemiIntensity);
-  scene.add(hemi);
-
-  const key = new THREE.DirectionalLight(L.keyColor, L.keyIntensity);
-  key.position.set(...L.keyPosition);
-  key.castShadow = true;
-  key.shadow.mapSize.set(1024, 1024);
-  key.shadow.camera.near = 4;
-  key.shadow.camera.far = 44;
-  key.shadow.camera.left = -9.8;
-  key.shadow.camera.right = 9.8;
-  key.shadow.camera.top = 9.8;
-  key.shadow.camera.bottom = -9.8;
-  key.shadow.bias = -0.00035;
-  key.shadow.normalBias = 0.012;
-  key.shadow.radius = 3.6;
-  key.shadow.blurSamples = 8;
-  scene.add(key);
-
-  const coolSkyFill = new THREE.DirectionalLight(L.fillColor, L.fillIntensity);
-  coolSkyFill.position.set(...L.fillPosition);
-  scene.add(coolSkyFill);
-
-  const warmBounce = new THREE.DirectionalLight(L.bounceColor, L.bounceIntensity);
-  warmBounce.position.set(...L.bouncePosition);
-  // On train scene, warm bounce is folded into studio PMREM HDRI + warm hemisphere ground bounce (-33% direct BRDF cost!)
-  if (!isTrain) scene.add(warmBounce);
-
-  const villageLantern = new THREE.PointLight(0xffa042, isNonClassic ? 0.0 : 0.08, 2.6, 2.0);
-  villageLantern.position.set(-3.22, 1.84, 0.42);
-  if (!isNonClassic) scene.add(villageLantern);
-
-  const castleBrazier = new THREE.PointLight(0xff8c30, isNonClassic ? 0.0 : 1.25, 1.95, 2.0);
-  castleBrazier.position.set(6.32, 3.05, -1.02);
-  if (!isNonClassic) scene.add(castleBrazier);
-
-  const frontLantern = new THREE.PointLight(0xff9c40, 0.0, 4.4, 2.0);
-  frontLantern.position.set(-3.82, 1.88, 2.76);
-  if (!isNonClassic) scene.add(frontLantern);
-
-  const millLantern = new THREE.PointLight(0xff983b, 0.0, 4.4, 2.0);
-  millLantern.position.set(-1.56, 1.82, 0.34);
-  if (!isNonClassic) scene.add(millLantern);
-
-  const groundStart = scene.children.length;
-  const plateTable = buildPlateAndTable(scene, textures, track);
-  buildTerrain(
-    scene,
-    textures,
-    track,
-    takePaint({ type: 'terrainGround', variant })[0],
-    takeSculpt({ type: 'terrainTop', variant }),
-    takeSculpt({ type: 'terrainSkirt', variant }),
-    takeSculpt({ type: 'terrainLip', variant })
-  );
-  const groundObjects = scene.children.slice(groundStart);
-
-  const water = createWaterMaterial(SCENE_PARAMS.island.radius - 0.02);
-  water.setLighting(0, key.position);
-  track(water.material);
-  const particles = createParticleField();
-  const river = buildRiver(scene, textures, track, water, particles);
-  const arch = buildArchitecture(scene, textures, track, water, particles, variant);
-  particles.addMotes(180, SCENE_PARAMS.island.radius - 0.8, getTerrainHeight);
-  particles.addLeaves(16, -7.0, -0.5, -7.0, -1.5, getTerrainHeight);
-  particles.addFireflies(
-    [
-      { x0: -7.0, x1: -2.6, z0: -5.6, z1: -1.3, yMin: 0.45, yMax: 2.45, count: 14 },
-      { x0: -7.1, x1: -4.4, z0: -0.9, z1: 3.2, yMin: 0.35, yMax: 1.95, count: 8 },
-      { x0: -2.2, x1: 1.6, z0: -6.9, z1: -2.6, yMin: 0.42, yMax: 2.15, count: 8 },
-    ],
-    SCENE_PARAMS.island.radius - 0.65,
-    getTerrainHeight
-  );
-  particles.build(scene, track);
-  buildVegetation(scene, textures, track, variant);
-  const life = buildLifeAndAtmosphere(
-    scene,
-    textures,
-    arch.chimney1Top,
-    arch.chimney2Top,
-    arch.getBridgeDeckY,
-    track,
-    variant,
-    arch.smokePlumes,
-    arch.villagerSeat
-  );
-  const farmyard = isNonClassic
-    ? { update: () => {}, setNight: () => {}, attachWalkGrid: () => {} }
-    : buildFarmyardAnimals(scene, track);
-
-  const walkGrid = buildWalkGrid(renderer, scene, {
-    terrainMeshes: groundObjects,
-    waterMaterial: water.material,
-    ignoreSubtrees: ['sheepFlock', FARMYARD_GROUP_NAME],
-  });
-  life.attachWalkGrid(walkGrid);
-  // After the walk grid, which finds the water by its material.
-  splitTwoPassTransparent(scene, track);
-  farmyard.attachWalkGrid(walkGrid);
 
   return createLightingController({
     scene,
@@ -592,8 +387,8 @@ function createLightingController(parts: {
   plateTable: ReturnType<typeof buildPlateAndTable>;
   water: ReturnType<typeof createWaterMaterial>;
   particles: ReturnType<typeof createParticleField>;
-  river: ReturnType<typeof buildRiver>;
-  arch: ReturnType<typeof buildArchitecture>;
+  river: RiverSystem;
+  arch: ArchitectureRefs;
   life: ReturnType<typeof buildLifeAndAtmosphere>;
   farmyard: ReturnType<typeof buildFarmyardAnimals>;
   disposables: Array<{ dispose: () => void }>;
@@ -621,33 +416,61 @@ function createLightingController(parts: {
     variant,
   } = parts;
   const isModern = variant !== 'classic';
-  const L = getDayLightPreset(variant);
 
   // =========================================================================
   // CINEMA EASED DAY <-> SUNSET <-> MOONLIT NIGHT LIGHTING CONTROLLER
+  // The values are atlas entries: the scene's day rig, light.dusk and light.night.
   // =========================================================================
-  const bgDay = new THREE.Color(SCENE_PARAMS.table.color);
-  const bgDusk = new THREE.Color(0x524250);
-  const bgNight = new THREE.Color(0x0d1424);
+  const readRig = () => ({ day: look(`light.${variant}`), dusk: look('light.dusk'), night: look('light.night') });
+  let { day: L, night: N } = readRig();
 
-  const keyDayCol = new THREE.Color(L.keyColor);
-  const keyDuskCol = new THREE.Color(0xff8c48);
-  const keyNightCol = new THREE.Color(0x8cb8ff);
-  const keyDayPos = new THREE.Vector3(...L.keyPosition);
-  const keyDuskPos = new THREE.Vector3(12.2, 9.6, -10.0);
-  const keyMoonRisePos = new THREE.Vector3(-13.8, 12.8, -11.4);
-  const keyNightPos = new THREE.Vector3(-12.5, 16.5, -10.5);
+  const bgDay = new THREE.Color();
+  const bgDusk = new THREE.Color();
+  const bgNight = new THREE.Color();
 
-  const hemiDaySky = new THREE.Color(L.hemiSky);
-  const hemiDuskSky = new THREE.Color(0x6e5a88);
-  const hemiNightSky = new THREE.Color(0x213666);
-  const hemiDayGnd = new THREE.Color(L.hemiGround);
-  const hemiNightGnd = new THREE.Color(0x0a1120);
+  const keyDayCol = new THREE.Color();
+  const keyDuskCol = new THREE.Color();
+  const keyNightCol = new THREE.Color();
+  const keyDayPos = new THREE.Vector3();
+  const keyDuskPos = new THREE.Vector3();
+  const keyMoonRisePos = new THREE.Vector3();
+  const keyNightPos = new THREE.Vector3();
 
-  const fillDayCol = new THREE.Color(L.fillColor);
-  const fillNightCol = new THREE.Color(0x5882cc);
-  const bounceDayCol = new THREE.Color(L.bounceColor);
-  const bounceNightCol = new THREE.Color(0x3a5488);
+  const hemiDaySky = new THREE.Color();
+  const hemiDuskSky = new THREE.Color();
+  const hemiNightSky = new THREE.Color();
+  const hemiDayGnd = new THREE.Color();
+  const hemiNightGnd = new THREE.Color();
+
+  const fillDayCol = new THREE.Color();
+  const fillNightCol = new THREE.Color();
+  const bounceDayCol = new THREE.Color();
+  const bounceNightCol = new THREE.Color();
+
+  const setRig = (r: ReturnType<typeof readRig>) => {
+    ({ day: L, night: N } = r);
+    const D = r.dusk;
+    bgDay.set(L.background);
+    bgDusk.set(D.background);
+    bgNight.set(N.background);
+    keyDayCol.set(L.key.color);
+    keyDuskCol.set(D.key.color);
+    keyNightCol.set(N.key.color);
+    keyDayPos.set(...L.key.position);
+    keyDuskPos.set(...D.key.position);
+    keyMoonRisePos.set(...N.key.rise);
+    keyNightPos.set(...N.key.position);
+    hemiDaySky.set(L.hemi.sky);
+    hemiDuskSky.set(D.hemi.sky);
+    hemiNightSky.set(N.hemi.sky);
+    hemiDayGnd.set(L.hemi.ground);
+    hemiNightGnd.set(N.hemi.ground);
+    fillDayCol.set(L.fill.color);
+    fillNightCol.set(N.fill.color);
+    bounceDayCol.set(L.bounce.color);
+    bounceNightCol.set(N.bounce.color);
+  };
+  setRig(readRig());
 
   const clamp01 = (x: number) => Math.max(0, Math.min(1, x));
 
@@ -671,17 +494,17 @@ function createLightingController(parts: {
     // 2. Flicker-Free Linear Celestial Crossfade:
     //    - Setting Sun fades linearly to 0.0 over e = 0.0..0.48,
     //    - At e = 0.48..0.52 (intensity === 0.0 -> invisible), key silently moves to moonrise sky (ZERO shadow whip!),
-    //    - Silvery Moon rises linearly from 0.0 -> 2.45 over e = 0.52..1.0!
+    //    - Silvery Moon rises linearly from 0.0 to light.night's key intensity over e = 0.52..1.0!
     if (e < 0.50) {
       const k = clamp01(e / 0.48);
       key.color.copy(keyDayCol).lerp(keyDuskCol, k);
       key.position.lerpVectors(keyDayPos, keyDuskPos, k);
-      key.intensity = L.keyIntensity * (1.0 - k);
+      key.intensity = L.key.intensity * (1.0 - k);
     } else {
       const k = clamp01((e - 0.52) / 0.48);
       key.color.copy(keyNightCol);
       key.position.lerpVectors(keyMoonRisePos, keyNightPos, k);
-      key.intensity = 2.45 * k;
+      key.intensity = N.key.intensity * k;
     }
 
     // 3. Hemisphere, Sky Fill, Bounce & Environment IBL
@@ -691,15 +514,15 @@ function createLightingController(parts: {
       hemi.color.copy(hemiDuskSky).lerp(hemiNightSky, (e - 0.5) * 2.0);
     }
     hemi.groundColor.copy(hemiDayGnd).lerp(hemiNightGnd, e);
-    hemi.intensity = L.hemiIntensity + (0.44 - L.hemiIntensity) * e;
+    hemi.intensity = L.hemi.intensity + (N.hemi.intensity - L.hemi.intensity) * e;
 
     coolSkyFill.color.copy(fillDayCol).lerp(fillNightCol, e);
-    coolSkyFill.intensity = L.fillIntensity + (0.34 - L.fillIntensity) * e;
+    coolSkyFill.intensity = L.fill.intensity + (N.fill.intensity - L.fill.intensity) * e;
 
     warmBounce.color.copy(bounceDayCol).lerp(bounceNightCol, e);
-    warmBounce.intensity = L.bounceIntensity + (0.18 - L.bounceIntensity) * e;
+    warmBounce.intensity = L.bounce.intensity + (N.bounce.intensity - L.bounce.intensity) * e;
 
-    scene.environmentIntensity = L.envIntensity + (0.055 - L.envIntensity) * e;
+    scene.environmentIntensity = L.environment + (N.environment - L.environment) * e;
 
     // 4. Cozy Linear Practical Lights (warm sheltered lantern glow with gentle slow candle breathing — zero strobe!)
     const warmEase = clamp01((e - 0.15) / 0.75);
@@ -725,6 +548,16 @@ function createLightingController(parts: {
     life.setNight(e);
     farmyard.setNight(e);
   };
+
+  if (import.meta.hot) {
+    // New rig values go on the live lights at the current blend (the lantern flicker at time 0).
+    watchLook(readRig, (r) => {
+      setRig(r);
+      coolSkyFill.position.set(...L.fill.position);
+      warmBounce.position.set(...L.bounce.position);
+      applyLightingAt(nightE, 0);
+    });
+  }
 
   const isCapture = new URLSearchParams(window.location.search).has('capture');
 
