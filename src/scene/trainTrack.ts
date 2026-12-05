@@ -282,6 +282,25 @@ function pushStrutMatrix(
   out.push(m);
 }
 
+/** Like pushStrutMatrix, but for a horizontal beam: the cross-section stays upright (height on world Y) instead of twisting with the shortest-arc rotation. */
+function pushBeamMatrix(
+  out: THREE.Matrix4[],
+  a: THREE.Vector3,
+  b: THREE.Vector3,
+  width: number,
+  height: number
+): void {
+  const along = b.clone().sub(a);
+  const len = along.length();
+  if (len < 1e-4) return;
+  along.divideScalar(len);
+  const up = new THREE.Vector3(0, 1, 0);
+  const side = new THREE.Vector3().crossVectors(along, up).normalize();
+  const basis = new THREE.Matrix4().makeBasis(side, along, side.clone().cross(along));
+  const q = new THREE.Quaternion().setFromRotationMatrix(basis);
+  out.push(new THREE.Matrix4().compose(a.clone().add(b).multiplyScalar(0.5), q, new THREE.Vector3(width, len, height)));
+}
+
 /** Value noise shared by the sleeper and rail shaders. */
 const SLP_NOISE_GLSL = /* glsl */ `
         float slpHash(vec3 p) {
@@ -1138,8 +1157,8 @@ export function* buildTrainTrack(
   //     custom alpine cliff-anchored stone corbel & forged-iron cantilever bracket instead of a straight tower!
   const rightPierU = findClosestU(trackCurve, new THREE.Vector3(3.18, 3.56, -0.62));
   const cragCorbelU = findClosestU(trackCurve, new THREE.Vector3(4.25, 3.78, -2.35));
-  const ironTowerTargets: Array<{ pt: [number, number, number]; stoneCap?: boolean; wide?: boolean }> = [
-    { pt: [ 3.18, 3.56, -0.62], stoneCap: true, wide: true }, // Right riverbank hero viaduct pier!
+  const ironTowerTargets: Array<{ pt: [number, number, number]; wide?: boolean }> = [
+    { pt: [ 3.18, 3.56, -0.62], wide: true },                 // Right riverbank hero viaduct pier!
     { pt: [ 2.15, 4.20, -4.42], wide: true },                 // Tall back-right lattice tower beside upper river!
     { pt: [-0.05, 4.34, -4.78], wide: true },                 // Tall back-center lattice tower!
     { pt: [-2.05, 4.06, -4.55], wide: true },                 // Tall back-left-center lattice tower!
@@ -1167,7 +1186,7 @@ export function* buildTrainTrack(
     curve: THREE.CatmullRomCurve3,
     u: number,
     outStruts: THREE.Matrix4[],
-    opts: { wide?: boolean; stoneCap?: boolean } = {}
+    opts: { wide?: boolean } = {}
   ) => {
     const f = sampleTrackFrame(curve, u);
     if (hasLowerTrackBeneath(f.pos.x, f.pos.z, f.pos.y, 0.85)) return;
@@ -1218,27 +1237,7 @@ export function* buildTrainTrack(
     // Top cross-cap beam
     const capL = f.pos.clone().addScaledVector(f.right, -0.32).setY(topY + 0.01);
     const capR = f.pos.clone().addScaledVector(f.right,  0.32).setY(topY + 0.01);
-    pushStrutMatrix(outStruts, capL, capR, 0.085, 0.14);
-
-    // Optional beveled stone masonry pier cap seated cleanly below the sloped girders with cast-iron bearing shoes!
-    if (opts.stoneCap) {
-      const mCap = new THREE.Mesh(track(new RoundedBoxGeometry(0.72, 0.24, 0.54, 2, 0.020)), pierStoneMat);
-      mCap.position.set(f.pos.x, f.pos.y - 0.355, f.pos.z);
-      mCap.rotation.y = Math.atan2(f.tan.x, f.tan.z);
-      mCap.castShadow = true;
-      mCap.receiveShadow = true;
-      group.add(mCap);
-      for (const s of [-0.175, 0.175]) {
-        const bPos = f.pos.clone().addScaledVector(f.right, s);
-        pushStrutMatrix(
-          outStruts,
-          new THREE.Vector3(bPos.x, f.pos.y - 0.245, bPos.z),
-          new THREE.Vector3(bPos.x, f.pos.y - 0.168, bPos.z),
-          0.11,
-          0.18
-        );
-      }
-    }
+    pushBeamMatrix(outStruts, capL, capR, 0.085, 0.14);
 
     // Small stone footing plinth seated into ground
     const footYaw = Math.atan2(f.tan.x, f.tan.z);
@@ -1249,7 +1248,7 @@ export function* buildTrainTrack(
 
   for (const t of ironTowerTargets) {
     const u = findClosestU(trackCurve, new THREE.Vector3(...t.pt));
-    addLatticeTower(trackCurve, u, ironStrutMatrices, { wide: t.wide, stoneCap: t.stoneCap });
+    addLatticeTower(trackCurve, u, ironStrutMatrices, { wide: t.wide });
   }
 
   // 5c. Custom Alpine Rock-Bolted Forged-Iron Cantilever Bracket Pier at [4.25, 3.78, -2.35]:
