@@ -177,6 +177,7 @@ interface WindPushData {
   canopy: boolean;
   radial: boolean;
   crownPivot: 'self' | 'ground' | 'ring';
+  ringRim: { radius: number; y: number };
 }
 
 const cellKey = (ix: number, iz: number): number => ((ix + 4096) & 0x1fff) | (((iz + 4096) & 0x1fff) << 13);
@@ -206,7 +207,7 @@ export class FoliageSprings {
       const count = obj.count;
       const familyName = SWING_FAMILY[obj.name];
       if (push.crownPivot === 'ring') {
-        if (familyName) this.rings.push(buildRings(obj, push.anchorY, FOLIAGE_SWINGS[familyName]));
+        if (familyName) this.rings.push(buildRings(obj, push.ringRim, FOLIAGE_SWINGS[familyName]));
         return;
       }
       // The geometry owns the attribute (freed with it); reuse it if a previous controller made it.
@@ -519,13 +520,10 @@ export function replaceSectionPlants(springs: FoliageSprings, old: THREE.Object3
 
 function buildRings(
   obj: THREE.InstancedMesh,
-  anchorY: number,
+  rim: { radius: number; y: number },
   family: FamilySwings,
 ): BoughRings {
   const count = obj.count;
-  obj.geometry.computeBoundingBox();
-  const bb = obj.geometry.boundingBox!;
-  const geoR = Math.max(-bb.min.x, bb.max.x, -bb.min.z, bb.max.z);
   const inst = new THREE.Matrix4();
   const world = new THREE.Matrix4();
   const p = new THREE.Vector3();
@@ -549,13 +547,14 @@ function buildRings(
   for (let i = 0; i < count; i++) {
     obj.getMatrixAt(i, inst);
     world.multiplyMatrices(obj.matrixWorld, inst);
-    p.set(0, anchorY, 0).applyMatrix4(world);
+    // The rim (where the body meets the ring, as the shader in wind.ts reads it): its height and radius.
+    p.set(0, rim.y, 0).applyMatrix4(world);
     r.rx[i] = p.x;
     r.ry[i] = p.y;
     r.rz[i] = p.z;
     const e = world.elements;
     // Horizontal scale of the ring: length of the instance's x axis in the ground plane.
-    r.radius[i] = geoR * Math.sqrt(e[0] * e[0] + e[2] * e[2]);
+    r.radius[i] = rim.radius * Math.sqrt(e[0] * e[0] + e[2] * e[2]);
     const key = cellKey(Math.floor(p.x / CELL), Math.floor(p.z / CELL));
     let b = buckets.get(key);
     if (!b) buckets.set(key, (b = []));

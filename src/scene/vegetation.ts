@@ -144,6 +144,21 @@ function createModernPineWhorlGeo(): THREE.BufferGeometry {
   return geo;
 }
 
+/** A ring geometry's outer rim (local): its widest horizontal reach, and the mean height of the vertices out there. */
+function ringRimOf(geo: THREE.BufferGeometry): { radius: number; y: number } {
+  const pos = geo.getAttribute('position');
+  let radius = 0;
+  for (let i = 0; i < pos.count; i++) radius = Math.max(radius, Math.hypot(pos.getX(i), pos.getZ(i)));
+  let sum = 0;
+  let n = 0;
+  for (let i = 0; i < pos.count; i++) {
+    if (Math.hypot(pos.getX(i), pos.getZ(i)) < radius * 0.9) continue;
+    sum += pos.getY(i);
+    n++;
+  }
+  return { radius, y: sum / n };
+}
+
 /**
  * 100% TRUE 3D SCULPTED BOTANICAL SHRUB & TREE LEAF-TWIG CLUSTER (ZERO 2D alpha-card stickers!):
  * - 4 slender forked 3D dark-bark woody stems rising organically from the shrub core
@@ -1982,7 +1997,7 @@ function* buildVegetationSteps(
       side: THREE.FrontSide,
     })),
     'foliage.spruceNeedles',
-    { amplitude: 0.085, flutter: 0.9, canopyMode: true, pushScale: 0.85, crownPivot: 'ring' }
+    { amplitude: 0.085, flutter: 0.9, canopyMode: true, pushScale: 0.85, crownPivot: 'ring', ringRim: ringRimOf(pineGeo) }
   );
 
 

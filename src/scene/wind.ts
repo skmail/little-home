@@ -47,6 +47,8 @@ export interface WindOptions {
    * (spruce tier) that can never tilt whole; only its outer boughs bend.
    */
   crownPivot?: 'self' | 'ground' | 'ring';
+  /** 'ring' only: the ring's outer rim in local units (radius, height). The body touches a ring where it meets the rim. */
+  ringRim?: { radius: number; y: number };
 }
 
 /**
@@ -63,11 +65,13 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
   const pushScale = opts.pushScale ?? 1.0;
   const radialPush = opts.radialPush ? 1.0 : 0.0;
   const crownPivot = opts.crownPivot === 'ground' ? 1.0 : opts.crownPivot === 'ring' ? 2.0 : 0.0;
+  if (opts.crownPivot === 'ring' && !opts.ringRim) throw new Error(`applyWindSway(${kind}): a 'ring' crown needs ringRim`);
+  const ringRim = opts.ringRim ?? { radius: 0, y: 0 };
   const isStandard = mat instanceof THREE.MeshStandardMaterial;
   // Bush and tree foliage (canopy) is solid to walking animals; ground plants (grass, ferns, flowers) are not.
   mat.userData.windCanopy = canopyMode === 1.0;
   // Read by foliageSprings.ts to simulate each plant's push spring with the same parameters.
-  mat.userData.windPush = { pushScale, anchorY, canopy: canopyMode === 1.0, radial: radialPush === 1.0, crownPivot: opts.crownPivot ?? 'self' };
+  mat.userData.windPush = { pushScale, anchorY, canopy: canopyMode === 1.0, radial: radialPush === 1.0, crownPivot: opts.crownPivot ?? 'self', ringRim };
 
   // Look chunks (src/look/atlas/glsl.ts), resolved once here at build (and again on a dev hot swap).
   const readSlot = () => glsl('#include "glsl.foliage.color"');
@@ -108,6 +112,7 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
     shader.uniforms.uPushScale = { value: pushScale };
     shader.uniforms.uRadialPush = { value: radialPush };
     shader.uniforms.uCrownPivot = { value: crownPivot };
+    shader.uniforms.uRingRim = { value: new THREE.Vector2(ringRim.radius, ringRim.y) };
     shader.uniforms.uFoliageSpec = { value: foliageSpec };
     shader.uniforms.uFoliageSSS = sss;
     shader.uniforms.uFoliageTint = tint;
@@ -133,6 +138,7 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
         uniform float uPushScale;
         uniform float uRadialPush;
         uniform float uCrownPivot;
+        uniform vec2 uRingRim;
         #ifdef USE_INSTANCING
           // Per-plant push spring state from foliageSprings.ts: (tiltX, tiltZ, motion 0..1).
           attribute vec3 aPushTilt;
@@ -268,28 +274,53 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
               // aPushTilt.z = 0..1 spring motion, so leaves tremble only while the plant swings.
               worldDelta += shiver * (aPushTilt.z * flex * 0.012);
             } else if (length(instOrigin.xz - uPlayerPos.xz) < 3.0) {
-              // Spruce boughs. The body is a segment from 0.85 ahead of the walker (along the last
-              // heading, so plants in view part) back to its trail point on a leash of walked path.
-              // uPlayerPos trails the feet by ~v/14 s, so it is led by that lag.
-              float moving = length(uPlayerHeading);
-              vec2 heading = uPlayerHeading / max(moving, 1e-4);
+              // Spruce tier: one continuous disc of boughs round the trunk, so there are no separate
+              // boughs to tilt, and a push that varies per vertex across the walker's path tears the
+              // disc's large triangles into streaks. The tier yields as a whole instead: the boughs
+              // facing the walker swing aside round the trunk and dip. Each vertex turns about the
+              // trunk by angles smooth round the ring, so the disc bends and never tears; where it
+              // parts it stretches at most 1.6x.
+              // touch matches the ring's touch in foliageSprings.ts (its sound): the body is a segment
+              // from 0.85 ahead of the walker back to its trail point; the ring is touched once that
+              // segment reaches its rim, if the rim is level with the body.
+              mat4 ringM = modelMatrix * instanceMatrix;
+              float ringR = uRingRim.x * length(ringM[0].xz);
+              float rimY = (ringM * vec4(0.0, uRingRim.y, 0.0, 1.0)).y;
               vec2 bodyA = uPlayerPos.xz + uPlayerVel.xz * 0.07 + uPlayerHeading * 0.85;
               vec2 bodyAB = uPlayerTrailPos.xz - bodyA;
-              float along = clamp(dot(wPos0.xz - bodyA, bodyAB) / max(dot(bodyAB, bodyAB), 1e-5), 0.0, 1.0);
-              vec2 dBody = wPos0.xz - (bodyA + bodyAB * along);
+              float along = clamp(dot(instOrigin.xz - bodyA, bodyAB) / max(dot(bodyAB, bodyAB), 1e-5), 0.0, 1.0);
+              float dist = length(instOrigin.xz - (bodyA + bodyAB * along));
               float reach = 0.68 * (1.0 - 0.35 * along);
-              float wReach = 1.0 - smoothstep(0.0, reach, length(dBody));
-              // Only what is level with the body is touched (feet to just above the head, eye is 0.5).
-              float wLevel = smoothstep(feetY - 0.20, feetY + 0.02, wPos0.y) * (1.0 - smoothstep(feetY + 0.56, feetY + 0.86, wPos0.y));
-              float amtV = wReach * wLevel * flex * smoothstep(0.30, 0.70, length(relP.xz));
-              if (amtV > 0.0005) {
-                // Sideways off the path only; d/(r+eps) is continuous through r = 0: no flips.
-                vec2 dSide = dBody - heading * (dot(dBody, heading) * moving);
-                vec2 dirVert = dSide / (length(dSide) + 0.03);
-                // Peak below 0.67 x reach keeps r -> r + disp(r) monotonic: boughs never fold through.
-                float dispV = amtV * reach * min(0.60 * uPushScale, 0.64);
-                worldDelta += vec3(dirVert.x * dispV, -dispV * 0.18, dirVert.y * dispV);
-                worldDelta += shiver * (amtV * clamp(uPlayerVel.y / 1.6, 0.0, 1.0) * 0.012);
+              float touch = (1.0 - smoothstep(0.0, reach, max(0.0, dist - ringR)))
+                          * smoothstep(feetY - 0.20, feetY + 0.02, rimY) * (1.0 - smoothstep(feetY + 0.56, feetY + 0.86, rimY));
+              // The boughs part round the walker's side of the trunk (the walker is never at the trunk).
+              vec2 toWalker = uPlayerPos.xz - instOrigin.xz;
+              float wd = length(toWalker);
+              touch *= smoothstep(0.02, 0.12, wd);
+              float r = length(relP.xz);
+              if (touch > 0.0005 && r > 1e-4) {
+                vec2 c = toWalker / wd;
+                vec2 u = relP.xz / r;
+                float cosD = dot(u, c);
+                float sinD = c.x * u.y - c.y * u.x;
+                float h = 0.5 + 0.5 * cosD;
+                // The trunk side stays put; the outer boughs bend.
+                float bend = touch * smoothstep(0.15, 0.7, r / ringR);
+                // Swing aside: largest ~50 deg off the walker, zero facing it and behind the trunk.
+                // d(yaw)/d(angle) stays in -0.3..0.6: the disc never folds over itself.
+                float yaw = bend * 0.6 * uPushScale * sinD * h * h;
+                // Off the body vertically too: a rim below the torso dips, one above it lifts, so no
+                // tier sags into the walker's face.
+                float dip = bend * 0.3 * uPushScale * h * h * h * clamp((uPlayerPos.y - rimY) / 0.25, -1.0, 1.0);
+                float cy = cos(yaw);
+                float sy = sin(yaw);
+                vec2 xz = vec2(relP.x * cy - relP.z * sy, relP.x * sy + relP.z * cy);
+                float cb = cos(dip);
+                float sb = sin(dip);
+                float rNew = r * cb + relP.y * sb;
+                vec3 moved = vec3(xz.x * (rNew / r), relP.y * cb - r * sb, xz.y * (rNew / r));
+                worldDelta += moved - relP;
+                worldDelta += shiver * (bend * h * h * clamp(uPlayerVel.y / 1.6, 0.0, 1.0) * 0.012);
               }
             }
           }
@@ -321,7 +352,7 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
   };
   // All parameters are shader uniforms -> share ONE compiled GPU program per material class!
   // A filled slot is part of the key, so new slot text compiles new programs (the default key is unchanged).
-  mat.customProgramCacheKey = () => (isStandard ? 'wind_std_v13' : 'wind_lambert_v13') + (colorSlot === '' ? '' : `|${colorSlot}`);
+  mat.customProgramCacheKey = () => (isStandard ? 'wind_std_v14' : 'wind_lambert_v14') + (colorSlot === '' ? '' : `|${colorSlot}`);
   if (import.meta.hot) {
     watchProgram(readSlot, (text) => {
       colorSlot = text;
