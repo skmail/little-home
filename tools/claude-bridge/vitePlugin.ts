@@ -250,8 +250,9 @@ export function claudeBridge(): Plugin {
             // Relative paths when Claude runs in this project, else absolute.
             const ref = (file: string) => (target.sameProject ? path.relative(root, file) : file);
             const refs: string[] = [];
+            // "target: @a at x, y, z" or "targets: @a at …; @b at …", formatted by the game.
             const picked = oneLine(body.target ?? '');
-            if (picked) refs.push(`target: ${picked}`);
+            if (picked) refs.push(/^targets?:/.test(picked) ? picked : `target: ${picked}`);
             if (body.screenshot?.startsWith('data:image/png;base64,')) {
               const file = path.join(dir, `${base}.png`);
               fs.writeFileSync(file, Buffer.from(body.screenshot.slice('data:image/png;base64,'.length), 'base64'));

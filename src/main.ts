@@ -885,6 +885,10 @@ if (!isCapture) {
           lastInteractTime = performance.now();
           return true;
         },
+        setPaused: (p) => {
+          devPaused = p;
+        },
+        isPaused: () => devPaused,
       })
     );
   }
@@ -1020,6 +1024,8 @@ function applyPixelRatio(nextDpr: number) {
 }
 
 const liveSunDir = new THREE.Vector3();
+let devPaused = false;
+let simTimeOffset = 0;
 
 function animate(now: number) {
   requestAnimationFrame(animate);
@@ -1034,10 +1040,15 @@ function frame(now: number) {
   prev = now;
   const c0 = performance.now();
 
-  built.update(now * 0.001, dt);
-  unrealDepthPass.setSunDirection(built.getKeyLightDir(liveSunDir));
-  volumetricPass.setTime(now * 0.001);
-  gradePass.uniforms.uTime.value = now * 0.001;
+  if (devPaused) {
+    simTimeOffset += dt;
+  } else {
+    const simTime = now * 0.001 - simTimeOffset;
+    built.update(simTime, dt);
+    unrealDepthPass.setSunDirection(built.getKeyLightDir(liveSunDir));
+    volumetricPass.setTime(simTime);
+    gradePass.uniforms.uTime.value = simTime;
+  }
 
   if (firstPerson && !isCapture) {
     firstPerson.update(dt);
@@ -1067,7 +1078,7 @@ function frame(now: number) {
         built.camera.position.copy(controls.target).add(tmpDir);
       }
     }
-    controls.autoRotate = autoOrbit;
+    controls.autoRotate = autoOrbit && !devPaused;
     controls.update();
   }
 
@@ -1088,7 +1099,7 @@ function frame(now: number) {
     //   - Rebuilds static depth ONLY while sun/moon moves during Day<->Night transitions
     //   - Always updates dynamic casters (spinning waterwheel, sheep, grandfather, swaying trees) at 60 FPS!
     liveFrameIdx++;
-    hybridShadows.update(renderer, built.isTransitioning());
+    if (!devPaused) hybridShadows.update(renderer, built.isTransitioning());
     // Camera-still Dynamic Resolution Scaling with hysteresis (never steps while camera moves -> zero crawl!)
     if (rawMs > 2 && rawMs < 80) {
       emaFrameMs = emaFrameMs * 0.92 + rawMs * 0.08;

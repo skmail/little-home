@@ -18,15 +18,42 @@ import type * as THREE_NS from 'three';
 
 export type Vec3 = THREE_NS.Vector3 | [number, number, number];
 
+export interface VariantTarget {
+  /** 'object': a picked object. 'point' | 'path' | 'area': a mark drawn on the ground. 'brush': a
+   *  patch painted on one object (object, instanceId, faces). */
+  kind: 'object' | 'point' | 'path' | 'area' | 'brush';
+  /** The picked or painted object; null for ground marks. A brush mark names the mesh itself. */
+  object: THREE_NS.Object3D | null;
+  /** The painted instance of an InstancedMesh, for a brush mark. */
+  instanceId?: number;
+  /** The exact point clicked on the object; a ground mark's center; a painted patch's center. */
+  point: THREE_NS.Vector3;
+  /** On the ground, in the order clicked (an area is closed); [point] for an object; the dabs of a brush. */
+  points: THREE_NS.Vector3[];
+  /** A brush mark: the indices of the triangles painted on (in the mesh geometry). */
+  faces?: number[];
+  name: string;
+  /** As written in the message, without the @: e.g. "bridge_merged", "bushFoliage#705", "area1". */
+  tag: string;
+}
+
 export interface VariantContext {
   THREE: typeof THREE_NS;
   scene: THREE_NS.Scene;
   camera: THREE_NS.PerspectiveCamera;
   renderer: THREE_NS.WebGLRenderer;
-  /** The object the user picked with 🎯 in their last message, if any. */
-  target: { object: THREE_NS.Object3D; point: THREE_NS.Vector3; name: string } | null;
+  /** The first object the user named with @ in their last message, if any. */
+  target: VariantTarget | null;
+  /** Every object the user named with @ in their last message, in the order they wrote them
+   *  ("connect @a to @b": targets[0] is a, targets[1] is b). target is targets[0]. */
+  targets: VariantTarget[];
   /** A point on the terrain (under plants and grass) at x, z, raised by `lift`. Use it as `at`. */
   groundAt(x: number, z: number, lift?: number): THREE_NS.Vector3;
+  /** Ground points for placing things: random inside an area (at least `spacing` apart, the same
+   *  points every time for a `seed`), evenly along a path, the spot itself for a point. */
+  pointsIn(target: VariantTarget, count: number, opts?: { spacing?: number; seed?: number }): THREE_NS.Vector3[];
+  /** Whether x, z is inside an area target. */
+  inside(target: VariantTarget, x: number, z: number): boolean;
   /** First object with this name (scene.getObjectByName). */
   find(name: string): THREE_NS.Object3D | undefined;
   /** Every object whose name matches. */

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { getTerrainHeight } from '../scene/terrain';
 import { showEffects } from '../look/hot';
 import type { Variant, VariantContext, Vec3 } from './variantApi';
+import { insidePolygon, samplePoints } from './shapes';
 
 // Game side of the Claude push channel, dev only. Claude calls an MCP tool (tools/claude-bridge/mcp.mjs),
 // the dev server forwards it over Vite's socket as 'claude:push', and this module answers with
@@ -18,7 +19,7 @@ export interface GameChannelSource {
   render: () => void;
   /** Starts the camera flight; false when the camera can't fly (first-person mode). */
   flyTo: (position: THREE.Vector3, target: THREE.Vector3) => boolean;
-  getTarget: () => VariantContext['target'];
+  getTargets: () => VariantContext['targets'];
 }
 
 interface Push {
@@ -225,8 +226,14 @@ export function installGameChannel(src: GameChannelSource): void {
       scene: src.scene,
       camera: src.camera,
       renderer: src.renderer,
-      target: src.getTarget(),
+      target: src.getTargets()[0] ?? null,
+      targets: [...src.getTargets()],
       groundAt: (x, z, lift = 0) => new THREE.Vector3(x, getTerrainHeight(x, z) + lift, z),
+      pointsIn: (t, count, o = {}) =>
+        t.kind === 'brush'
+          ? t.points.filter((_, i, all) => i % Math.max(1, Math.floor(all.length / count)) === 0).slice(0, count).map((p) => p.clone())
+          : samplePoints({ kind: t.kind === 'object' ? 'point' : t.kind, points: t.points }, count, o.spacing ?? 0, o.seed ?? 1),
+      inside: (t, x, z) => t.kind === 'area' && insidePolygon(t.points, x, z),
       find,
       findAll(test) {
         const match =

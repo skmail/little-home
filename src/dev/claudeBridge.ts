@@ -1,6 +1,9 @@
 import type * as THREE from 'three';
 import { buildDebugInfo, type DebugInfoSource } from '../debugInfo';
-import { createPicker } from './objectPicker';
+import { createPicker, type Mark, type Target } from './objectPicker';
+import type { VariantTarget } from './variantApi';
+
+const SHAPE_ICON = { point: '📍', path: '〰️', area: '⬠', brush: '🖌️' } as const;
 import { installGameChannel } from './gameChannel';
 import type { VariantContext } from './variantApi';
 
@@ -16,6 +19,9 @@ export interface ClaudeBridgeSource extends DebugInfoSource {
   render: () => void;
   /** Starts a camera flight (orbit mode); false when the camera can't fly. */
   flyTo: (position: THREE.Vector3, target: THREE.Vector3) => boolean;
+  /** Freezes scene simulation (camera orbit/pick still work). */
+  setPaused: (paused: boolean) => void;
+  isPaused: () => boolean;
 }
 
 interface Session {
@@ -61,13 +67,24 @@ const CSS = `
 .cb-icon{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;color:#7d7368;font-size:14px;flex:none;
   transition:background .12s,color .12s}
 .cb-icon:hover{background:rgba(46,40,34,.07);color:#2e2822}
+.cb-icon.is-paused{background:rgba(201,119,58,.18);color:#b56022}
+.cb-paused-pill{position:fixed;top:16px;left:16px;z-index:10002;display:none;align-items:center;gap:6px;
+  padding:6px 12px;border-radius:999px;border:1px solid rgba(255,255,255,.7);cursor:pointer;
+  background:rgba(255,255,255,.86);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
+  font:600 12.5px/1.3 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;color:#b56022;
+  box-shadow:0 6px 20px rgba(40,30,20,.18)}
+.cb-paused-pill.is-on{display:flex}
+.cb-paused-pill:hover{background:rgba(255,255,255,.96)}
 
 .cb-attach{display:flex;gap:8px;margin-bottom:10px}
-.cb-target{display:flex;align-items:center;gap:10px;margin-bottom:8px;padding:6px;border-radius:12px;cursor:pointer;
-  border:1px dashed rgba(46,40,34,.22);transition:background .12s,border-color .12s}
-.cb-target:hover{background:rgba(46,40,34,.05);border-color:rgba(201,119,58,.6)}
-.cb-target.is-set{border-style:solid;border-color:rgba(255,159,67,.55);background:rgba(255,159,67,.1)}
-.cb-target .cb-glyph{font-size:16px;background:#fff3e4}
+.cb-tags{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
+.cb-tag{display:inline-flex;align-items:center;gap:2px;padding:3px 4px 3px 10px;border-radius:999px;font-size:12.5px;font-weight:600;
+  background:rgba(255,159,67,.14);border:1px solid rgba(255,159,67,.5);color:#8a4a17;max-width:100%}
+.cb-tag span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cb-tag .cb-mini{width:20px;height:20px;font-size:11px;color:#a8662f}
+.cb-panel .cb-at{width:32px;height:32px;border-radius:10px;display:grid;place-items:center;flex:none;font-size:15px;
+  color:#8f857a;transition:background .12s,color .12s}
+.cb-panel .cb-at:hover{background:rgba(201,119,58,.12);color:#c9773a}
 .cb-chip{display:flex;align-items:center;gap:10px;flex:1;min-width:0;padding:6px 6px 6px 6px;border-radius:12px;
   background:rgba(46,40,34,.05);border:1px solid rgba(46,40,34,.06);cursor:pointer;transition:background .12s,opacity .12s}
 .cb-chip:hover{background:rgba(46,40,34,.08)}
@@ -121,14 +138,9 @@ const HTML = `
       <span class="cb-caret">▼</span>
       <select class="cb-select"></select>
     </label>
+    <button class="cb-icon cb-pause" title="Pause scene">⏸</button>
     <button class="cb-icon cb-refresh" title="Find sessions again">↻</button>
     <button class="cb-icon cb-close" title="Close (Esc)">✕</button>
-  </div>
-  <div class="cb-target" title="Point at the exact object you mean">
-    <div class="cb-glyph">🎯</div>
-    <div class="cb-chip-text"><b class="cb-target-name">Target an object</b><span class="cb-target-meta"></span></div>
-    <button class="cb-mini cb-target-up" title="Widen to the parent object" hidden>↑</button>
-    <button class="cb-mini cb-target-clear" title="Clear the target" hidden>✕</button>
   </div>
   <div class="cb-attach">
     <div class="cb-chip cb-chip-shot" title="Click to view full size">
@@ -144,8 +156,10 @@ const HTML = `
     </div>
   </div>
   <div class="cb-debugpane" hidden><textarea class="cb-debugtext" spellcheck="false"></textarea></div>
+  <div class="cb-tags" hidden></div>
   <div class="cb-composer">
-    <textarea class="cb-text" rows="1" placeholder="What should Claude look at?"></textarea>
+    <textarea class="cb-text" rows="1" placeholder="What should Claude do?  Type @ to mark an object, spot, path or area"></textarea>
+    <button class="cb-at" title="Mark an object, spot, path or area (or type @)">🎯</button>
     <button class="cb-send" title="Send (Enter)">↑</button>
   </div>
   <div class="cb-foot">
@@ -226,15 +240,15 @@ export function installClaudeBridge(src: ClaudeBridgeSource): void {
   const logs = captureLogs();
   const fps = trackFps();
   const picker = createPicker(src.camera, src.root, src.renderer.domElement);
-  // The object picked in the last sent message: variants pushed by Claude can build on it (ctx.target).
-  let lastTarget: VariantContext['target'] = null;
+  // The objects named in the last sent message: variants pushed by Claude can build on them (ctx.targets).
+  let lastTargets: VariantContext['targets'] = [];
   installGameChannel({
     scene: src.root as THREE.Scene,
     camera: src.camera,
     renderer: src.renderer,
     render: src.render,
     flyTo: src.flyTo,
-    getTarget: () => lastTarget,
+    getTargets: () => lastTargets,
   });
 
   const style = document.createElement('style');
@@ -254,6 +268,13 @@ export function installClaudeBridge(src: ClaudeBridgeSource): void {
   lightbox.appendChild(bigImg);
   document.body.appendChild(lightbox);
 
+  // Small pill while paused so the user can always tell (and resume) even with the panel closed.
+  const pausedPill = document.createElement('button');
+  pausedPill.className = 'cb-paused-pill';
+  pausedPill.textContent = '⏸ Paused · Resume';
+  pausedPill.title = 'Resume scene animation';
+  document.body.appendChild(pausedPill);
+
   const $ = <T extends Element>(sel: string) => panel.querySelector(sel) as T;
   const select = $<HTMLSelectElement>('.cb-select');
   const dot = $<HTMLSpanElement>('.cb-dot');
@@ -270,44 +291,107 @@ export function installClaudeBridge(src: ClaudeBridgeSource): void {
   const debugText = $<HTMLTextAreaElement>('.cb-debugtext');
   const toggleShot = $<HTMLButtonElement>('.cb-toggle-shot');
   const toggleDebug = $<HTMLButtonElement>('.cb-toggle-debug');
-  const targetRow = $<HTMLDivElement>('.cb-target');
-  const targetName = $<HTMLElement>('.cb-target-name');
-  const targetMeta = $<HTMLSpanElement>('.cb-target-meta');
-  const targetUp = $<HTMLButtonElement>('.cb-target-up');
-  const targetClear = $<HTMLButtonElement>('.cb-target-clear');
+  const tagsRow = $<HTMLDivElement>('.cb-tags');
 
-  function syncTarget(): void {
-    const s = picker.selection;
-    targetRow.classList.toggle('is-set', !!s);
-    targetName.textContent = s ? picker.label() : 'Target an object';
-    targetMeta.textContent = s
-      ? `picked at ${s.point.x.toFixed(2)}, ${s.point.y.toFixed(2)}, ${s.point.z.toFixed(2)} · click to re-pick`
-      : 'optional · click, then click the object in the scene';
-    targetUp.hidden = !picker.canGoUp();
-    targetClear.hidden = !s;
+  // Targets: typing @ (or 🎯) starts the marking tools (object, point, path, area); the mark puts
+  // @<tag> in the text where the @ was. A target lives as long as its @tag is in the text.
+  let targets: Target[] = [];
+  const SHAPE_TAG = { point: 'spot', path: 'path', area: 'area', brush: 'paint' } as const;
+  const tagOf = (mark: Mark) =>
+    mark.kind === 'object' ? picker.label(mark).replace(/\s*›\s*/g, '/').replace(/\s+/g, '') : SHAPE_TAG[mark.kind];
+  const sameMark = (a: Mark, b: Mark) =>
+    a === b || (a.kind === 'object' && b.kind === 'object' && a.pick.mesh === b.pick.mesh && a.pick.instanceId === b.pick.instanceId && a.pick.target === b.pick.target && a.pick.part === b.pick.part);
+  function uniqueTag(mark: Mark): string {
+    const base = tagOf(mark);
+    // Shapes are numbered from 1 (@area1); objects only when a name repeats (@bush, @bush-2).
+    if (mark.kind !== 'object') {
+      let n = 1;
+      while (targets.some((t) => t.tag === `${base}${n}`)) n++;
+      return `${base}${n}`;
+    }
+    let tag = base;
+    for (let n = 2; targets.some((t) => t.tag === tag && !sameMark(t.mark, mark)); n++) tag = `${base}-${n}`;
+    return tag;
   }
-  syncTarget();
-  targetRow.addEventListener('click', () => {
+  const hasTag = (tag: string) => new RegExp(`@${tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w#/-])`).test(text.value);
+  function syncTags(): void {
+    targets = targets.filter((t) => hasTag(t.tag));
+    picker.setTargets(targets);
+    tagsRow.hidden = targets.length === 0;
+    tagsRow.innerHTML = '';
+    for (const t of targets) {
+      const chip = document.createElement('span');
+      chip.className = 'cb-tag';
+      chip.title = picker.summary(t.mark, t.tag);
+      const name = document.createElement('span');
+      name.textContent = `${t.mark.kind === 'object' ? '' : `${SHAPE_ICON[t.mark.kind]} `}@${t.tag}`;
+      chip.appendChild(name);
+      if (picker.canWiden(t.mark)) {
+        const up = document.createElement('button');
+        up.className = 'cb-mini';
+        up.textContent = '↑';
+        up.title = 'Widen to the parent object';
+        up.addEventListener('click', () => {
+          const wider = picker.widen(t.mark);
+          const old = t.tag;
+          t.mark = wider;
+          t.tag = uniqueTag(wider);
+          text.value = text.value.split(`@${old}`).join(`@${t.tag}`);
+          syncTags();
+          takeSnapshot();
+        });
+        chip.appendChild(up);
+      }
+      const x = document.createElement('button');
+      x.className = 'cb-mini';
+      x.textContent = '✕';
+      x.title = 'Remove this target';
+      x.addEventListener('click', () => {
+        text.value = text.value.split(`@${t.tag}`).join('').replace(/ {2,}/g, ' ');
+        syncTags();
+        syncSendBtn();
+        takeSnapshot();
+        text.focus();
+      });
+      chip.appendChild(x);
+      tagsRow.appendChild(chip);
+    }
+  }
+  // `at` is the index of the @ that started it (one is inserted when it came from the 🎯 button).
+  function startPick(at: number): void {
     if (picker.isPicking()) return;
     panel.classList.add('is-picking');
-    picker.start((pick) => {
+    text.blur();
+    picker.start((mark) => {
       panel.classList.remove('is-picking');
-      if (pick) takeSnapshot();
-      syncTarget();
+      if (mark && text.value[at] === '@') {
+        const existing = targets.find((t) => sameMark(t.mark, mark));
+        const tag = existing?.tag ?? uniqueTag(mark);
+        if (!existing) targets.push({ mark, tag });
+        const after = text.value.slice(at + 1);
+        const insert = `@${tag}${after.startsWith(' ') ? '' : ' '}`;
+        text.value = text.value.slice(0, at) + insert + after;
+        const caret = at + insert.length;
+        text.setSelectionRange(caret, caret);
+        syncTags();
+        takeSnapshot();
+      }
+      autosize();
+      syncSendBtn();
       text.focus();
     });
+  }
+  text.addEventListener('input', (e) => {
+    const ie = e as InputEvent;
+    if (ie.inputType === 'insertText' && ie.data === '@') startPick((text.selectionStart ?? 1) - 1);
+    else syncTags();
   });
-  targetUp.addEventListener('click', (e) => {
-    e.stopPropagation();
-    picker.up();
-    takeSnapshot();
-    syncTarget();
-  });
-  targetClear.addEventListener('click', (e) => {
-    e.stopPropagation();
-    picker.clear();
-    takeSnapshot();
-    syncTarget();
+  $<HTMLButtonElement>('.cb-at').addEventListener('click', () => {
+    const pos = text.selectionStart ?? text.value.length;
+    const before = text.value.slice(0, pos);
+    const lead = before && !/\s$/.test(before) ? ' ' : '';
+    text.value = `${before}${lead}@${text.value.slice(pos)}`;
+    startPick(pos + lead.length);
   });
 
   let sessions: Session[] = [];
@@ -372,10 +456,10 @@ export function installClaudeBridge(src: ClaudeBridgeSource): void {
     const shot = screenshot(src);
     thumb.src = shot.url;
     shotMeta.textContent = `${shot.w}×${shot.h}`;
-    const target = picker.describe();
+    const described = targets.filter((t) => hasTag(t.tag)).map((t) => picker.describe(t.mark, t.tag));
     debugText.value = [
       buildDebugInfo(src),
-      ...(target ? ['', target, ''] : []),
+      ...(described.length ? ['', described.join('\n\n'), ''] : []),
       `fps: ${fps()}`,
       `draw calls: ${info.render.calls}, triangles: ${info.render.triangles}, geometries: ${info.memory.geometries}, textures: ${info.memory.textures}, programs: ${info.programs?.length ?? 0}`,
       '',
@@ -426,6 +510,22 @@ export function installClaudeBridge(src: ClaudeBridgeSource): void {
     localStorage.setItem(SESSION_KEY, select.value);
     showSession();
   });
+  const pauseBtn = $<HTMLButtonElement>('.cb-pause');
+  function syncPause(): void {
+    const p = src.isPaused();
+    pauseBtn.textContent = p ? '▶' : '⏸';
+    pauseBtn.title = p ? 'Resume scene' : 'Pause scene';
+    pauseBtn.classList.toggle('is-paused', p);
+    pausedPill.classList.toggle('is-on', p);
+  }
+  const togglePause = () => {
+    src.setPaused(!src.isPaused());
+    syncPause();
+    setStatus(src.isPaused() ? 'Scene paused' : 'Scene resumed');
+  };
+  pauseBtn.addEventListener('click', togglePause);
+  pausedPill.addEventListener('click', togglePause);
+  syncPause();
   $<HTMLButtonElement>('.cb-refresh').addEventListener('click', () => void refresh());
   $<HTMLButtonElement>('.cb-close').addEventListener('click', () => close());
 
@@ -447,21 +547,40 @@ export function installClaudeBridge(src: ClaudeBridgeSource): void {
     sendBtn.disabled = true;
     setStatus('Sending…');
     try {
+      // Only the targets still named in the text, in the order they appear.
+      const named = targets.filter((t) => hasTag(t.tag)).sort((a, b) => text.value.indexOf(`@${a.tag}`) - text.value.indexOf(`@${b.tag}`));
       const body = {
         sessionId: select.value,
         message,
         screenshot: opts.shot && thumb.src ? thumb.src : undefined,
         debug: opts.debug && debugText.value.trim() ? debugText.value : undefined,
-        target: picker.selection
-          ? `${picker.label()} @ ${picker.selection.point.x.toFixed(2)}, ${picker.selection.point.y.toFixed(2)}, ${picker.selection.point.z.toFixed(2)}`
+        target: named.length
+          ? `${named.length > 1 ? 'targets' : 'target'}: ${named.map((t) => picker.summary(t.mark, t.tag)).join('; ')}`
           : undefined,
       };
       const res = await fetch('/__claude/send', { method: 'POST', headers: HEADERS, body: JSON.stringify(body) });
       const data = (await res.json()) as { ok?: boolean; error?: string };
       if (!res.ok) throw new Error(data.error ?? res.statusText);
-      const sel = picker.selection;
-      lastTarget = sel ? { object: sel.target, point: sel.point.clone(), name: picker.label() } : null;
+      lastTargets = named.map((t): VariantTarget => {
+        const m = t.mark;
+        if (m.kind === 'object')
+          return { kind: 'object', object: m.pick.target, point: m.pick.point.clone(), points: [m.pick.point.clone()], name: picker.label(m), tag: t.tag };
+        if (m.kind === 'brush')
+          return {
+            kind: 'brush',
+            object: m.pick.mesh,
+            instanceId: m.pick.instanceId,
+            point: picker.center(m),
+            points: m.samples.map((s) => s.point.clone()),
+            faces: picker.paintedFaces(m),
+            name: picker.label(m),
+            tag: t.tag,
+          };
+        return { kind: m.kind, object: null, point: picker.center(m), points: m.points.map((p) => p.clone()), name: m.kind, tag: t.tag };
+      });
       text.value = '';
+      targets = [];
+      syncTags();
       autosize();
       syncSendBtn();
       setStatus('Sent to Claude ✓', 'ok');
@@ -478,9 +597,8 @@ export function installClaudeBridge(src: ClaudeBridgeSource): void {
   const isOpen = () => panel.classList.contains('is-open');
   function open(): void {
     if (document.pointerLockElement) document.exitPointerLock();
-    picker.clear();
     picker.setVisible(true);
-    syncTarget();
+    syncTags();
     takeSnapshot();
     debugPane.hidden = true;
     syncAttachments();
@@ -492,7 +610,6 @@ export function installClaudeBridge(src: ClaudeBridgeSource): void {
   }
   function close(): void {
     if (picker.isPicking()) picker.cancel();
-    picker.clear();
     picker.setVisible(false);
     panel.classList.remove('is-open', 'is-picking');
     lightbox.classList.remove('is-open');
