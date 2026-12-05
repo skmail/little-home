@@ -15,7 +15,7 @@ import { type Sculpt, type Spring, type Track, detRand, springStep } from './sha
  * Shared geometries & materials for the instanced crimson-leather sheep collars and swinging cast-bronze alpine bells.
  */
 function createSheepCollarBellAssets(
-  track: <T extends { dispose: () => void }>(obj: T) => T
+  track: Track
 ) {
   const leatherMat = track(new THREE.MeshStandardMaterial({
     color: 0x762b1c, // rich alpine crimson-russet stitched leather collar

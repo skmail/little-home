@@ -33,7 +33,7 @@ function createTurnedSpindleGeo(
  */
 function buildRockingChair(
   textures: ProceduralTextureSet,
-  track: <T extends { dispose: () => void }>(obj: T) => T,
+  track: Track,
   sculpt: Sculpt
 ): THREE.Group {
   const g = new THREE.Group();

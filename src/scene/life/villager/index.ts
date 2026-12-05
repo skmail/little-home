@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { standardMaterial } from '../../../look/material';
 import { takeSculpt } from '../../sculptBake';
 import type { ProceduralTextureSet } from '../../textures';
-import type { Sculpt } from '../shared';
+import type { Sculpt, Track } from '../shared';
 import { addGrandfatherEyesAndSpectacles, enhanceGrandfatherHeadMaterial } from './face';
 import { createGrandfatherFabricMaterials } from './cloth';
 import { addGrandfatherBootsAndBelt, buildTailoredTrousersGroup } from './legs';
@@ -30,7 +30,7 @@ interface VillagerRig {
 
 export function buildSeatedGrandfather(
   _textures: ProceduralTextureSet,
-  track: <T extends { dispose: () => void }>(obj: T) => T,
+  track: Track,
   sculpt: Sculpt
 ): VillagerRig {
   const g = new THREE.Group();
@@ -106,7 +106,7 @@ export function buildSeatedGrandfather(
  */
 export function buildTrainEngineerGrandfather(
   textures: ProceduralTextureSet,
-  track: <T extends { dispose: () => void }>(obj: T) => T
+  track: Track
 ): VillagerRig {
   const g = new THREE.Group();
   g.name = 'trainEngineerGrandfather';

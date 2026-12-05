@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { GrandfatherFabricMaterials } from './cloth';
 import { type AnatomicalLoftRing, buildAnatomicalLoftGeo } from './torso';
+import type { Track } from '../shared';
 
 /**
  * Builds crisp tailored herringbone-tweed seated trousers (ZERO blobby clay U-pretzel!):
@@ -11,7 +12,7 @@ import { type AnatomicalLoftRing, buildAnatomicalLoftGeo } from './torso';
  */
 export function buildTailoredTrousersGroup(
   mats: GrandfatherFabricMaterials,
-  track: <T extends { dispose: () => void }>(obj: T) => T,
+  track: Track,
   castShadow: boolean
 ): THREE.Group {
   const group = new THREE.Group();
@@ -160,7 +161,7 @@ export function addGrandfatherBootsAndBelt(
   g: THREE.Group,
   mats: GrandfatherFabricMaterials,
   _matBrass: THREE.Material,
-  track: <T extends { dispose: () => void }>(obj: T) => T,
+  track: Track,
   castShadow: boolean,
   customAnkles?: ReadonlyArray<{ x: number; y: number; z: number; yaw: number }>,
   includeTorusCuff = true

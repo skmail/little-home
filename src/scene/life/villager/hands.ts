@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { hexToLinearRGB } from '../../lifeSculpt';
 import { type AnatomicalLoftRing, buildAnatomicalLoftGeo } from './torso';
+import type { Track } from '../shared';
 
 /**
  * Builds a single smooth, anatomically tapered 3-phalanx lofted humanoid finger (MCP knuckle ->
@@ -87,7 +88,7 @@ function buildLoftedFingerGeo(
 export function buildArticulatedHumanoidHand(
   pose: 'armrest' | 'pipe',
   skinMat: THREE.Material,
-  track: <T extends { dispose: () => void }>(obj: T) => T
+  track: Track
 ): THREE.Group {
   const hand = new THREE.Group();
   hand.name = pose === 'armrest' ? 'villagerLeftHand' : 'villagerRightHand';

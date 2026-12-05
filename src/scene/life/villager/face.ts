@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { Track } from '../shared';
 
 /**
  * Adds fine procedural combed silver-hair strand shading (for beard/mustache/eyebrows) and warm
@@ -56,7 +57,7 @@ export function enhanceGrandfatherHeadMaterial(mat: THREE.MeshStandardMaterial):
  * Generates a crisp, soulful storybook eye texture (warm ivory sclera with soft orbital shadow,
  * rich hazel-amber radial iris fibers, dark limbal ring, velvety pupil & subtle sunlit catchlights).
  */
-export function createGrandfatherEyeTexture(track: <T extends { dispose: () => void }>(obj: T) => T): THREE.CanvasTexture {
+export function createGrandfatherEyeTexture(track: Track): THREE.CanvasTexture {
   const sz = 256;
   const c = document.createElement('canvas');
   c.width = c.height = sz;
@@ -143,7 +144,7 @@ export function createGrandfatherEyeTexture(track: <T extends { dispose: () => v
 export function addGrandfatherEyesAndSpectacles(
   headGroup: THREE.Group,
   matBrass: THREE.Material,
-  track: <T extends { dispose: () => void }>(obj: T) => T
+  track: Track
 ): THREE.Object3D[] {
   const eyeTex = createGrandfatherEyeTexture(track);
   const eyeMat = track(new THREE.MeshStandardMaterial({

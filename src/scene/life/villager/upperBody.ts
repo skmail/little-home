@@ -3,6 +3,7 @@ import type { GrandfatherFabricMaterials } from './cloth';
 import { type AnatomicalLoftRing, SEATED_TORSO_SPECS, buildAnatomicalLoftGeo, buildHumanoidCardiganTorsoGeo, evalTorsoContour, sampleTorsoFrontFrame } from './torso';
 import { type LimbNode, buildFlatRibbonGeo, buildHumanoidSleeveGeo } from './sleeve';
 import { buildArticulatedHumanoidHand } from './hands';
+import type { Track } from '../shared';
 
 /**
  * Builds a plush, softly pleated 3D knitted winter scarf loft from an explicit array of frames.
@@ -127,7 +128,7 @@ export function addSeatedGrandfatherUpperBodyAndScarf(
   mats: GrandfatherFabricMaterials,
   matPipe: THREE.Material,
   matPipeEmber: THREE.MeshStandardMaterial,
-  track: <T extends { dispose: () => void }>(obj: T) => T
+  track: Track
 ): THREE.Mesh {
   const upperGrp = new THREE.Group();
   upperGrp.name = 'villagerHumanoidUpperBody';

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { Track } from '../shared';
 
 /**
  * Applies seamless object-space triplanar fabric color + per-pixel bump mapping to a StandardMaterial
@@ -101,7 +102,7 @@ export interface GrandfatherFabricMaterials {
  * for the grandfather's tailored outfit (zero blurry Play-Doh surfaces!).
  */
 export function createGrandfatherFabricMaterials(
-  track: <T extends { dispose: () => void }>(obj: T) => T
+  track: Track
 ): GrandfatherFabricMaterials {
   const sz = 256;
 
