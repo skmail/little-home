@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 
 import { LAYOUT } from './layout';
-import { fbm2D, mulberry32, smoothstep } from './noise';
+import { fbm2D, mulberry32 } from './noise';
 import { getTerrainHeight } from './terrain';
 import { createFracturedRockGeo } from './triplanarPBR';
 import type { ProceduralTextureSet } from './textures';
@@ -1889,15 +1889,16 @@ export function* buildRocketTower(
   }
 
   // =========================================================================
-  // 6. ZERO-OVERLAP CONTINUOUS 3D HELICAL SPIRAL STAIRCASE & SEAMLESS ARC LANDINGS
+  // 6. SPIRAL STAIR: TWO FLIGHTS OF EVEN STEPS BETWEEN THREE CURVED LANDINGS
   // =========================================================================
   {
     const railH = 0.265;
 
-    // Smoothly flared tread width: snug on left/rear flank (0.22m), wide & sculptural on right flank (0.48m)
+    // Tread width flares from 0.32 on the left/rear flank to 0.48 on the right. 0.32 is the least
+    // the walker passes on: its body is 0.28 across (firstPerson.ts PLAYER_RADIUS) between hull and rail.
     const treadWidthAt = (th: number) => {
       const rightness = Math.max(0, Math.sin(th));
-      return 0.22 + 0.26 * Math.pow(rightness, 0.72);
+      return 0.32 + 0.16 * Math.pow(rightness, 0.72);
     };
 
     /**
@@ -1949,8 +1950,11 @@ export function* buildRocketTower(
       deckMesh.receiveShadow = true;
       group.add(deckMesh);
 
-      // Clean diagonal steel knee-brace struts anchored into the hull beneath the landing
-      for (const frac of [0.22, 0.78]) {
+      // Diagonal knee braces into the hull: two on a short landing, and about one per 0.6 rad on
+      // the long rear one, so no stretch of deck hangs on the stringer alone.
+      const braces = Math.max(2, Math.round((thEnd - thStart) / 0.6));
+      for (let b = 0; b < braces; b++) {
+        const frac = 0.22 + 0.56 * (b / (braces - 1));
         const th = thStart + (thEnd - thStart) * frac;
         const tw = treadWidthAt(th);
         const rTop = rHull + tw * 0.76;
@@ -1994,10 +1998,10 @@ export function* buildRocketTower(
       group.add(m);
     };
 
-    // STRICTLY DISJOINT ANGULAR DOMAINS — ZERO OVERLAP BETWEEN LANDINGS AND STAIRS!
-    //   1) Lower-mid landing : theta in [0.14 .. 0.70] at y = 2.02 (outside mid-right door at theta = 0.42)
-    //   2) Spiral staircase  : theta in [0.70 .. 2*PI + 0.94] rising monotonically y = 2.02 -> 4.00
-    //   3) Upper-right deck  : theta in [0.94 .. 1.54] at y = 4.00 (outside upper-right awning door at theta = 1.18)
+    // Disjoint angular ranges, so no deck or tread lies on another:
+    //   1) Lower landing : theta in [0.14 .. 0.70] at y = 2.02 (outside the mid-right door at theta = 0.42)
+    //   2) Flight 1, rear landing, flight 2 : theta in [0.70 .. 2*PI + 0.94], y = 2.02 -> 4.00
+    //   3) Upper landing : theta in [0.94 .. 1.54] at y = 4.00 (outside the upper-right awning door at theta = 1.18)
     const lowTh0 = 0.14;
     const lowTh1 = 0.70;
     const lowY = 2.02;
@@ -2006,36 +2010,30 @@ export function* buildRocketTower(
     const upTh1 = 1.54;
     const upY = 4.00;
 
+    // Every step rises the same: 30 risers of 6.6 cm (the doors are 0.72 high), so each tread
+    // is its own step with an open gap under the next. 28 treads of stepTh each; the angle the
+    // two flights do not use is the rear landing. stepTh is held by what flight 2 passes:
+    //   middle window (flange bottom 3.33 at theta -0.16): top rail 3.14 there, 0.19 under it
+    //   mid-right door (top frame 2.76 at theta 0.42): stair underside 3.47 above it, 0.71 clear
+    // A wider step lifts the rail into the window, a narrower one brings the stair down onto the door.
+    // Flight 1 has 10 treads so the rear landing (deck top 2.77) keeps the walker's head (0.60 tall)
+    // under the feet of the balcony's knee braces (3.39 on the hull at theta -1.46).
+    // scratch/rocket/stair.mjs measures all of it in the built scene.
+    const risers = 30;
+    const rise = (upY - lowY) / risers;
+    const stepTh = 0.066;
+    const flight1Treads = 10;
+    const flight2Treads = risers - 2 - flight1Treads;
+    const thEnd = Math.PI * 2 + upTh0;
+    const midTh0 = lowTh1 + flight1Treads * stepTh;
+    const midTh1 = thEnd - flight2Treads * stepTh;
+    const midY = lowY + (flight1Treads + 1) * rise;
+
     buildSeamlessArcLanding(lowY, lowTh0, lowTh1, 10);
+    buildSeamlessArcLanding(midY, midTh0, midTh1, Math.ceil((midTh1 - midTh0) / 0.056));
     buildSeamlessArcLanding(upY, upTh0, upTh1, 10);
 
-    const totalSteps = 86;
-    const thStart = lowTh1;
-    const thEnd = Math.PI * 2 + upTh0; // strictly monotonic +6.523 rad (+374°) — NEVER overlaps either landing!
-
-    const stairTheta = (s: number) => thStart + s * (thEnd - thStart);
-    const stairY = (s: number) => {
-      // Strictly non-decreasing elevation profile:
-      //   s = 0.00 (theta = +0.70): 2.02 (FLUSH with right edge of mid-right landing!)
-      //   s = 0.22 (theta = +2.14): 2.30 (lower-right curved flight climbing cleanly around right flank)
-      //   s = 0.54 (theta = -2.05): 2.34 (level rear walkway behind hull)
-      //   s = 0.83 (theta = -0.16): 2.86 (crisp diagonal climb across front, 100% CLEAR below middle window at 3.58!)
-      //   s = 0.92 (theta = +0.42): 3.38 (0.64m CLEAR above mid-right door top frame at 2.74!)
-      //   s = 1.00 (theta = +0.94): 4.00 (FLUSH with front-left edge of upper-right landing!)
-      if (s <= 0.22) {
-        const u = s / 0.22;
-        return lowY + 0.28 * (0.65 * u + 0.35 * smoothstep(0, 1, u));
-      }
-      if (s <= 0.54) {
-        const u = (s - 0.22) / 0.32;
-        return lowY + 0.28 + 0.04 * u;
-      }
-      const u = (s - 0.54) / 0.46;
-      return lowY + 0.32 + (upY - (lowY + 0.32)) * (0.24 * u + 0.76 * Math.pow(u, 2.05));
-    };
-
-    // Build ONE unified unbroken outer railing, mid-rail & structural outer stringer across:
-    //   [lower landing outer rim] -> [entire spiral staircase] -> [upper landing outer rim]!
+    // One unbroken top rail, mid rail and outer stringer across all three landings and both flights.
     const outerRailPts: THREE.Vector3[] = [];
     const midRailPts: THREE.Vector3[] = [];
     const stringerPts: THREE.Vector3[] = [];
@@ -2049,7 +2047,7 @@ export function* buildRocketTower(
       group.add(post);
     };
 
-    // Helper: delicate horizontal return bars anchoring the two outer rail ends cleanly into the hull wall
+    // Short horizontal bars that end the two outer rails in the hull wall
     const addRailWallReturn = (th: number, yBase: number) => {
       const rIn = rocketRadiusAtY(yBase) - 0.02;
       const rOut = rocketRadiusAtY(yBase) + 0.012 + treadWidthAt(th);
@@ -2065,44 +2063,45 @@ export function* buildRocketTower(
       }
     };
 
-    // A) Mid-right landing rim points (lowTh0 .. lowTh1)
-    addRailWallReturn(lowTh0, lowY);
-    const lowRailSegs = 6;
-    for (let i = 0; i < lowRailSegs; i++) {
-      const th = lowTh0 + (lowTh1 - lowTh0) * (i / lowRailSegs);
-      const rOut = rocketRadiusAtY(lowY) + 0.018 + treadWidthAt(th);
-      outerRailPts.push(new THREE.Vector3(Math.sin(th) * rOut, lowY + railH, Math.cos(th) * rOut));
-      midRailPts.push(new THREE.Vector3(Math.sin(th) * rOut, lowY + railH * 0.5, Math.cos(th) * rOut));
-      stringerPts.push(new THREE.Vector3(Math.sin(th) * rOut, lowY - 0.022, Math.cos(th) * rOut));
-      if (i % 2 === 0) pushPost(th, rOut, lowY);
-    }
+    // Rail points along a landing's rim in even steps over [th0 .. th1], a post at every second
+    // point. An end that meets a flight is skipped: the flight brings the point there.
+    const pushLandingRim = (th0: number, th1: number, y: number, rimOffset: number, stringerDrop: number, skipStart: boolean, skipEnd: boolean) => {
+      const segs = Math.round((th1 - th0) / 0.093);
+      for (let i = skipStart ? 1 : 0; i <= segs - (skipEnd ? 1 : 0); i++) {
+        const th = th0 + (th1 - th0) * (i / segs);
+        const rOut = rocketRadiusAtY(y) + rimOffset + treadWidthAt(th);
+        outerRailPts.push(new THREE.Vector3(Math.sin(th) * rOut, y + railH, Math.cos(th) * rOut));
+        midRailPts.push(new THREE.Vector3(Math.sin(th) * rOut, y + railH * 0.5, Math.cos(th) * rOut));
+        stringerPts.push(new THREE.Vector3(Math.sin(th) * rOut, y - stringerDrop, Math.cos(th) * rOut));
+        if (i % 2 === 0) pushPost(th, rOut, y);
+      }
+    };
 
-    // B) All 86 trapezoidal spiral treads + continuous outer rail & stringer points (thStart .. thEnd)
-    const dThStep = (thEnd - thStart) / totalSteps;
-    for (let i = 0; i <= totalSteps; i++) {
-      const s = i / totalSteps;
-      const th = stairTheta(s);
-      const sy = stairY(s);
-      const tw = treadWidthAt(th);
-      const rIn = rocketRadiusAtY(sy) + 0.004;
-      const rOut = rIn + tw;
+    // A flight of `treads` steps from the landing at yFrom (its edge at th0) to the landing one
+    // riser above the last tread. The rail and stringer pass each tread edge at the mean of the
+    // two levels it divides, so they run parallel to the nosings and ease onto both landings.
+    const buildFlight = (th0: number, yFrom: number, treads: number) => {
+      for (let i = 0; i <= treads; i++) {
+        const th = th0 + i * stepTh;
+        const yEdge = yFrom + (i + 0.5) * rise;
+        const rIn = rocketRadiusAtY(yEdge) + 0.004;
+        const rOut = rIn + treadWidthAt(th);
+        outerRailPts.push(new THREE.Vector3(Math.sin(th) * rOut, yEdge + railH, Math.cos(th) * rOut));
+        midRailPts.push(new THREE.Vector3(Math.sin(th) * rOut, yEdge + railH * 0.5, Math.cos(th) * rOut));
+        stringerPts.push(new THREE.Vector3(Math.sin(th) * rOut, yEdge - 0.014, Math.cos(th) * rOut));
+        if (i % 3 === 0) pushPost(th, rOut, yEdge);
+        if (i === treads) break;
 
-      outerRailPts.push(new THREE.Vector3(Math.sin(th) * rOut, sy + railH, Math.cos(th) * rOut));
-      midRailPts.push(new THREE.Vector3(Math.sin(th) * rOut, sy + railH * 0.5, Math.cos(th) * rOut));
-      stringerPts.push(new THREE.Vector3(Math.sin(th) * rOut, sy - 0.014, Math.cos(th) * rOut));
-
-      if (i < totalSteps) {
-        const sNext = (i + 1) / totalSteps;
-        const yTread = (sy + stairY(sNext)) * 0.5;
-        const thMid = th + dThStep * 0.5;
+        // The tread's top sits where a landing deck's top would at its level (deck: y + 0.027).
+        const yTread = yFrom + (i + 1) * rise + 0.011;
+        const thMid = th + stepTh * 0.5;
         const twMid = treadWidthAt(thMid);
         const rInMid = rocketRadiusAtY(yTread) - 0.015;
         const rOutMid = rocketRadiusAtY(yTread) + 0.008 + twMid;
-        // Clean trapezoidal wedge tread with tiny crisp open-riser gap (0.94 of angular step)
-        addWedgeTread(yTread, th + dThStep * 0.03, th + dThStep * 0.97, rInMid, rOutMid);
+        // 0.94 of the step: a thin open gap between neighbouring treads
+        addWedgeTread(yTread, th + stepTh * 0.03, th + stepTh * 0.97, rInMid, rOutMid);
 
-        if (i % 3 === 0) pushPost(th, rOut, sy);
-        if (i % 5 === 0) {
+        if (i % 2 === 0) {
           const brkLen = twMid * 0.85;
           const rBrk = rIn + twMid * 0.40;
           const brk = new THREE.Mesh(track(new THREE.BoxGeometry(0.020, 0.020, brkLen)), weatheredSteelMat);
@@ -2111,36 +2110,32 @@ export function* buildRocketTower(
           group.add(brk);
         }
       }
-    }
+    };
 
-    // C) Upper-right landing rim points (upTh0 .. upTh1) — continuous extension of the SAME curve!
-    const upRailSegs = 6;
-    for (let i = 1; i <= upRailSegs; i++) {
-      const th = upTh0 + (upTh1 - upTh0) * (i / upRailSegs);
-      const rOut = rocketRadiusAtY(upY) + 0.012 + treadWidthAt(th);
-      outerRailPts.push(new THREE.Vector3(Math.sin(th) * rOut, upY + railH, Math.cos(th) * rOut));
-      midRailPts.push(new THREE.Vector3(Math.sin(th) * rOut, upY + railH * 0.5, Math.cos(th) * rOut));
-      stringerPts.push(new THREE.Vector3(Math.sin(th) * rOut, upY - 0.014, Math.cos(th) * rOut));
-      if (i % 2 === 0 || i === upRailSegs) pushPost(th, rOut, upY);
-    }
+    addRailWallReturn(lowTh0, lowY);
+    pushLandingRim(lowTh0, lowTh1, lowY, 0.018, 0.022, false, true);
+    buildFlight(lowTh1, lowY, flight1Treads);
+    pushLandingRim(midTh0, midTh1, midY, 0.012, 0.014, true, true);
+    buildFlight(midTh1, midY, flight2Treads);
+    pushLandingRim(upTh0, upTh1, upY, 0.012, 0.014, true, false);
     addRailWallReturn(upTh1, upY);
 
-    // Emit ONE unbroken delicate continuous top rail, mid rail, and slim outer steel stringer!
+    // ~4 cm a tube segment over the ~10 m run, fine enough for the eases onto each landing
     const railTube = new THREE.Mesh(
-      track(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(outerRailPts), 120, 0.0072, 7, false)),
+      track(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(outerRailPts), 240, 0.0072, 7, false)),
       weatheredSteelMat
     );
     railTube.castShadow = true;
     group.add(railTube);
 
     const midRailTube = new THREE.Mesh(
-      track(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(midRailPts), 108, 0.0046, 6, false)),
+      track(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(midRailPts), 216, 0.0046, 6, false)),
       weatheredSteelMat
     );
     group.add(midRailTube);
 
     const strTube = new THREE.Mesh(
-      track(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(stringerPts), 120, 0.0105, 7, false)),
+      track(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(stringerPts), 240, 0.0105, 7, false)),
       weatheredSteelMat
     );
     strTube.castShadow = true;
