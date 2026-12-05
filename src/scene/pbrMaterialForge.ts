@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { look } from '../look/layer';
 
 /**
  * Procedural Substance-Grade Seamless PBR Material Forge (100% procedural, zero external assets!).
@@ -914,7 +915,7 @@ function forgeTimberBeam(S: number): RawPBRMaterialData {
  * lintels, sills & chiseled coping caps: natural sedimentary strata, fractured cleavage planes,
  * subtle branching hairline mineral fissures, pitted limestone pores & faint pale lichen flecks.
  */
-function forgeNaturalStone(S: number): RawPBRMaterialData {
+export function forgeNaturalStone(S: number): RawPBRMaterialData {
   const albedo = new Uint8Array(S * S * 4);
   const pack = new Uint8Array(S * S * 4);
   const height = new Float32Array(S * S);
@@ -1023,7 +1024,8 @@ export function forgeProceduralPBRHalfRaw(
     onStep?.(1, 6, 'Forging limestone flagstones…');
     const stoneFlagstone = forgeStoneFlagstone(S);
     onStep?.(2, 6, 'Forging weathered rock…');
-    const naturalStone = forgeNaturalStone(S);
+    const stoneTex = look('pbr.naturalStone');
+    const naturalStone = stoneTex.generator(stoneTex.size);
     onStep?.(3, 6, 'Forging mossy thatch roof…');
     return { stoneWall, stoneFlagstone, naturalStone };
   }

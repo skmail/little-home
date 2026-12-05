@@ -113,7 +113,8 @@ export async function openCase(browser, dist, caseName, opts = {}) {
       await route.fulfill({ status: 200, contentType: mime[path.extname(filePath)] || 'application/octet-stream', body: fs.readFileSync(filePath) });
     } else await route.fulfill({ status: 404, body: 'Not found' });
   });
-  await page.goto(`http://scene.local/?probe=1${c.q}`, { waitUntil: 'load' });
+  // opts.query appends parameters, e.g. '&effect=granite' (scratch/look/look.mjs).
+  await page.goto(`http://scene.local/?probe=1${c.q}${opts.query ?? ''}`, { waitUntil: 'load' });
   await page.waitForFunction(() => window.__SCENE_READY__ === true, { timeout: 120000 });
   await page.waitForTimeout(1200);
   const info = await page.evaluate((night) => {

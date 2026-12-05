@@ -2,7 +2,9 @@ import * as THREE from 'three';
 import { getIslandRadiusAtAngle, getRiverSample, getTerrainHeight, RIVER_CENTERLINE, RIVER_FALLS } from './terrain';
 import { plateTopHeightAt } from './plateAndTable';
 import { clamp, distanceToPolyline, fbm2D, mulberry32, smoothstep } from './noise';
-import { applyTriplanarPBR, createFracturedRockGeo } from './triplanarPBR';
+import { createFracturedRockGeo } from './triplanarPBR';
+import { look } from '../look/layer';
+import { stoneMaterial } from '../look/stone';
 import type { ProceduralTextureSet } from './textures';
 import { HEADRACE, HEADRACE_HALF_WIDTH, LAYOUT } from './layout';
 import { WATER_ENV_UNIFORMS, type WaterMaterial } from './water';
@@ -1044,50 +1046,9 @@ function* buildRiverSteps(
   // Planar-cleavage angular fractured granite rock (detail=3 welded -> crisp chiseled granite ridges with 75% fewer tris!)
   const rockBaseGeo = track(createFracturedRockGeo(0.28, 777, 3, 0.72));
 
-  // Wet gleaming dark-slate granite boulders inside waterfalls & splash zone (full forged naturalStone PBR!)
-  const wetRockMat = applyTriplanarPBR(
-    track(new THREE.MeshStandardMaterial({
-      color: 0xbac2c8,
-      roughness: 0.32,
-      metalness: 0.05,
-      envMapIntensity: 1.35,
-    })),
-    {
-      procMode: 'rock',
-      scale: 1.55,
-      bumpStrength: 1.15,
-      pbrNormalScale: 1.05,
-      pbrGain: 1.18,
-      topMoss: 0.34,
-      mossSlope: 0.62,
-      wetY: 0.85,
-      microGrain: 0.36,
-      pbrSet: textures.pbr.naturalStone,
-    }
-  );
-
-  // Cool silver-grey fractured granite bank rocks with tufted olive-green moss caps & forged naturalStone PBR!
-  const bankRockMat = applyTriplanarPBR(
-    track(new THREE.MeshStandardMaterial({
-      color: 0xb4bcc2,
-      roughness: 0.78,
-      metalness: 0.03,
-      envMapIntensity: 0.55,
-    })),
-    {
-      procMode: 'rock',
-      scale: 1.60,
-      bumpStrength: 1.18,
-      pbrNormalScale: 1.12,
-      pbrGain: 1.04,
-      topMoss: 0.56,
-      mossSlope: 0.58,
-      wetY: 0.50,
-      microGrain: 0.44,
-      mossColor: [0.14, 0.25, 0.04],
-      pbrSet: textures.pbr.naturalStone,
-    }
-  );
+  // Materials come from the look atlas (src/look/atlas/stone.ts); effects can replace them per place.
+  const wetRockMat = track(stoneMaterial(look('river.fallRock').material, textures));
+  const bankRockMat = track(stoneMaterial(look('river.bankRock').material, textures));
 
   const wetRocks: Array<{ pos: THREE.Vector3; rot: THREE.Euler; scl: THREE.Vector3; col: THREE.Color }> = [];
   const bankRocks: Array<{ pos: THREE.Vector3; rot: THREE.Euler; scl: THREE.Vector3; col: THREE.Color }> = [];

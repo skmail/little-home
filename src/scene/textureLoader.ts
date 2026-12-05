@@ -6,6 +6,7 @@ import {
   type RawTexturePart,
   type TexturePart,
 } from './textures';
+import { effectNamesFromQuery } from '../look/layer';
 
 /**
  * Generates ALL procedural textures & PBR triplets off-screen inside Web Workers
@@ -104,7 +105,7 @@ export async function createProceduralTexturesAsync(
         }
       };
       worker.onerror = () => fallbackToMain();
-      worker.postMessage({ type: 'start', part });
+      worker.postMessage({ type: 'start', part, effects: effectNamesFromQuery(self.location.search) });
     });
   });
 }

@@ -3,11 +3,14 @@ import {
   generateTexturePartRaw,
   type TexturePart,
 } from './textures';
+import { loadLayers } from '../look/layer';
+import '../look/atlas/pbr';
 
 /** Generates one part of the procedural texture set (the loader runs one worker per part). */
-self.onmessage = (e: MessageEvent<{ type: string; part: TexturePart }>) => {
+self.onmessage = async (e: MessageEvent<{ type: string; part: TexturePart; effects: string[] }>) => {
   if (e.data?.type !== 'start') return;
   try {
+    await loadLayers(e.data.effects, false);
     const bundle = generateTexturePartRaw(e.data.part, (pct, label) => {
       self.postMessage({ type: 'progress', pct, label });
     });

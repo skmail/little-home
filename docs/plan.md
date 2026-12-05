@@ -1,0 +1,43 @@
+# Plan: the look system (atlas, layers, effects)
+
+Goal: try look ideas fast (materials, textures, post) with few edits and few tokens, and with
+**no cost in the architecture**: everything resolves once during the build, and nothing runs in the frame loop.
+
+```mermaid
+flowchart LR
+  URL["?scene=train&effect=a,b"] --> Stack["layer stack<br/>atlas ← a ← b"]
+  Atlas["src/look/atlas/*<br/>(defaults)"] --> Stack
+  Stack -->|"look(id), once, at build"| Build["builders<br/>materials, passes, textures"]
+  Stack -->|"{ id, effects } via postMessage"| Worker["texture worker<br/>(imports its own atlas area)"]
+```
+
+## Rules
+
+- **Atlas** (`src/look/atlas/`): typed entries by id. Areas register on import; a worker imports only the areas it reads.
+- **Names say what a thing is, not where it is**: `stone.mossyGrey` (material), `pbr.naturalStone` (texture), and one line for each place: `river.bankRock: { material }`.
+- **Effects** (`src/look/effects/<name>.ts`): `export default { ... } satisfies Layer`. Later effects win for each key. Plain objects merge. Anything else replaces.
+- **Effects import only types.** A runtime import from an effect splits app code out of the main chunk (measured: 400 kB). To wrap a default function, take it as the last argument (`base`).
+- **No names of themes in code.** Lists come from the files (`import.meta.glob`). A search for an effect name must find only its own file.
+- **Shader chunks**: a `#include "glsl.x"` line resolves against the atlas, so an effect replaces one stage, not a whole shader.
+- **Proof for each step**: identical program sources (`scratch/look/program_sources.mjs`), identical texture bytes (`scratch/perf/texture_hashes.mjs`), a pixel diff (`scratch/perf/imgdiff.mjs`) whose residue is only moving state, and the main chunk size reported.
+
+## Steps
+
+- [x] 1. Core: `look`, `glsl` includes, layer stack from `?effect=a,b`, the effect dropdown from the files.
+  Atlas areas: `post.grade` (split into 11 stage chunks), `pbr.naturalStone`, the river stones (`stone.*`, `river.*Rock`).
+  Example effect `granite` (wraps a texture, changes a material, replaces a grade stage and adds a uniform).
+- [ ] 2. Hot-swap in place (dev only): a Vite plugin re-imports a changed atlas, effect or `.glsl` file. Only the slots that changed rebuild. Shader text: one program. Values: set on the object.
+- [ ] 3. Dev panel: generated from the params of the active entries (numbers → sliders, colours → pickers). "Save as effect" writes the file. You open it; no key is chosen by me.
+- [ ] 4. The other 13 stone uses (architecture, rocketTower, trainMountain, modernBuilding, terrain) move to `use` lines. Near-duplicate stones are merged only after a side-by-side and your choice.
+- [ ] 5. `extends` for entries, then the triplanar `procMode` chains (`triplanarPBR.ts:178`) become `surface.*` entries.
+- [ ] 6. Scenes as layers: `?scene=` loads `src/look/scenes/<name>.ts` (builders, camera, uses). The 32 `variant ===` branches move area by area.
+- [ ] 7. Terrain features as data: brook / mill race / pond modules (`terrain.ts:278, :393, :735, :827` today). `getTerrainHeight` cost per call is measured before and after; if the loop is slower, the feature list compiles into one function at load.
+- [ ] 8. A global `lighting` slot (three's lighting chunk; the default sets nothing), and effects that **add** things (passes, outline hulls).
+- [ ] 9. Other texture sets and the other post passes (lens, volumetric, depth light) as atlas entries, when a look round needs them.
+
+## Measured
+
+| Step | Main chunk | Texture worker | Pixels vs baseline | Texture bytes |
+|---|---|---|---|---|
+| baseline (6983fc2) | 1,671,849 B | 42,453 B | — | — |
+| 1 | 1,676,672 B (+4.8 kB, +0.29 %), no extra chunk | 45,083 B (+2.6 kB) | programs identical (72 / 76 / 91, source hashes); pixel diff only on moving objects (wheel, train, water) | identical (28 / 28) |
