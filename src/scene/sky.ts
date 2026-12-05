@@ -26,7 +26,7 @@ const VERTEX = /* glsl */ `
 
 export interface Sky {
   /** The day/night blend (0 day, 0.5 dusk, 1 night) and the key light, as the lighting controller sets them. */
-  setLighting: (e: number, key: THREE.DirectionalLight, sunAmount: number) => void;
+  setLighting: (e: number, key: THREE.DirectionalLight, sunAmount: number, moonAmount: number) => void;
   setTime: (time: number) => void;
 }
 
@@ -37,7 +37,7 @@ function blendTone(out: THREE.Color, t: { day: THREE.Color; dusk: THREE.Color; n
 
 /**
  * The procedural sky (sky.dome and the rig's sky colours): gradient, the sun's warmth and disc,
- * drifting clouds. One full-screen triangle; no textures.
+ * drifting clouds; by night stars and the moon. One full-screen triangle; no textures.
  */
 export function buildSky(scene: THREE.Scene, variant: SceneVariant, track: <T extends { dispose: () => void }>(obj: T) => T): Sky {
   const read = () => {
@@ -70,6 +70,11 @@ export function buildSky(scene: THREE.Scene, variant: SceneVariant, track: <T ex
     uCloudShade: { value: new THREE.Color() },
     uCloudOpacity: { value: 0 },
     uTime: { value: 0 },
+    uStars: { value: new THREE.Vector4() },
+    uStarSize: { value: 0 },
+    uStarColor: { value: new THREE.Color() },
+    uMoon: { value: new THREE.Vector4() },
+    uMoonColor: { value: new THREE.Color() },
   };
   const material = track(new THREE.ShaderMaterial({
     uniforms,
@@ -92,29 +97,45 @@ export function buildSky(scene: THREE.Scene, variant: SceneVariant, track: <T ex
     uniforms.uCloudShape.value.set(dome.clouds.cover, dome.clouds.softness, dome.clouds.scale, dome.clouds.horizon);
     uniforms.uCloudDrift.value.set(...dome.clouds.drift);
     uniforms.uCloudOpacity.value = dome.clouds.opacity;
+    const deg = Math.PI / 180;
+    uniforms.uStars.value.x = dome.stars.density;
+    uniforms.uStars.value.y = dome.stars.chance;
+    uniforms.uStars.value.z = dome.stars.brightness;
+    uniforms.uStarSize.value = dome.stars.size * deg;
+    uniforms.uStarColor.value.set(dome.stars.color);
+    uniforms.uMoon.value.x = dome.moon.radius * deg;
+    uniforms.uMoon.value.y = dome.moon.brightness;
+    uniforms.uMoon.value.z = dome.moon.glow;
+    uniforms.uMoonColor.value.set(dome.moon.color);
   };
   setDome();
 
   let lastE = 0;
   let lastKey: THREE.DirectionalLight | null = null;
   let lastSun = 1;
-  const setLighting = (e: number, key: THREE.DirectionalLight, sunAmount: number) => {
+  let lastMoon = 0;
+  const setLighting = (e: number, key: THREE.DirectionalLight, sunAmount: number, moonAmount: number) => {
     lastE = e;
     lastKey = key;
     lastSun = sunAmount;
+    lastMoon = moonAmount;
     blendTone(uniforms.uZenith.value, v.zenith, e);
     blendTone(uniforms.uHorizon.value, v.horizon, e);
     blendTone(uniforms.uCloudLit.value, v.lit, e);
     blendTone(uniforms.uCloudShade.value, v.shade, e);
     uniforms.uLightDir.value.copy(key.position).normalize();
     uniforms.uSunColor.value.copy(key.color).multiplyScalar(sunAmount);
+    // Stars come out in the second half of dusk, after the sun is down, so they never pop in.
+    const t = Math.min(1, Math.max(0, (e - 0.55) / 0.4));
+    uniforms.uStars.value.w = t * t * (3 - 2 * t);
+    uniforms.uMoon.value.w = moonAmount;
   };
 
   if (import.meta.hot) {
     watchLook(read, (next) => {
       v = next;
       setDome();
-      if (lastKey) setLighting(lastE, lastKey, lastSun);
+      if (lastKey) setLighting(lastE, lastKey, lastSun, lastMoon);
     });
     watchFragment(material, () => glsl(look('sky.dome').fragmentShader));
   }

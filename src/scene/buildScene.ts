@@ -554,13 +554,13 @@ function createLightingController(parts: {
       key.color.copy(keyDayCol).lerp(keyDuskCol, k);
       key.position.lerpVectors(keyDayPos, keyDuskPos, k);
       key.intensity = L.key.intensity * (1.0 - k);
-      sky.setLighting(e, key, 1.0 - k);
+      sky.setLighting(e, key, 1.0 - k, 0.0);
     } else {
       const k = clamp01((e - 0.52) / 0.48);
       key.color.copy(keyNightCol);
       key.position.lerpVectors(keyMoonRisePos, keyNightPos, k);
       key.intensity = N.key.intensity * k;
-      sky.setLighting(e, key, 0.0);
+      sky.setLighting(e, key, 0.0, k);
     }
 
     // 3. Hemisphere, Sky Fill, Bounce & Environment IBL

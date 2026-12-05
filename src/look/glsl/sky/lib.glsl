@@ -11,6 +11,11 @@
       p3 += dot(p3, p3.yzx + 33.33);
       return fract((p3.xx + p3.yz) * p3.zy);
     }
+    vec3 skyHash3(vec3 p) {
+      vec3 p3 = fract(p * vec3(0.1031, 0.1030, 0.0973));
+      p3 += dot(p3, p3.yxz + 33.33);
+      return fract((p3.xxy + p3.yxx) * p3.zyx);
+    }
     float skyNoise(vec2 p) {
       vec2 i = floor(p);
       vec2 f = fract(p);
@@ -56,9 +61,8 @@
       float b = mix(0.45, skyPuff(p * 4.3 + 3.1), skyKeep(fp * 4.3));
       return a * 0.65 + b * 0.35;
     }
-    // Cloud density 0..1: the puffs carve the shapes' edges, so a cloud is a heap of round lobes.
-    float skyCloud(vec2 p, float fp, float cover) {
-      float shape = skyFbm(p, fp);
-      float puffs = skyPuffs(p, fp);
+    // Cloud density 0..1 from the large shape and the puffs: the puffs carve the shape's edge, so a
+    // cloud is a heap of round lobes.
+    float skyCloud(float shape, float puffs, float cover) {
       return clamp((shape - cover + (puffs - 0.45) * 0.3) * 3.0, 0.0, 1.0);
     }

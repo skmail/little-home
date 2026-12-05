@@ -41,6 +41,18 @@ export interface SkyDome {
     /** Elevation (sine) above which the clouds are whole; below it they thin out into the haze. */
     horizon: number;
   };
+  /** Stars, by night only. Each is a soft dot that widens and dims once a pixel is wider than it. */
+  stars: {
+    /** Grid cells per radian (one star at most per cell) and the share of cells that hold one. */
+    density: number;
+    chance: number;
+    /** Brightness of the brightest (linear, most are far fainter) and angular radius (degrees). */
+    brightness: number;
+    size: number;
+    color: number;
+  };
+  /** The moon, where the key light is at night: angular radius (degrees), brightness (linear), a broad lift of the sky around it, colour (display sRGB hex). */
+  moon: { radius: number; brightness: number; glow: number; color: number };
 }
 
 export const skyDome = area<SkyDome>()({
@@ -49,7 +61,7 @@ export const skyDome = area<SkyDome>()({
     gradient: 0.55,
     sun: { warmth: 0.25, spread: 4.0, radius: 0.7, brightness: 4.0 },
     clouds: {
-      cover: 0.56,
+      cover: 0.6,
       softness: 0.18,
       scale: 1.4,
       drift: [0.012, 0.004],
@@ -58,5 +70,7 @@ export const skyDome = area<SkyDome>()({
       opacity: 0.92,
       horizon: 0.16,
     },
+    stars: { density: 70, chance: 0.35, brightness: 0.9, size: 0.03, color: 0xdfe6ff },
+    moon: { radius: 1.1, brightness: 0.75, glow: 0.05, color: 0xe4e8ee },
   },
 });

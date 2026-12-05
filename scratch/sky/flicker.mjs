@@ -49,7 +49,11 @@ try {
       const sky = s.getObjectByName('sky');
       if (sky) sky.visible = false;
       window.__SKY_BG__ = s.background;
-      s.background = new T.Color(1, 0, 1);
+      // A build with a flat background copies its day colour into it every frame: this one ignores that.
+      const magenta = new T.Color(1, 0, 1);
+      magenta.copy = () => magenta;
+      magenta.lerp = () => magenta;
+      s.background = magenta;
       window.__SKY_STEP__(yaw);
       window.__SKY_T__ -= 1000 / 60;
     }, yaw);
@@ -82,37 +86,40 @@ try {
     }
     mask[y * w + x] = ok;
   }
-  const lum = (img) => {
-    const L = new Float32Array(w * h);
-    for (let i = 0; i < L.length; i++) L[i] = 0.2126 * img.data[i * 3] + 0.7152 * img.data[i * 3 + 1] + 0.0722 * img.data[i * 3 + 2];
-    return L;
-  };
-  const blur = (L) => {
-    const o = new Float32Array(w * h);
-    for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
-      let s = 0;
-      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) s += L[(y + dy) * w + x + dx];
-      o[y * w + x] = s / 9;
-    }
-    return o;
-  };
+  // Only the sky's pixels are kept per frame (a full Retina frame is 6 M pixels): luminance and
+  // its 3x3 box mean.
+  const idx = [];
+  // Every 5th sky pixel: enough samples, a tenth of the memory.
+  for (let i = 0; i < mask.length; i += 5) if (mask[i]) idx.push(i);
+  const lumAt = (d, i) => 0.2126 * d[i * 3] + 0.7152 * d[i * 3 + 1] + 0.0722 * d[i * 3 + 2];
   const seq = [];
   for (let k = 0; k < frames; k++) {
     await page.evaluate((yaw) => window.__SKY_STEP__(yaw), yaw0 + rate * k);
-    const L = lum(await grab());
-    seq.push({ raw: L, box: blur(L) });
+    const { data } = await grab();
+    const raw = new Float32Array(idx.length);
+    const box = new Float32Array(idx.length);
+    for (let n = 0; n < idx.length; n++) {
+      const i = idx[n];
+      raw[n] = lumAt(data, i);
+      let s = 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) s += lumAt(data, i + dy * w + dx);
+      box[n] = s / 9;
+    }
+    seq.push({ raw, box });
   }
   const stats = (key) => {
-    const vals = [];
+    const vals = new Float32Array(idx.length * (frames - 2));
+    let m = 0;
     for (let k = 1; k < frames - 1; k++) {
       const p = seq[k - 1][key], c = seq[k][key], n = seq[k + 1][key];
-      for (let i = 0; i < w * h; i++) if (mask[i]) vals.push(Math.abs(n[i] - 2 * c[i] + p[i]));
+      for (let i = 0; i < idx.length; i++) vals[m++] = Math.abs(n[i] - 2 * c[i] + p[i]);
     }
-    vals.sort((x, y) => x - y);
-    const mean = vals.reduce((s, v) => s + v, 0) / Math.max(1, vals.length);
+    vals.sort();
+    let sum = 0, over = 0;
+    for (const v of vals) { sum += v; if (v > 8) over++; }
     const q = (p) => vals[Math.min(vals.length - 1, Math.floor(vals.length * p))] ?? 0;
-    const over = vals.filter((v) => v > 8).length / Math.max(1, vals.length);
-    return { mean: +mean.toFixed(3), p99: +q(0.99).toFixed(2), p999: +q(0.999).toFixed(2), max: +(vals[vals.length - 1] ?? 0).toFixed(1), over8: +(over * 100).toFixed(4) };
+    const n = Math.max(1, vals.length);
+    return { mean: +(sum / n).toFixed(3), p99: +q(0.99).toFixed(2), p999: +q(0.999).toFixed(2), max: +(vals[vals.length - 1] ?? 0).toFixed(1), over8: +((over / n) * 100).toFixed(4) };
   };
   let skyPx = 0;
   for (let i = 0; i < mask.length; i++) skyPx += mask[i];

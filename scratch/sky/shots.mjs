@@ -38,13 +38,15 @@ try {
           const { page } = await openCase(browser, path.resolve(dist), caseName, { query: effect ? `&effect=${effect}` : '' });
           if (night) await page.evaluate((e) => window.__SET_NIGHT__(e), night);
           if (view === 'sun') await sunPose(page);
-          await page.evaluate((view) => {
+          // Every frame: the live loop eases toward day or night, so a mid blend must be held.
+          await page.evaluate(({ view, night }) => {
             for (let k = 0; k < 90; k++) {
+              if (night) window.__SET_NIGHT__(night);
               if (view === 'sun') window.__FP__.setPose(...window.__SKY_POSE__);
               else window.__SET_CAMERA__(...window.__PROBE_CAM__);
               window.__STEP_FRAME__(10000 + k * (1000 / 60));
             }
-          }, view);
+          }, { view, night });
           const buf = await page.screenshot({ type: 'png' });
           await page.context().close();
           const label = `${scene} ${view} ${effect || 'default'} night ${night}`;

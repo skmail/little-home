@@ -19,6 +19,7 @@ import skyLib from '../glsl/sky/lib.glsl?raw';
 import skyGradient from '../glsl/sky/gradient.glsl?raw';
 import skySun from '../glsl/sky/sun.glsl?raw';
 import skyClouds from '../glsl/sky/clouds.glsl?raw';
+import skyNight from '../glsl/sky/night.glsl?raw';
 
 export const glslChunks = area<string>()({
   'glsl.lensCoc': LENS_COC_GLSL,
@@ -63,5 +64,6 @@ export const glslChunks = area<string>()({
   'glsl.sky.lib': skyLib, // global scope: hash, value noise, an fbm that drops octaves finer than a pixel
   'glsl.sky.gradient': skyGradient, // horizon -> zenith; sets col
   'glsl.sky.sun': skySun, // the warm side of the sky, the disc's mask (disc)
-  'glsl.sky.clouds': skyClouds, // cumulus, drift, the disc behind them
+  'glsl.sky.clouds': skyClouds, // cumulus, drift, the disc behind them; sets hide (cloud cover 0..1)
+  'glsl.sky.night': skyNight, // stars (never smaller than a pixel), the moon, behind the clouds
 });

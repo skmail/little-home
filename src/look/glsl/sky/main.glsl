@@ -11,6 +11,11 @@
     uniform vec3 uCloudShade;
     uniform float uCloudOpacity;
     uniform float uTime;
+    uniform vec4 uStars;
+    uniform float uStarSize;
+    uniform vec3 uStarColor;
+    uniform vec4 uMoon;
+    uniform vec3 uMoonColor;
     varying vec3 vRay;
 
     #include "glsl.sky.lib"
@@ -23,5 +28,6 @@
       #include "glsl.sky.gradient"
       #include "glsl.sky.sun"
       #include "glsl.sky.clouds"
+      #include "glsl.sky.night"
       gl_FragColor = vec4(col, 1.0);
     }
