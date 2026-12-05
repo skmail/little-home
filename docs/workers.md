@@ -1,7 +1,7 @@
 # Rules for agent workers (read this instead of a long brief)
 
 - Work in the main checkout and commit each visible step as soon as it works; reloads of the live game are fine. Use a git worktree only when another agent edits the same file at the same time; then land on main the moment the change works.
-- `git add` only your own paths. Never commit anything from `scratch/claude-bridge/` and never quote in-game message text anywhere (commits, docs, comments). Do not push: the main session pushes after it checks.
+- Commit only your own paths with an explicit pathspec: `git commit -m "…" -- <your paths>`. A bare `git commit` also takes whatever other agents staged in this shared checkout. Never commit anything from `scratch/claude-bridge/` and never quote in-game message text anywhere (commits, docs, comments). Do not push: the main session pushes after it checks.
 - Visible first: land the change the user asked for, then stop and report. No extra proofs, soaks or look rounds unless the brief asks. Polish only where the user points.
 - One slice per worker. Before stopping, write the state the next worker needs into the feature's plan doc (`docs/<feature>.md`, a short "State" section): files, atlas ids, what is done, what is weak, next slices.
 - Read narrowly: `grep` first, then only the lines you need. Probes: `scratch/lib/probe.mjs` (launch with `devUrl` against a dev server where possible, step, setCamera, shot, strip, assertClean) and `?solo=<section>` (src/solo.ts).
