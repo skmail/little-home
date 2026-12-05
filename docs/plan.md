@@ -178,6 +178,11 @@ flowchart LR
   | train | granite on | 107 | 1 | 15 | 107 (textures 107) | 9 | 24 | 58 | 261 |
   | train | granite off | 104 | 1 | 15 | 104 (textures 104) | 11 | 22 | 93 | 291 |
 
+- [ ] 12b. No still frame at a switch. Step 12 leaves a held frame of 58-348 ms while new programs compile (amberink worst), because the watchers change the live materials and the old programs are thrown away. Put the look text in each material's program key, so old and new programs exist side by side; swap when the new ones are ready.
+- [ ] 13. Scene code without a lost view (dev). A save to a non-look `src/` file reloads the user's open game.
+  - [x] a. A reload keeps the place (commit 7971fc5, `src/dev/reloadState.ts`): camera, orbit target, walker, night, the train's place and state, mutes. State older than 30 s or from another URL is dropped. Not kept: walker speed, a jump, crouch. Sound can wait for the first input (the reload removes user activation). Proof: `scratch/dev/reload_state.mjs` 34/34.
+  - [ ] b. Hot rebuild per section: a section module accepts its own update; its new group is built beside the old one, the walk grid, colliders, the train curve and the shadow casters follow, the programs warm on the step-12 path, and the swap is one frame. Train track and trestle first, then architecture, vegetation, the river. Worker code (`sculptJobs.ts`, `paintJobs.ts`) and shared files (`terrain.ts`) stay a 13a reload. Needs 12b for the side-by-side programs.
+
 Later (structure, not look; not needed for a vibe):
 - Scenes as layers: `?scene=` loads `src/look/scenes/<name>.ts` (builders, camera, uses). The 32 `variant ===` branches move area by area.
 - Terrain features as data: brook / mill race / pond modules (`terrain.ts:278, :393, :735, :827` today). `getTerrainHeight` cost per call is measured before and after; if the loop is slower, the feature list compiles into one function at load.
