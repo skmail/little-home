@@ -1161,9 +1161,11 @@ export function drawSpruceWhorl({ underlay, needle: needleTint, fresh: freshTint
       const u0 = Math.round(28 + r0 * 38);
       ctx.strokeStyle = `rgb(${u0 + underlay[0]},${u0 + underlay[1]},${u0 + underlay[2]})`;
       ctx.lineWidth = needle * 0.92;
+      // Stop short of the tip: the needles shorten there, and the round cap would show past them as a dark blob.
+      const uLen = Math.max(0, len - needle * 1.1);
       ctx.beginPath();
       ctx.moveTo(x, y);
-      ctx.lineTo(x + ux * len, y + uy * len);
+      ctx.lineTo(x + ux * uLen, y + uy * uLen);
       ctx.stroke();
 
       // Deep shaded woody spruce twig core visible near inner branch junctions
