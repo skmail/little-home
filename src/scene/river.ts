@@ -10,6 +10,8 @@ import { WATER_ENV_UNIFORMS, glslNumber, glslRgb, watchFragment, type WaterMater
 import { look } from '../look/layer';
 import type { WaterBoilLook, WaterCurtainLook, WaterCutawayLook, WaterSprayLook } from '../look/atlas/water';
 import type { ParticleField } from './particles';
+import { splitTwoPassTransparent } from './transparentTwoPass';
+import { hotSection, recordSplashes, sliced, type SplashSink } from '../dev/hotSection';
 
 export interface RiverSystem {
   update: (time: number) => void;
@@ -72,32 +74,68 @@ function waterSurface(x: number, z: number): WaterSurface {
   return { y, face, prog, pile, slope: s.slope };
 }
 
-type RiverArgs = [
-  scene: THREE.Scene,
-  textures: ProceduralTextureSet,
-  track: <T extends { dispose: () => void }>(obj: T) => T,
-  water: WaterMaterial,
-  particles: ParticleField,
-];
+type Track = <T extends { dispose: () => void }>(obj: T) => T;
 
 /** The river with a repaint between sections: one ~160 ms task on a 4x throttled CPU before
  * (measured 2026-12-04). */
-export async function buildRiverAsync(yieldFrame: () => Promise<void>, ...args: RiverArgs): Promise<RiverSystem> {
-  const steps = buildRiverSteps(...args);
-  for (;;) {
-    const r = steps.next();
-    if (r.done) return r.value;
-    await yieldFrame();
-  }
-}
-
-function* buildRiverSteps(
+export async function buildRiverAsync(
+  yieldFrame: () => Promise<void>,
   scene: THREE.Scene,
   textures: ProceduralTextureSet,
-  track: <T extends { dispose: () => void }>(obj: T) => T,
+  track: Track,
   water: WaterMaterial,
   particles: ParticleField
-): Generator<void, RiverSystem, void> {
+): Promise<RiverSystem> {
+  // Dev: a save to this file builds the section again in place (dev/hotSection.ts); the walk grid
+  // follows. The file patches no shader itself (the triplanar patch is look/material.ts's), so the
+  // new materials share the old programs.
+  const section = import.meta.hot ? hotSection<typeof import('./river')>('river', track, true, false) : undefined;
+  const splashes: unknown[][] = [];
+  const steps = buildRiverSection(textures, section ? section.track : track, water, import.meta.hot ? recordSplashes(splashes, particles) : particles);
+  let r = steps.next();
+  for (; !r.done; r = steps.next()) await yieldFrame();
+  const root = r.value.root;
+  scene.add(root);
+  // The render loop holds this object: a rebuild gives it the new section's update.
+  const system: RiverSystem = { update: r.value.update };
+  if (import.meta.hot) {
+    // The particle field is built once, after the architecture: a section that moves a splash or a
+    // mist needs a reload.
+    const atLoad = JSON.stringify(splashes);
+    section!.built(root, async (mod, t) => {
+      const sp: unknown[][] = [];
+      const next = await sliced(mod.buildRiverSection(textures, t, water, recordSplashes(sp)));
+      if (JSON.stringify(sp) !== atLoad) return { root: next.root, reload: 'river: a splash or mist moved' };
+      // The load splits the scene's two-pass water after the walk grid; the walk grid follow finds
+      // the split water by its back half.
+      splitTwoPassTransparent(next.root, t);
+      return {
+        root: next.root,
+        apply() {
+          // Its motion is a function of the clock (no state of its own), so it shows no jump.
+          system.update = next.update;
+        },
+      };
+    });
+  }
+  return system;
+}
+
+/** What this module builds, under one root: the section that a save to this file builds again (dev). */
+interface RiverSection {
+  root: THREE.Group;
+  update: (time: number) => void;
+}
+
+/** Each `yield` is a point where the async build may repaint. */
+export function* buildRiverSection(
+  textures: ProceduralTextureSet,
+  track: Track,
+  water: WaterMaterial,
+  particles: SplashSink
+): Generator<void, RiverSection, void> {
+  const group = new THREE.Group();
+  group.name = 'river';
   const curvePts = RIVER_CENTERLINE.map(([x, z]) => new THREE.Vector3(x, 0, z));
   const curve = new THREE.CatmullRomCurve3(curvePts);
 
@@ -297,7 +335,7 @@ function* buildRiverSteps(
   riverMesh.name = 'riverSurface';
   riverMesh.receiveShadow = true;
   riverMesh.renderOrder = 1;
-  scene.add(riverMesh);
+  group.add(riverMesh);
 
   // Museum-grade poured crystal-resin cutaway cross-section at the back river inlet:
   // True Beer-Lambert optical clarity (submerged riverbed & wet pebbles visible right through the glass!),
@@ -467,7 +505,7 @@ function* buildRiverSteps(
   const capMesh = new THREE.Mesh(capGeo, capMat);
   capMesh.name = 'riverWaterEndCaps';
   capMesh.renderOrder = 2;
-  scene.add(capMesh);
+  group.add(capMesh);
 
   yield;
 
@@ -718,7 +756,7 @@ function* buildRiverSteps(
   const wfCurtainsMesh = new THREE.Mesh(wfGeo, wfMat);
   wfCurtainsMesh.name = 'waterfallCurtains3D';
   wfCurtainsMesh.renderOrder = 3;
-  scene.add(wfCurtainsMesh);
+  group.add(wfCurtainsMesh);
 
   // 2B. Sleek Low-Profile 3D Plunge-Pool Foam Cushions (tucked tightly at chute impact, NEVER overlapping dark boulders!)
   const boilPos: number[] = [];
@@ -858,7 +896,7 @@ function* buildRiverSteps(
   const plungeBoilMesh = new THREE.Mesh(boilGeo, boilMat);
   plungeBoilMesh.name = 'waterfallPlungeBoil3D';
   plungeBoilMesh.renderOrder = 3;
-  scene.add(plungeBoilMesh);
+  group.add(plungeBoilMesh);
 
   // 2C. Sunlit Rising Waterfall Mist Plumes (1 draw call, preserves exact 138-item RNG stream for bank boulders!)
   const rng = mulberry32(5511);
@@ -966,7 +1004,7 @@ function* buildRiverSteps(
   const sprayPoints = new THREE.Points(sprayGeo, sprayMat);
   sprayPoints.name = 'waterfallSpray3D';
   sprayPoints.renderOrder = 4;
-  scene.add(sprayPoints);
+  group.add(sprayPoints);
 
   const dummy = new THREE.Object3D();
 
@@ -1036,7 +1074,7 @@ function* buildRiverSteps(
   eddyMesh.scale.set(1.02, 1.0, 0.86);
   eddyMesh.receiveShadow = true;
   eddyMesh.renderOrder = 0;
-  scene.add(eddyMesh);
+  group.add(eddyMesh);
 
   yield;
 
@@ -1219,12 +1257,30 @@ function* buildRiverSteps(
   bankInst.instanceMatrix.needsUpdate = true;
   if (bankInst.instanceColor) bankInst.instanceColor.needsUpdate = true;
 
-  scene.add(wetInst, bankInst);
+  group.add(wetInst, bankInst);
 
   return {
+    root: group,
     update: (time: number) => {
       capUniforms.uTime.value = time;
       updateWaterfallSpray(time);
     },
   };
+}
+
+if (import.meta.hot) {
+  // Dev (docs/plan.md 13b): a save to this file rebuilds its section in the running page
+  // (dev/hotSection.ts). Other modules import only the wiring, and it runs once, at load: a change to
+  // it reloads the page, found by comparing its source, as text, with the new module's. The build
+  // draws only from streams it makes itself (mulberry32 with a fixed seed), so a rebuild gives the
+  // layout of a fresh load.
+  const loadReads = String(buildRiverAsync);
+  const hot = import.meta.hot;
+  // hot.data outlives the module: the new module writes its reads here before Vite calls the old one's accept.
+  hot.data.loadReads = loadReads;
+  // Written out in full: Vite finds a module that accepts itself by this text.
+  import.meta.hot.accept((next) => {
+    const same = hot.data.loadReads === loadReads;
+    void import('../dev/hotSection').then((s) => s.updateSection('river', next, same, (why) => hot.invalidate(why)));
+  });
 }

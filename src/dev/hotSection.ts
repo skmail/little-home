@@ -6,6 +6,7 @@
 // and then the old root's own resources are freed. Every caller sits inside `if (import.meta.hot)`,
 // so a build drops this module.
 import type * as THREE from 'three';
+import type { ParticleField } from '../scene/particles';
 import { collectWatchers, look, lookSwapDone } from '../look/layer';
 import { afterNextFrame } from '../frameYield';
 
@@ -104,6 +105,26 @@ export async function sliced<T>(steps: Generator<void, T, void>): Promise<T> {
     const r = steps.next();
     if (r.done) return r.value;
   }
+}
+
+/** The particle calls a section's build makes. */
+export type SplashSink = Pick<ParticleField, 'addSplash' | 'addMist'>;
+
+/**
+ * Notes a build's splash and mist calls (and passes them on, at load). The particle field is built
+ * once, after the load: a rebuild whose calls differ needs a reload.
+ */
+export function recordSplashes(into: unknown[][], field?: SplashSink): SplashSink {
+  return {
+    addSplash: (...a) => {
+      into.push(['splash', ...a]);
+      field?.addSplash(...a);
+    },
+    addMist: (...a) => {
+      into.push(['mist', ...a]);
+      field?.addMist(...a);
+    },
+  };
 }
 
 /**

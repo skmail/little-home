@@ -28,7 +28,7 @@ import { buildModernBuilding } from './modernBuilding';
 import { buildRocketTower } from './rocketTower';
 import { buildTrainTrack } from './trainTrack';
 import { splitTwoPassTransparent } from './transparentTwoPass';
-import { hotSection, sliced } from '../dev/hotSection';
+import { hotSection, recordSplashes, sliced, type SplashSink } from '../dev/hotSection';
 import { buildTrainMountain } from './trainMountain';
 import { buildSteamTrain } from './steamTrain';
 import type { ProceduralTextureSet } from './textures';
@@ -271,22 +271,6 @@ function* buildArchitectureSteps(
     });
   }
   return refs;
-}
-
-type SplashSink = Pick<ParticleField, 'addSplash' | 'addMist'>;
-
-/** Dev: notes a build's splash and mist calls (and passes them on, at load). */
-function recordSplashes(into: unknown[][], field?: SplashSink): SplashSink {
-  return {
-    addSplash: (...a) => {
-      into.push(['splash', ...a]);
-      field?.addSplash(...a);
-    },
-    addMist: (...a) => {
-      into.push(['mist', ...a]);
-      field?.addMist(...a);
-    },
-  };
 }
 
 /** What this module builds itself, under one root: the section that a save to this file builds again (dev). */
@@ -3050,7 +3034,7 @@ if (import.meta.hot) {
   // mountain and the modern building import. A change to that reloads the page, found by
   // comparing their source, as text, with the new module's.
   const loadReads = JSON.stringify(
-    [buildArchitectureAsync, buildArchitectureSteps, recordSplashes, buildKeptStructures, createCrossedLeafGeo].map(String)
+    [buildArchitectureAsync, buildArchitectureSteps, buildKeptStructures, createCrossedLeafGeo].map(String)
   );
   const hot = import.meta.hot;
   // hot.data outlives the module: the new module writes its reads here before Vite calls the old one's accept.

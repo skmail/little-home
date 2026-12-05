@@ -1,0 +1,221 @@
+[
+ {
+  "label": "classic stone edit",
+  "saveToSwitch": 236.19999980926514,
+  "switchToWalkGrid": 147.59999990463257,
+  "programs": 0,
+  "still": 18,
+  "block": 3.0999999046325684,
+  "gap": 16.299999713897705,
+  "over33": 0,
+  "walk": {
+   "still": 29.09999990463257,
+   "block": 3.0999999046325684,
+   "gap": 27.300000190734863,
+   "over33": 0
+  },
+  "quiet": {
+   "still": 23.5,
+   "block": 7.099999904632568,
+   "gap": 19.40000009536743,
+   "over33": 0,
+   "frames": 281,
+   "loafs": []
+  },
+  "flow": {
+   "draws": 21,
+   "back": 0,
+   "clockStep": 0.0025,
+   "sprayStep": 0.101,
+   "roots": 2,
+   "last": 8.3214
+  }
+ },
+ {
+  "label": "classic comment edit",
+  "saveToSwitch": 256.40000009536743,
+  "switchToWalkGrid": 211.2999997138977,
+  "programs": 0,
+  "still": 28.200000286102295,
+  "block": 2.299999713897705,
+  "gap": 26.40000009536743,
+  "over33": 0,
+  "walk": {
+   "still": 85.5,
+   "block": 83,
+   "gap": 83.2000002861023,
+   "over33": 1
+  },
+  "quiet": {
+   "still": 33.59999990463257,
+   "block": 7,
+   "gap": 31.40000009536743,
+   "over33": 0,
+   "frames": 231,
+   "loafs": []
+  },
+  "flow": {
+   "draws": 13,
+   "back": 0,
+   "clockStep": 0.0111,
+   "sprayStep": 0.0089,
+   "roots": 2,
+   "last": 11.654700000000002
+  }
+ },
+ {
+  "label": "classic restore",
+  "saveToSwitch": 238.5,
+  "switchToWalkGrid": 188.09999990463257,
+  "programs": 0,
+  "still": 24.399999618530273,
+  "block": 2.299999713897705,
+  "gap": 22.59999990463257,
+  "over33": 0,
+  "walk": {
+   "still": 73.7999997138977,
+   "block": 71,
+   "gap": 71.89999961853027,
+   "over33": 1
+  },
+  "quiet": {
+   "still": 36.799999713897705,
+   "block": 10.700000286102295,
+   "gap": 32.90000009536743,
+   "over33": 0,
+   "frames": 185,
+   "loafs": []
+  },
+  "flow": {
+   "draws": 14,
+   "back": 0,
+   "clockStep": 0.0155,
+   "sprayStep": 0.0118,
+   "roots": 2,
+   "last": 15.1378
+  }
+ },
+ {
+  "label": "train stone edit",
+  "saveToSwitch": 300.59999990463257,
+  "switchToWalkGrid": 124.2000002861023,
+  "programs": 0,
+  "still": 22.200000286102295,
+  "block": 3.5,
+  "gap": 20.299999713897705,
+  "over33": 0,
+  "walk": {
+   "still": 17.90000009536743,
+   "block": 3.5,
+   "gap": 15.599999904632568,
+   "over33": 0
+  },
+  "quiet": {
+   "still": 22.40000009536743,
+   "block": 7.199999809265137,
+   "gap": 16.299999713897705,
+   "over33": 0,
+   "frames": 188,
+   "loafs": []
+  },
+  "flow": {
+   "draws": 24,
+   "back": 0,
+   "clockStep": 0.0035,
+   "sprayStep": 0.0051,
+   "roots": 2,
+   "last": 11.744299999999999
+  },
+  "stone": {
+   "d": 0.441,
+   "r": 0.2995,
+   "walks": [
+    0.441,
+    0.441,
+    0.441
+   ]
+  }
+ },
+ {
+  "label": "train comment edit",
+  "saveToSwitch": 291.7999997138977,
+  "switchToWalkGrid": 126.59999990463257,
+  "programs": 0,
+  "still": 18.100000381469727,
+  "block": 2.4000000953674316,
+  "gap": 16.300000190734863,
+  "over33": 0,
+  "walk": {
+   "still": 27.59999990463257,
+   "block": 2.4000000953674316,
+   "gap": 26,
+   "over33": 0
+  },
+  "quiet": {
+   "still": 24.300000190734863,
+   "block": 7.800000190734863,
+   "gap": 21.5,
+   "over33": 0,
+   "frames": 187,
+   "loafs": []
+  },
+  "flow": {
+   "draws": 23,
+   "back": 0,
+   "clockStep": 0.0026,
+   "sprayStep": 0.0055,
+   "roots": 2,
+   "last": 17.2441
+  },
+  "stone": {
+   "d": 0.3719,
+   "r": 0.2304,
+   "walks": [
+    0.3719,
+    0.3719,
+    0.3719
+   ]
+  }
+ },
+ {
+  "label": "train restore",
+  "saveToSwitch": 305.19999980926514,
+  "switchToWalkGrid": 125.40000009536743,
+  "programs": 0,
+  "still": 28,
+  "block": 2.5,
+  "gap": 26.300000190734863,
+  "over33": 0,
+  "walk": {
+   "still": 21.700000286102295,
+   "block": 2.5,
+   "gap": 19.90000009536743,
+   "over33": 0
+  },
+  "quiet": {
+   "still": 23.40000009536743,
+   "block": 8,
+   "gap": 17.5,
+   "over33": 0,
+   "frames": 189,
+   "loafs": []
+  },
+  "flow": {
+   "draws": 25,
+   "back": 0,
+   "clockStep": 0.0108,
+   "sprayStep": 0.0058,
+   "roots": 2,
+   "last": 22.7939
+  },
+  "stone": {
+   "d": 0.3719,
+   "r": 0.2304,
+   "walks": [
+    0.3719,
+    0.3719,
+    0.3719
+   ]
+  }
+ }
+]
