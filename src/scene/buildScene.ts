@@ -13,7 +13,7 @@ import { sculptsReady, startSculptBake, takeSculpt } from './sculptBake';
 import { paintJobsForVariant } from './paintJobs';
 import { paintsReady, startPaintBake, takePaint } from './paintBake';
 import { splitTwoPassTransparent } from './transparentTwoPass';
-import { buildPlateAndTable } from './plateAndTable';
+import { buildPlate } from './plate';
 import { buildTerrain, getTerrainHeight, setTerrainVariant } from './terrain';
 import { buildRiverAsync, type RiverSystem } from './river';
 import { buildArchitectureAsync, type ArchitectureRefs } from './architecture';
@@ -286,7 +286,7 @@ async function assembleBuiltScene(
   await maybeYield();
 
   const groundStart = scene.children.length;
-  const plateTable = buildPlateAndTable(scene, textures, track);
+  buildPlate(scene, textures, track);
   buildTerrain(
     scene,
     textures,
@@ -412,7 +412,6 @@ async function assembleBuiltScene(
     castleBrazier,
     frontLantern,
     millLantern,
-    plateTable,
     sky,
     water,
     particles,
@@ -436,7 +435,6 @@ function createLightingController(parts: {
   castleBrazier: THREE.PointLight;
   frontLantern: THREE.PointLight;
   millLantern: THREE.PointLight;
-  plateTable: ReturnType<typeof buildPlateAndTable>;
   sky: Sky;
   water: ReturnType<typeof createWaterMaterial>;
   particles: ReturnType<typeof createParticleField>;
@@ -458,7 +456,6 @@ function createLightingController(parts: {
     castleBrazier,
     frontLantern,
     millLantern,
-    plateTable,
     sky,
     water,
     particles,
@@ -542,10 +539,7 @@ function createLightingController(parts: {
   const DAY_NIGHT_DURATION = 2.2;
 
   const applyLightingAt = (e: number, time: number) => {
-    // 1. Studio tabletop: Day -> Rose-Amber Dusk -> Velvety Midnight Indigo (the sky follows the key, below)
-    plateTable.setNight(e);
-
-    // 2. Flicker-Free Linear Celestial Crossfade:
+    // 1. Flicker-Free Linear Celestial Crossfade:
     //    - Setting Sun fades linearly to 0.0 over e = 0.0..0.48,
     //    - At e = 0.48..0.52 (intensity === 0.0 -> invisible), key silently moves to moonrise sky (ZERO shadow whip!),
     //    - Silvery Moon rises linearly from 0.0 to light.night's key intensity over e = 0.52..1.0!

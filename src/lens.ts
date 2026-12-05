@@ -53,7 +53,7 @@ const TAP_SPACING = 1.5;
 // 6 pixels: a small blur was a 6x upscale and read as pixelated.
 const BLUR_SCALE = 0.5;
 const BLUR_MAX_WIDTH = 1024;
-// A depth past this is sky, not a surface the lens can hold (the far side of the table is nearer).
+// A depth past this is sky, not a surface the lens can hold.
 const FOCUS_MAX = 46.0;
 // The subject zone: most of the frame, this far from the centre on each axis (in uv), read on a
 // ZONE_GRID x ZONE_GRID grid. The eye goes over the whole picture, not only its middle: with a

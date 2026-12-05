@@ -1,7 +1,8 @@
-// The sky dome behind everything (src/scene/sky.ts): one full-screen draw after the opaque scene, on
-// the pixels nothing else covered. Its colours by time of day are in each scene's rig
-// (light.<scene>.sky); here is what all scenes share: the shader, the sun's warmth and disc, and the
-// clouds. Colours are display sRGB hex (what the grade shows, against light.exposure), as table.top.
+// The sky, a whole sphere round the floating plate (src/scene/sky.ts): one full-screen draw after the
+// opaque scene, on the pixels nothing else covered. Its colours by time of day are in each scene's
+// rig (light.<scene>.sky); here is what all scenes share: the shader, the sun's warmth and disc, the
+// clouds above, the sea of clouds below, the stars and the moon. Colours are display sRGB hex (what
+// the grade shows, against light.exposure).
 import { area } from '../layer';
 import skyMain from '../glsl/sky/main.glsl?raw';
 
@@ -41,6 +42,27 @@ export interface SkyDome {
     /** Elevation (sine) above which the clouds are whole; below it they thin out into the haze. */
     horizon: number;
   };
+  /** The sea of clouds far below the plate, seen from above, in the clouds' colours and drift. */
+  sea: {
+    /** As the clouds above: share left open (lower = a fuller sea), soft edge, size. */
+    cover: number;
+    softness: number;
+    scale: number;
+    /** Depth below the horizon (sine) where the sea is whole; above it, it thins into the haze. */
+    horizon: number;
+  };
+  /** Loose clouds on a plane under the plate: they shift against the sea as the camera moves. */
+  near: {
+    /** The plane's height (world units; the plate's foot is at 0). */
+    height: number;
+    cover: number;
+    /** Noise frequency per world unit. */
+    scale: number;
+    /** Distance (world units) at which they have thinned out. */
+    reach: number;
+    /** Their drift as a multiple of the clouds' drift (in world units, so their size sets it). */
+    speed: number;
+  };
   /** Stars, by night only. Each is a soft dot that widens and dims once a pixel is wider than it. */
   stars: {
     /** Grid cells per radian (one star at most per cell) and the share of cells that hold one. */
@@ -70,6 +92,8 @@ export const skyDome = area<SkyDome>()({
       opacity: 0.92,
       horizon: 0.16,
     },
+    sea: { cover: 0.5, softness: 0.18, scale: 1.6, horizon: 0.12 },
+    near: { height: -3.5, cover: 0.66, scale: 0.25, reach: 60, speed: 4 },
     stars: { density: 70, chance: 0.35, brightness: 0.9, size: 0.03, color: 0xdfe6ff },
     moon: { radius: 1.1, brightness: 0.75, glow: 0.05, color: 0xe4e8ee },
   },

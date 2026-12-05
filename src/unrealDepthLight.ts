@@ -141,7 +141,7 @@ export class UnrealDepthLightingPass extends Pass {
 
           vec3 P = viewPosAt(vUv, z);
           vec3 wp = (uCamWorldMat * vec4(P, 1.0)).xyz;
-          // Early-out flat studio table outside diorama/plate contact radius (bit-identical output, skips ~40% pixels!)
+          // Early-out outside the diorama/plate contact radius: the sky (bit-identical output, skips ~40% pixels!)
           if (dot(wp.xz, wp.xz) > 10.6 * 10.6) {
             gl_FragColor = vec4(1.0, z / uCamFar, 1.0, 1.0);
             return;

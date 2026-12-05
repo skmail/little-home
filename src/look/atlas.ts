@@ -12,7 +12,6 @@ import { roof } from './atlas/roof';
 import { skyDome } from './atlas/sky';
 import { stone } from './atlas/stone';
 import { moss, surface } from './atlas/surface';
-import { table, tableShadow } from './atlas/table';
 import './atlas/texture';
 import type { TextureAtlas } from './atlas/texture';
 import { lambertUses, standardUses, trackPropTints, trainTints, triplanarUses } from './atlas/uses';
@@ -67,6 +66,4 @@ export type Atlas = typeof glslChunks &
   typeof waterCurtain &
   typeof waterBoil &
   typeof waterSpray &
-  typeof waterCutaway &
-  typeof table &
-  typeof tableShadow;
+  typeof waterCutaway;

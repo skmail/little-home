@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { getIslandRadiusAtAngle, getRiverSample, getTerrainHeight, RIVER_CENTERLINE, RIVER_FALLS } from './terrain';
-import { plateTopHeightAt } from './plateAndTable';
+import { plateTopHeightAt } from './plate';
 import { clamp, distanceToPolyline, fbm2D, mulberry32, smoothstep } from './noise';
 import { createFracturedRockGeo } from './triplanarPBR';
 import { triplanarMaterial } from '../look/material';

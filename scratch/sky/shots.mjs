@@ -12,7 +12,10 @@ if (!dist || !out) throw new Error('use: node scratch/sky/shots.mjs <dist> <out.
 const nights = flag('night', '0').split(',').map(Number);
 const scenes = flag('scenes', SCENES.join(',')).split(',');
 const effects = flag('effects', ',amberink').split(',');
+// orbit: the start view; sun: the walker facing the sun, looking up; edge: the walker at the plate's
+// rim, looking out and down past it; low: an orbit camera far out near the plate's level.
 const views = flag('views', 'orbit,sun').split(',');
+const LOW = [0, 3.2, 27, 0, 0.5, 0, 45];
 const W = 560, H = 364;
 
 /** The walker on the spawn bridge, turned toward the sun and looking up (pitch in rad). */
@@ -34,19 +37,22 @@ try {
       const row = [];
       for (const night of nights) {
         for (const effect of effects) {
-          const caseName = `${scene}-${view === 'orbit' ? 'orbit' : 'walk'}`;
+          const caseName = `${scene}-${view === 'orbit' || view === 'low' ? 'orbit' : 'walk'}`;
           const { page } = await openCase(browser, path.resolve(dist), caseName, { query: effect ? `&effect=${effect}` : '' });
           if (night) await page.evaluate((e) => window.__SET_NIGHT__(e), night);
           if (view === 'sun') await sunPose(page);
+          // The rim on the side away from the sun's azimuth (the far cloud sea is lit toward the sun).
+          if (view === 'edge') await page.evaluate(() => { window.__SKY_POSE__ = [-7.9, 3, 2.2, 1.3, -0.55]; });
           // Every frame: the live loop eases toward day or night, so a mid blend must be held.
-          await page.evaluate(({ view, night }) => {
+          await page.evaluate(({ view, night, LOW }) => {
             for (let k = 0; k < 90; k++) {
               if (night) window.__SET_NIGHT__(night);
-              if (view === 'sun') window.__FP__.setPose(...window.__SKY_POSE__);
+              if (view === 'sun' || view === 'edge') window.__FP__.setPose(...window.__SKY_POSE__);
+              else if (view === 'low') window.__SET_CAMERA__(...LOW);
               else window.__SET_CAMERA__(...window.__PROBE_CAM__);
               window.__STEP_FRAME__(10000 + k * (1000 / 60));
             }
-          }, { view, night });
+          }, { view, night, LOW });
           const buf = await page.screenshot({ type: 'png' });
           await page.context().close();
           const label = `${scene} ${view} ${effect || 'default'} night ${night}`;

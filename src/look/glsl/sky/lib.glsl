@@ -66,3 +66,11 @@
     float skyCloud(float shape, float puffs, float cover) {
       return clamp((shape - cover + (puffs - 0.45) * 0.3) * 3.0, 0.0, 1.0);
     }
+    // One cloud layer at p: x = density 0..1, y = how much the large shape thins one step toward the
+    // light (lit side > 0), z = depth into the large shape 0..1, w = the puffs' relief.
+    vec4 skyLayer(vec2 p, float fp, float cover, vec2 toLight) {
+      float shape = skyFbm(p, fp);
+      float puffs = skyPuffs(p, fp);
+      float lightShape = skyFbm(p + toLight, fp);
+      return vec4(skyCloud(shape, puffs, cover), shape - lightShape, smoothstep(0.0, 0.1, shape - cover), puffs - 0.45);
+    }

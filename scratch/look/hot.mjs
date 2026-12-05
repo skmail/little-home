@@ -57,8 +57,7 @@ const nextSwap = async (since, ms = 30000) => {
 const lin = (hex) => [16, 8, 0].map((sh) => ((hex >> sh) & 255) / 255).map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
 const TINTS = [0x18181b, 0x80181b].map(lin);
 // Step 11a: shader text the water cases put into the river and the falling-sheet programs.
-// Step 11c: the uniform a table shadow with a reach declares.
-const PROBES = ['glintCol = vec3(1.25, 1.38, 1.12)', 'aquaCore = mix(vec3(0.03, 0.50, 0.56)', '// hot probe roof', 'uniform vec2 uReach'];
+const PROBES = ['glintCol = vec3(1.25, 1.38, 1.12)', 'aquaCore = mix(vec3(0.03, 0.50, 0.56)', '// hot probe roof'];
 
 // Live state: programs (three's ids grow with each compile), the grade uniform as the GPU holds
 // it, and the river stone materials as the renderer binds them.
@@ -130,12 +129,6 @@ const state = (page) =>
     // Step 11b: the modern green-roof tufts' colour (use modern.roofGarden).
     let sedum = null;
     for (const m of lamberts) if (m.userData.lookUse === 'modern.roofGarden') sedum = m.color.getHexString();
-    // Step 11c: the table's analytic shadow (table.shadow) as the material holds it.
-    let table = null;
-    window.__SCENE__.traverse((o) => {
-      const u = o.material?.uniforms;
-      if (u?.uRadius && u?.uLit) table = { soft: u.uSoft.value, reach: u.uReach ? u.uReach.value.toArray() : null };
-    });
     // Step 11d: every colour map the scene binds, by uuid (version and a byte sum), to see which maps a texture value refills.
     const maps = {};
     window.__SCENE__.traverse((o) => [o.material].flat().forEach((m) => {
@@ -145,7 +138,7 @@ const state = (page) =>
       for (let i = 0; i < t.image.data.length; i += 97) sum += t.image.data[i];
       maps[t.uuid] = { version: t.version, sum };
     }));
-    return { maps, table, sedum, probed, canopySSS, sky, leaf, aperture, sun, lightingProbe, maxProgramId: Math.max(...progs.map((p) => p.id)), programs: progs.length, graniteCool: loc ? gl.getUniform(grade.program, loc) : null, stones, standards, roofs, lambertColors, tinted };
+    return { maps, sedum, probed, canopySSS, sky, leaf, aperture, sun, lightingProbe, maxProgramId: Math.max(...progs.map((p) => p.id)), programs: progs.length, graniteCool: loc ? gl.getUniform(grade.program, loc) : null, stones, standards, roofs, lambertColors, tinted };
   }, { tints: TINTS, probes: PROBES });
 
 async function openPage(query) {
@@ -264,12 +257,6 @@ try {
   await hotCase(plain, 'roof texture value (pbr.mossyRoof moss hollow 0.045 -> 0.08)', 'atlas/pbr.ts', 'hollow: [0.045,', 'hollow: [0.08,', (b, a, c, s) =>
     s.includes('pbr.mossyRoof (1 rebuilt)') && c === 0 && a.roofs.length === 2 && a.roofs.every((x, i) => x.texVersion > b.roofs[i].texVersion && x.texSum !== b.roofs[i].texSum)
       ? true : `compiled ${c}, roofs ${JSON.stringify(b.roofs)} -> ${JSON.stringify(a.roofs)}`);
-  // Step 11c: the table's shadow shape. A reach gives the table new text (one program, with uReach);
-  // the softness and the reach reach the live uniforms.
-  await hotCase(plain, 'table shadow (table.shadow softness 1.15 -> 1.6, reach [0, 0] -> [-6, 0])', 'atlas/table.ts', 'softness: 1.15, reach: [0, 0]', 'softness: 1.6, reach: [-6, 0]', (b, a, c, s) =>
-    s.includes('table.shadow (1 rebuilt)') && c === 1 && b.probed[3] === 0 && a.probed[3] === 1 && a.programs === b.programs + c &&
-    b.table.reach === null && a.table.soft === 1.6 && a.table.reach?.[0] === -6 && a.table.reach?.[1] === 0
-      ? true : `compiled ${c}, programs with uReach ${b.probed[3]} -> ${a.probed[3]}, table ${JSON.stringify(b.table)} -> ${JSON.stringify(a.table)}`);
   // Step 11d: a wood colour of a canvas texture (texture.oakPlank tint) repaints its live map, and only it.
   await hotCase(plain, 'wood texture colour (texture.oakPlank tint red 1.06 -> 1.2)', 'atlas/texture.ts', 'tint: [1.06, 0.9, 0.7]', 'tint: [1.2, 0.9, 0.7]', (b, a, c, s) => {
     const changed = Object.keys(b.maps).filter((k) => a.maps[k] && a.maps[k].version > b.maps[k].version && a.maps[k].sum !== b.maps[k].sum);

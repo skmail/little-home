@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { cellular2DWrapped, clamp, distanceToPolyline, fbm2D, lerp, ridged2D, smoothstep } from './noise';
 import { SCENE_PARAMS, type SceneVariant } from './params';
-import { plateTopHeightAt } from './plateAndTable';
+import { plateTopHeightAt } from './plate';
 import type { ProceduralTextureSet } from './textures';
 import {
   HEADRACE,

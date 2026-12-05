@@ -8,11 +8,11 @@ export type Vec3 = [number, number, number];
 
 export interface LightRig {
   /**
-   * The sky's gradient (src/scene/sky.ts, sky.dome): the colour straight up and at the horizon, for
-   * each time of day (display sRGB hex). The walker sees the whole dome; the orbit camera sees it
-   * past the table's edge. The horizon meets the far table (table.top), so it stays near its colour.
+   * The sky's gradient (src/scene/sky.ts, sky.dome), a whole sphere round the plate: the colour
+   * straight up, at the plate's level and straight down (the deep air under the sea of clouds), for
+   * each time of day (display sRGB hex).
    */
-  sky: { zenith: SkyTone; horizon: SkyTone };
+  sky: { zenith: SkyTone; horizon: SkyTone; nadir: SkyTone };
   /** The sun: a directional light aimed at the origin, the only one that casts shadows. */
   key: { color: number; intensity: number; position: Vec3 };
   /** Sky and ground ambient. */
@@ -30,7 +30,8 @@ export const lightRigs = area<LightRig>()({
   'light.classic': {
     sky: {
       zenith: { day: 0x5b93d3, dusk: 0x3a3f6c, night: 0x070c1a },
-      horizon: { day: 0xd0cdc2, dusk: 0xc98a64, night: 0x16203a },
+      horizon: { day: 0xd5dee6, dusk: 0xc98a64, night: 0x16203a },
+      nadir: { day: 0x5f86b8, dusk: 0x3e3a58, night: 0x050912 },
     },
     key: { color: 0xffe9ce, intensity: 6.65, position: [16.6, 15.8, -4.4] },
     hemi: { sky: 0x8ab8e4, ground: 0x1e1b14, intensity: 0.26 },
@@ -41,7 +42,7 @@ export const lightRigs = area<LightRig>()({
   'light.modern': {
     extends: 'light.classic',
     // A cleaner, cooler blue over the concrete and glass.
-    sky: { zenith: { day: 0x5596d8 }, horizon: { day: 0xccd0cc } },
+    sky: { zenith: { day: 0x5596d8 }, horizon: { day: 0xd0dce6 } },
     key: { color: 0xffebd2, intensity: 6.1, position: [16.4, 15.4, -2.4] },
     hemi: { sky: 0x90bce4, ground: 0x1a1a14, intensity: 0.28 },
     fill: { color: 0x8db6e0, intensity: 0.39 },
@@ -51,7 +52,7 @@ export const lightRigs = area<LightRig>()({
   'light.train': {
     extends: 'light.classic',
     // A warmer haze low down, for the steam and the timber.
-    sky: { horizon: { day: 0xd4cab9 } },
+    sky: { horizon: { day: 0xdad9d2 } },
     key: { intensity: 5.85, position: [16.4, 15.2, -2.6] },
     hemi: { sky: 0x8eb8e2, ground: 0x221d16, intensity: 0.28 },
     fill: { color: 0x8bb4de },

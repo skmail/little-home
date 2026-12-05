@@ -1,4 +1,5 @@
-      // Night: soft stars and the moon, over the dimmed gradient and behind the clouds (`hide`).
+      // Night: soft stars all round (below the plate too) and the moon, over the dimmed gradient and
+      // behind every cloud layer (`hide`).
       // Stars sit one per cell of a grid on the view ray, at most a quarter cell off centre, so no star
       // crosses a cell wall. A star is never drawn smaller than a pixel: when the pixel is wider, the
       // star widens and dims by the same area, so a faint one fades out instead of flickering as the
@@ -16,8 +17,7 @@
           float r = max(size, pixelAngle * 0.7);
           float energy = (size * size) / (r * r);
           float bright = uStars.z * (0.12 + pow(h.z, 5.0) * 0.88);
-          float starsUp = smoothstep(0.03, 0.3, dir.y);
-          col += uStarColor * bright * energy * exp(-(dist * dist) / (r * r)) * starsUp * uStars.w * (1.0 - hide);
+          col += uStarColor * bright * energy * exp(-(dist * dist) / (r * r)) * uStars.w * (1.0 - hide);
         }
       }
       // The moon (the key light's direction at night): a soft-limbed disc with darker seas, and a

@@ -1,3 +1,5 @@
-      // Horizon to zenith. Below the horizon (under the table's far edge) the horizon colour holds.
-      float up = clamp(dir.y, 0.0, 1.0);
-      col = mix(uHorizon, uZenith, pow(up, uGradient));
+      // A whole sphere, no horizon line: horizon colour at the plate's level, the zenith colour
+      // straight up, the nadir colour (the deep air under the sea of clouds) straight down.
+      col = dir.y >= 0.0
+        ? mix(uHorizon, uZenith, pow(dir.y, uGradient))
+        : mix(uHorizon, uNadir, pow(-dir.y, uGradient));

@@ -29,8 +29,6 @@ export default {
   },
   // Evening light is lower; the exposure lifts it back so the image is dimmer than day, not murky.
   'light.exposure': 1.14,
-  // The orbit's tabletop: a warm haze, like the sky.
-  'table.top': { day: { lit: 0xc4a07c, shade: 0x6e5c52, deep: 0x2a2018 } },
 
   // Plant kinds: deciduous leaves turn, the meadow dries to olive gold, evergreens stay.
   'glsl.foliage.color': autumnLeaf,

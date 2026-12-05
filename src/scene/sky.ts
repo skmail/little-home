@@ -51,7 +51,7 @@ export function buildSky(scene: THREE.Scene, variant: SceneVariant, track: <T ex
     sunHue.multiplyScalar(1 / Math.max(sunHue.r, sunHue.g, sunHue.b)).lerp(new THREE.Color(1, 1, 1), 0.5);
     const lit = tone(dome.clouds.lit);
     lit.day.multiply(sunHue);
-    return { dome, zenith: tone(rig.sky.zenith), horizon: tone(rig.sky.horizon), lit, shade: tone(dome.clouds.shade) };
+    return { dome, zenith: tone(rig.sky.zenith), horizon: tone(rig.sky.horizon), nadir: tone(rig.sky.nadir), lit, shade: tone(dome.clouds.shade) };
   };
   let v = read();
 
@@ -60,6 +60,7 @@ export function buildSky(scene: THREE.Scene, variant: SceneVariant, track: <T ex
   const uniforms = {
     uZenith: { value: new THREE.Color() },
     uHorizon: { value: new THREE.Color() },
+    uNadir: { value: new THREE.Color() },
     uGradient: { value: 0 },
     uLightDir: { value: new THREE.Vector3(0, 1, 0) },
     uSunColor: { value: new THREE.Color() },
@@ -69,6 +70,9 @@ export function buildSky(scene: THREE.Scene, variant: SceneVariant, track: <T ex
     uCloudLit: { value: new THREE.Color() },
     uCloudShade: { value: new THREE.Color() },
     uCloudOpacity: { value: 0 },
+    uSea: { value: new THREE.Vector4() },
+    uNear: { value: new THREE.Vector4() },
+    uNearDrift: { value: new THREE.Vector2() },
     uTime: { value: 0 },
     uStars: { value: new THREE.Vector4() },
     uStarSize: { value: 0 },
@@ -97,6 +101,9 @@ export function buildSky(scene: THREE.Scene, variant: SceneVariant, track: <T ex
     uniforms.uCloudShape.value.set(dome.clouds.cover, dome.clouds.softness, dome.clouds.scale, dome.clouds.horizon);
     uniforms.uCloudDrift.value.set(...dome.clouds.drift);
     uniforms.uCloudOpacity.value = dome.clouds.opacity;
+    uniforms.uSea.value.set(dome.sea.cover, dome.sea.softness, dome.sea.scale, dome.sea.horizon);
+    uniforms.uNear.value.set(dome.near.height, dome.near.cover, dome.near.scale, dome.near.reach);
+    uniforms.uNearDrift.value.set(...dome.clouds.drift).multiplyScalar(dome.near.speed);
     const deg = Math.PI / 180;
     uniforms.uStars.value.x = dome.stars.density;
     uniforms.uStars.value.y = dome.stars.chance;
@@ -121,6 +128,7 @@ export function buildSky(scene: THREE.Scene, variant: SceneVariant, track: <T ex
     lastMoon = moonAmount;
     blendTone(uniforms.uZenith.value, v.zenith, e);
     blendTone(uniforms.uHorizon.value, v.horizon, e);
+    blendTone(uniforms.uNadir.value, v.nadir, e);
     blendTone(uniforms.uCloudLit.value, v.lit, e);
     blendTone(uniforms.uCloudShade.value, v.shade, e);
     uniforms.uLightDir.value.copy(key.position).normalize();
