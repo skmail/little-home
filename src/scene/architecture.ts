@@ -39,7 +39,7 @@ import { buildTrainMountain } from './trainMountain';
 import { buildSteamTrain } from './steamTrain';
 import type { ProceduralTextureSet } from './textures';
 import { getControlMode, type SceneVariant } from './params';
-import { mergeIndexed, mergePart } from './mergeParts';
+import { mergeIndexed, mergePart, type MergedPart } from './mergeParts';
 import { lambertMaterial, standardMaterial, triplanarMaterial } from '../look/material';
 import { look } from '../look/layer';
 
@@ -119,6 +119,12 @@ export function createCrossedLeafGeo(size = 0.28): THREE.BufferGeometry {
   return geo;
 }
 
+/** A part's own name, else the nearest named group between it and the merge root, else ''. */
+function partName(m: THREE.Object3D, root: THREE.Object3D): string {
+  for (let p: THREE.Object3D | null = m; p && p !== root; p = p.parent) if (p.name) return p.name;
+  return '';
+}
+
 /**
  * Merges static non-instanced meshes sharing the same material inside a building/prop group
  * into a single draw call while keeping transforms local to `root` so object-local triplanar
@@ -173,8 +179,16 @@ function mergeStaticMeshesByMaterial(
   for (const b of buckets.values()) {
     if (b.meshes.length < 2) continue;
     const geos: THREE.BufferGeometry[] = [];
+    // Which index range came from which part, for the picker and the debug report. mergeIndexed
+    // keeps the parts in order, and a part's index count is its vertex count when it has no index.
+    const parts: MergedPart[] = [];
+    let start = 0;
     for (const m of b.meshes) {
       const src = mergePart(m.geometry);
+      const count = src.index ? src.index.count : src.attributes.position.count;
+      const look = (m.material as THREE.Material).userData.lookUse as string | undefined;
+      parts.push({ name: partName(m, root), ...(look ? { look } : {}), start, count });
+      start += count;
       // Keep only consistent standard attributes so mergeGeometries never rejects mismatched extra attrs
       for (const attrName of Object.keys(src.attributes)) {
         if (attrName !== 'position' && attrName !== 'normal' && attrName !== 'uv' && attrName !== 'color') {
@@ -195,6 +209,7 @@ function mergeStaticMeshesByMaterial(
       mergedMesh.name = `${root.name || 'group'}_merged`;
       mergedMesh.castShadow = b.castShadow;
       mergedMesh.receiveShadow = b.receiveShadow;
+      mergedMesh.userData.parts = parts;
       root.add(mergedMesh);
     }
   }
@@ -690,12 +705,14 @@ export function* buildArchitectureSection(
     const slabGeo1 = track(createShingledMossRoofSlab(roofW, thickness, slopeLen, mStyle, mossSeed));
     const slabGeo2 = track(createShingledMossRoofSlab(roofW - 0.012, thickness, slopeLen, mStyle, mossSeed + 41));
     const s1 = new THREE.Mesh(slabGeo1, mat);
+    s1.name = 'roofSlab';
     s1.position.set(0, ridgeH * 0.5, halfD * 0.5);
     s1.rotation.x = slopeAng;
     s1.castShadow = true;
     s1.receiveShadow = true;
 
     const s2 = new THREE.Mesh(slabGeo2, mat);
+    s2.name = 'roofSlab';
     s2.position.set(0, ridgeH * 0.5, -halfD * 0.5);
     s2.rotation.x = -slopeAng;
     s2.castShadow = true;
@@ -759,6 +776,7 @@ export function* buildArchitectureSection(
     gableGeo.rotateY(Math.PI / 2);
     gableGeo.translate(-gableW * 0.5, 0, 0);
     const gableMesh = new THREE.Mesh(gableGeo, gableMat);
+    gableMesh.name = 'gableWall';
     gableMesh.castShadow = true;
     gableMesh.receiveShadow = true;
 
@@ -822,10 +840,12 @@ export function* buildArchitectureSection(
     for (const sign of [-1, 1]) {
       const gx = sign * (roofW * 0.5 - 0.002);
       const bR = new THREE.Mesh(bargeLegRight, woodMat);
+      bR.name = 'bargeboard';
       bR.position.set(gx, 0, 0);
       bR.castShadow = true;
       bR.receiveShadow = true;
       const bL = new THREE.Mesh(bargeLegLeft, woodMat);
+      bL.name = 'bargeboard';
       bL.position.set(gx, 0, 0);
       bL.castShadow = true;
       bL.receiveShadow = true;
@@ -852,6 +872,7 @@ export function* buildArchitectureSection(
       rUv.needsUpdate = true;
     }
     const ridgeBeam = new THREE.Mesh(ridgeBeamGeo, woodMat);
+    ridgeBeam.name = 'ridgeBeam';
     ridgeBeam.position.set(0, ridgeH + bargeTopOff + 0.008, 0);
     ridgeBeam.castShadow = true;
     ridgeBeam.receiveShadow = true;
@@ -1003,6 +1024,7 @@ export function* buildArchitectureSection(
       stepDens: 0.032,
     }));
     const body = new THREE.Mesh(bodyGeo, sculptedMasonryMat);
+    body.name = 'chimneyStack';
     body.position.set(cx, cy, cz);
     body.castShadow = true;
     body.receiveShadow = true;
@@ -1038,6 +1060,7 @@ export function* buildArchitectureSection(
       }));
       rimGeo.rotateX(-Math.PI / 2);
       const rim = new THREE.Mesh(rimGeo, castleStoneMat);
+      rim.name = 'chimneyCrown';
       rim.position.set(cx, cy + h * 0.5 - 0.018, cz);
       rim.castShadow = true;
       rim.receiveShadow = true;
@@ -1048,6 +1071,7 @@ export function* buildArchitectureSection(
         track(new THREE.BoxGeometry(iw * 1.92, 0.024, id * 1.92)),
         darkRecessMat
       );
+      flue.name = 'chimneyFlue';
       flue.position.set(cx, cy + h * 0.5 + 0.016, cz);
       parent.add(flue);
     }
@@ -1077,6 +1101,7 @@ export function* buildArchitectureSection(
   // 1. MAIN TWO-STORY STONE COTTAGE
   // =========================================================================
   mainHouse = new THREE.Group();
+  mainHouse.name = 'mainHouse';
   const mhX = LAYOUT.mainHouse.x, mhZ = LAYOUT.mainHouse.z;
   const mhY = getTerrainHeight(mhX, mhZ) - 0.12;
   mainHouse.position.set(mhX, mhY, mhZ);
@@ -1084,6 +1109,7 @@ export function* buildArchitectureSection(
 
   const mhW = 2.02, mhH = 1.26, mhD = 1.36;
   const mhBody = new THREE.Mesh(track(new THREE.BoxGeometry(mhW, mhH, mhD)), stoneMat);
+  mhBody.name = 'stoneWalls';
   mhBody.position.y = mhH * 0.5;
   mhBody.castShadow = true;
   mhBody.receiveShadow = true;
@@ -1095,6 +1121,7 @@ export function* buildArchitectureSection(
 
   // Horizontal weathered timber stringcourse cornice beam between 1st & 2nd floor (exact lengthwise horizontal grain!)
   const mhBand = new THREE.Mesh(unitBoxGeo, frameWoodMat);
+  mhBand.name = 'timberBand';
   mhBand.scale.set(mhW + 0.08, 0.068, 0.068);
   mhBand.position.set(0, 0.67, mhD * 0.5 + 0.018);
   mhBand.castShadow = true;
@@ -1139,6 +1166,7 @@ export function* buildArchitectureSection(
   // 2. FRONT-LEFT SMALLER COTTAGE (continuous stone gable + mitered timber bargeboards + ivy!)
   // =========================================================================
   frontHouse = new THREE.Group();
+  frontHouse.name = 'cottage';
   const fhX = LAYOUT.cottage.x, fhZ = LAYOUT.cottage.z;
   const fhY = getTerrainHeight(fhX, fhZ) - 0.10;
   frontHouse.position.set(fhX, fhY, fhZ);
@@ -1146,6 +1174,7 @@ export function* buildArchitectureSection(
 
   const fhW = 1.54, fhH = 0.80, fhD = 1.14;
   const fhBody = new THREE.Mesh(track(new THREE.BoxGeometry(fhW, fhH, fhD)), stoneMat);
+  fhBody.name = 'stoneWalls';
   fhBody.position.y = fhH * 0.5;
   fhBody.castShadow = true;
   fhBody.receiveShadow = true;
@@ -1236,6 +1265,7 @@ export function* buildArchitectureSection(
   // 3. WATERMILL + DETAILED SPOKED WOODEN WATERWHEEL
   // =========================================================================
   mill = new THREE.Group();
+  mill.name = 'mill';
   const wmX = LAYOUT.mill.x, wmZ = LAYOUT.mill.z;
   const wmY = getTerrainHeight(wmX, wmZ) - 0.12;
   mill.position.set(wmX, wmY, wmZ);
@@ -1243,6 +1273,7 @@ export function* buildArchitectureSection(
 
   const wmH = 0.94, wmD = 1.22;
   const wmBody = new THREE.Mesh(track(new THREE.BoxGeometry(wmW, wmH, wmD)), stoneMat);
+  wmBody.name = 'stoneWalls';
   wmBody.position.y = wmH * 0.5;
   wmBody.castShadow = true;
   wmBody.receiveShadow = true;
@@ -1265,9 +1296,11 @@ export function* buildArchitectureSection(
   const wheelRimGeo = track(new THREE.TorusGeometry(wheelR, 0.036, 7, 20));
   wheelRimGeo.rotateY(Math.PI / 2);
   const rim1 = new THREE.Mesh(wheelRimGeo, woodMat);
+  rim1.name = 'wheelRim';
   rim1.position.x = -0.07;
   rim1.castShadow = true;
   const rim2 = new THREE.Mesh(wheelRimGeo, woodMat);
+  rim2.name = 'wheelRim';
   rim2.position.x = 0.07;
   rim2.castShadow = true;
   wheelGroup.add(rim1, rim2);
@@ -1322,6 +1355,7 @@ export function* buildArchitectureSection(
 
   // Low weathered oak U-shaped breastshot sluice chute (using frameWoodMat for exact lengthwise grain!)
   const chuteFloor = new THREE.Mesh(unitBoxGeo, frameWoodMat);
+  chuteFloor.name = 'chuteFloor';
   chuteFloor.scale.set(0.26, 0.036, chuteLen);
   chuteFloor.position.set(flumeX, chuteYMid - 0.035, chuteZMid);
   chuteFloor.rotation.x = chuteTilt;
@@ -1329,6 +1363,7 @@ export function* buildArchitectureSection(
   chuteFloor.receiveShadow = true;
 
   const chuteWallL = new THREE.Mesh(unitBoxGeo, frameWoodMat);
+  chuteWallL.name = 'chuteWall';
   chuteWallL.scale.set(0.036, 0.145, chuteLen + 0.04);
   chuteWallL.position.set(flumeX - 0.112, chuteYMid + 0.025, chuteZMid);
   chuteWallL.rotation.x = chuteTilt;
@@ -1336,6 +1371,7 @@ export function* buildArchitectureSection(
   chuteWallL.receiveShadow = true;
 
   const chuteWallR = new THREE.Mesh(unitBoxGeo, frameWoodMat);
+  chuteWallR.name = 'chuteWall';
   chuteWallR.scale.set(0.036, 0.145, chuteLen + 0.04);
   chuteWallR.position.set(flumeX + 0.112, chuteYMid + 0.025, chuteZMid);
   chuteWallR.rotation.x = chuteTilt;
@@ -1344,19 +1380,23 @@ export function* buildArchitectureSection(
 
   // Low weathered timber yoke & sluice control paddle framing the chute entry in the mossy embankment
   const chutePostL = new THREE.Mesh(unitBoxGeo, frameWoodMat);
+  chutePostL.name = 'chutePost';
   chutePostL.scale.set(0.048, 0.42, 0.048);
   chutePostL.position.set(flumeX - 0.135, chuteStartY + 0.12, chuteZBack + 0.10);
   chutePostL.castShadow = true;
   const chutePostR = new THREE.Mesh(unitBoxGeo, frameWoodMat);
+  chutePostR.name = 'chutePost';
   chutePostR.scale.set(0.048, 0.42, 0.048);
   chutePostR.position.set(flumeX + 0.135, chuteStartY + 0.12, chuteZBack + 0.10);
   chutePostR.castShadow = true;
   const chuteTopBar = new THREE.Mesh(unitBoxGeo, frameWoodMat);
+  chuteTopBar.name = 'chuteTopBar';
   chuteTopBar.scale.set(0.35, 0.044, 0.056);
   chuteTopBar.position.set(flumeX, chuteStartY + 0.32, chuteZBack + 0.10);
   chuteTopBar.castShadow = true;
   // Low timber support sill resting solidly across the wheel-pit rim under the chute spout
   const chuteBearer = new THREE.Mesh(unitBoxGeo, frameWoodMat);
+  chuteBearer.name = 'chuteBearer';
   chuteBearer.scale.set(0.32, 0.052, 0.068);
   chuteBearer.position.set(flumeX, chuteEndY - 0.065, chuteZFront - 0.12);
   chuteBearer.castShadow = true;
@@ -1364,11 +1404,13 @@ export function* buildArchitectureSection(
   // Two low dark wet mossy granite culvert boulders embedding the wooden chute mouth naturally into the grassy bank!
   const culvertStoneGeo = track(createFracturedRockGeo(0.14, 809, 2, 0.36));
   const culvertL = new THREE.Mesh(culvertStoneGeo, streamRockMat);
+  culvertL.name = 'culvertStone';
   culvertL.scale.set(0.86, 0.92, 1.32);
   culvertL.position.set(flumeX - 0.19, chuteStartY - 0.045, chuteZBack + 0.04);
   culvertL.castShadow = true;
   culvertL.receiveShadow = true;
   const culvertR = new THREE.Mesh(culvertStoneGeo, streamRockMat);
+  culvertR.name = 'culvertStone';
   culvertR.scale.set(0.86, 0.92, 1.32);
   culvertR.position.set(flumeX + 0.19, chuteStartY - 0.045, chuteZBack + 0.04);
   culvertR.castShadow = true;
@@ -1452,6 +1494,7 @@ export function* buildArchitectureSection(
   // Mossy stone wheel-pit foundation curb extending solidly down into the millpond floor!
   const pitWallGeo = track(createSculptedMasonryBox(0.10, 0.44, 1.24, { courseH: 0.06, stoneW: 0.11, relief: 0.012, mossTop: 0.55, seed: 641 }));
   const pitWallL = new THREE.Mesh(pitWallGeo, sculptedMasonryMat);
+  pitWallL.name = 'wheelPitWall';
   pitWallL.position.set(flumeX - 0.18, -0.06, 0.06);
   mill.add(pitWallL);
 
@@ -2056,6 +2099,7 @@ export function* buildArchitectureSection(
   for (const sx of [-1, 1]) {
     for (const sz of [-1, 1]) {
       const pier = new THREE.Mesh(pierGeo, bridgeMasonryMat);
+      pier.name = 'bridgePier';
       pier.position.set(sx * (halfSpan + 0.03), (pierBot + pierTop) * 0.5, sz * (archW * 0.5 - 0.075));
       pier.castShadow = true;
       pier.receiveShadow = true;
@@ -2131,6 +2175,7 @@ export function* buildArchitectureSection(
   const cRng = mulberry32(9317);
   let wallSeed = 800;
   const addSculptedWall = (
+    name: string,
     cx: number, cy: number, cz: number,
     w: number, h: number, d: number,
     opts: {
@@ -2163,6 +2208,7 @@ export function* buildArchitectureSection(
       crown: opts.crown,
     }));
     const mesh = new THREE.Mesh(geo, sculptedMasonryMat);
+    mesh.name = name;
     mesh.position.set(cx, cy, cz);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
@@ -2171,7 +2217,7 @@ export function* buildArchitectureSection(
   };
 
   // Sculpted weathered stone foundation plinth + open courtyard floor (flush with front gate wall, no sticking-out porch slab!)
-  addSculptedWall(0.0, -0.34, -0.02, 2.24, 0.72, 1.88, { courseH: 0.085, mossTop: 0.58, relief: 0.016 });
+  addSculptedWall('foundationPlinth', 0.0, -0.34, -0.02, 2.24, 0.72, 1.88, { courseH: 0.085, mossTop: 0.58, relief: 0.016 });
 
   // === 1. TALL CENTRAL SQUARE KEEP TOWER (TRUE HOLLOW ARCHED WINDOWS + OVERHANGING CORNICE + STEPPED MERLONS!) ===
   const keepX = 0.04, keepZ = -0.38;
@@ -2183,6 +2229,7 @@ export function* buildArchitectureSection(
     [{ x: -0.16, y: 1.54, w: 0.145, h: 0.29 }]
   ));
   const keepFrontMesh = new THREE.Mesh(keepFrontGeo, sculptedMasonryMat);
+  keepFrontMesh.name = 'keepFrontWall';
   keepFrontMesh.position.set(keepX, 0.0, keepZ + keepD * 0.5 - kt * 0.5);
   keepFrontMesh.castShadow = true;
   keepFrontMesh.receiveShadow = true;
@@ -2194,6 +2241,7 @@ export function* buildArchitectureSection(
   ));
   keepRightGeo.rotateY(Math.PI / 2);
   const keepRightMesh = new THREE.Mesh(keepRightGeo, sculptedMasonryMat);
+  keepRightMesh.name = 'keepRightWall';
   keepRightMesh.position.set(keepX + keepW * 0.5 - kt * 0.5, 0.0, keepZ);
   keepRightMesh.castShadow = true;
   keepRightMesh.receiveShadow = true;
@@ -2201,18 +2249,19 @@ export function* buildArchitectureSection(
   yield; // a repaint point (each half ~50 ms on a 4x throttled CPU, measured 2026-12-04)
 
   // Rear & left keep walls (full height, forming a hollow sunlit upper chamber behind the lancet windows!)
-  addSculptedWall(keepX, keepH * 0.5, keepZ - keepD * 0.5 + kt * 0.5, keepW, keepH, kt, { courseH: 0.072, mossTop: 0.42, relief: 0.016 });
-  addSculptedWall(keepX - keepW * 0.5 + kt * 0.5, keepH * 0.5, keepZ, kt, keepH, keepD - kt * 1.9, { courseH: 0.072, mossTop: 0.42, relief: 0.016 });
+  addSculptedWall('keepRearWall', keepX, keepH * 0.5, keepZ - keepD * 0.5 + kt * 0.5, keepW, keepH, kt, { courseH: 0.072, mossTop: 0.42, relief: 0.016 });
+  addSculptedWall('keepLeftWall', keepX - keepW * 0.5 + kt * 0.5, keepH * 0.5, keepZ, kt, keepH, keepD - kt * 1.9, { courseH: 0.072, mossTop: 0.42, relief: 0.016 });
   // Interior stone floor inside upper keep chamber (y = 1.24) so light entering through the right window bounces warmly inside!
-  addSculptedWall(keepX, 1.20, keepZ, keepW - kt * 1.92, 0.10, keepD - kt * 1.92, { courseH: 0.072, mossTop: 0.0, relief: 0.010 });
+  addSculptedWall('keepChamberFloor', keepX, 1.20, keepZ, keepW - kt * 1.92, 0.10, keepD - kt * 1.92, { courseH: 0.072, mossTop: 0.0, relief: 0.010 });
 
   // Recessed paved flat stone keep roof terrace (matching reference where flat stone roof sits just inside battlements!)
-  const keepRoof = addSculptedWall(keepX, keepH - 0.14, keepZ, keepW - kt * 1.82, 0.16, keepD - kt * 1.82, { courseH: 0.072, mossTop: 0.18, relief: 0.012 });
+  const keepRoof = addSculptedWall('keepRoof', keepX, keepH - 0.14, keepZ, keepW - kt * 1.82, 0.16, keepD - kt * 1.82, { courseH: 0.072, mossTop: 0.18, relief: 0.012 });
   // Dark shadowed lower keep chamber ONLY behind the lower arched doorway (leaves upper window chamber 100% hollow & sunlit!)
   const keepInteriorDark = new THREE.Mesh(
     track(new THREE.BoxGeometry(keepW - kt * 2.08, 0.82, keepD - kt * 2.08)),
     darkRecessMat
   );
+  keepInteriorDark.name = 'keepDarkInterior';
   keepInteriorDark.position.set(keepX, 0.41, keepZ - 0.04);
   castle.add(keepInteriorDark);
 
@@ -2267,10 +2316,10 @@ export function* buildArchitectureSection(
   // A finer mesh than other walls (2.2 cm): both pieces sample the course field closely enough to
   // meet at the merlon foot instead of each smoothing it its own way.
   const parapetCourses = { courseH: 0.064, stepDens: 0.022, frame: { origin: new THREE.Vector3(keepX, keepH, keepZ), seed: 877 } };
-  addSculptedWall(keepX, beltY, keepZ + keepD * 0.5 + ov - beltT * 0.5, keepW + ov * 2, beltH, beltT, { ...parapetCourses, mossTop: 0.22, relief: 0.016, crispTop: merlonFeet });
-  addSculptedWall(keepX, beltY, keepZ - keepD * 0.5 - ov + beltT * 0.5, keepW + ov * 2, beltH, beltT, { ...parapetCourses, mossTop: 0.22, relief: 0.016, crispTop: merlonFeet });
-  addSculptedWall(keepX - keepW * 0.5 - ov + beltT * 0.5, beltY, keepZ, beltT, beltH, keepD - kt * 1.7, { ...parapetCourses, mossTop: 0.22, relief: 0.016, crispTop: merlonFeet });
-  addSculptedWall(keepX + keepW * 0.5 + ov - beltT * 0.5, beltY, keepZ, beltT, beltH, keepD - kt * 1.7, { ...parapetCourses, mossTop: 0.22, relief: 0.016, crispTop: merlonFeet });
+  addSculptedWall('parapetBelt', keepX, beltY, keepZ + keepD * 0.5 + ov - beltT * 0.5, keepW + ov * 2, beltH, beltT, { ...parapetCourses, mossTop: 0.22, relief: 0.016, crispTop: merlonFeet });
+  addSculptedWall('parapetBelt', keepX, beltY, keepZ - keepD * 0.5 - ov + beltT * 0.5, keepW + ov * 2, beltH, beltT, { ...parapetCourses, mossTop: 0.22, relief: 0.016, crispTop: merlonFeet });
+  addSculptedWall('parapetBelt', keepX - keepW * 0.5 - ov + beltT * 0.5, beltY, keepZ, beltT, beltH, keepD - kt * 1.7, { ...parapetCourses, mossTop: 0.22, relief: 0.016, crispTop: merlonFeet });
+  addSculptedWall('parapetBelt', keepX + keepW * 0.5 + ov - beltT * 0.5, beltY, keepZ, beltT, beltH, keepD - kt * 1.7, { ...parapetCourses, mossTop: 0.22, relief: 0.016, crispTop: merlonFeet });
 
   // Repaint points in the castle: one ~83 ms task before (measured 2026-12-04).
   yield;
@@ -2283,7 +2332,7 @@ export function* buildArchitectureSection(
   const stoneBlockC = track(createChiseledStoneBlockGeo({ bevel: 0.22, crack: true,  chipCorner: 3, seed: 733 }));
   const stoneBlockPool = [stoneBlockA, stoneBlockB, stoneBlockC];
   let copingSeed = 613;
-  const addCopingCap = (cx: number, cy: number, cz: number, w: number, h: number, d: number, tiltX = 0, tiltZ = 0) => {
+  const addCopingCap = (name: string, cx: number, cy: number, cz: number, w: number, h: number, d: number, tiltX = 0, tiltZ = 0) => {
     const s = copingSeed++;
     const capGeo = track(createChiseledStoneBlockGeo({
       w, h, d,
@@ -2293,6 +2342,7 @@ export function* buildArchitectureSection(
       seed: s,
     }));
     const cap = new THREE.Mesh(capGeo, copingStoneMat);
+    cap.name = name;
     cap.position.set(cx, cy, cz);
     cap.rotation.set(tiltX, 0, tiltZ);
     cap.castShadow = true;
@@ -2301,7 +2351,7 @@ export function* buildArchitectureSection(
   };
 
   for (const m of merlonBoxes) {
-    addSculptedWall((m.x0 + m.x1) * 0.5, keepH + m.h * 0.5, (m.z0 + m.z1) * 0.5, m.x1 - m.x0, m.h, m.z1 - m.z0, {
+    addSculptedWall('keepMerlon', (m.x0 + m.x1) * 0.5, keepH + m.h * 0.5, (m.z0 + m.z1) * 0.5, m.x1 - m.x0, m.h, m.z1 - m.z0, {
       // The foot tucks 5 mm behind the belt face over its lowest 1.4 cm (all inside the belt), so no
       // bottom edge shows: the merlon face comes out of the belt face.
       // Intact merlons end in a course of dressed caps with a flat top and a tight arris.
@@ -2309,14 +2359,15 @@ export function* buildArchitectureSection(
     });
   }
   // Subtle weathered coping capstones seated cleanly above the 2 intact back merlon crowns (zero top-face overlap!)
-  addCopingCap(keepX + pX,   keepH + 0.378, keepZ - pZ, 0.29, 0.036, 0.26, -0.02, 0.02);
-  addCopingCap(keepX + 0.04, keepH + 0.258, keepZ - pZ, 0.26, 0.034, 0.23,  0.02, -0.02);
+  addCopingCap('merlonCopingCap', keepX + pX,   keepH + 0.378, keepZ - pZ, 0.29, 0.036, 0.26, -0.02, 0.02);
+  addCopingCap('merlonCopingCap', keepX + 0.04, keepH + 0.258, keepZ - pZ, 0.26, 0.034, 0.23,  0.02, -0.02);
 
   // Subtle weathered keep rooftop details (aged dark stairwell hatch, subtle corner rubble & parapet moss -> authentic ruined look!)
   const roofY = keepH - 0.06;
   const hatchX = keepX - 0.16, hatchZ = keepZ - 0.14;
   const curbH = 0.056;
   const curbMesh = new THREE.Mesh(stoneBlockB, copingStoneMat);
+  curbMesh.name = 'roofHatchCurb';
   curbMesh.position.set(hatchX, roofY + curbH * 0.5 - 0.012, hatchZ);
   curbMesh.scale.set(0.28, curbH, 0.24);
   curbMesh.castShadow = true;
@@ -2340,6 +2391,7 @@ export function* buildArchitectureSection(
       rustAt: strapXs,
     }));
     const plank = new THREE.Mesh(geo, hatchWoodMat);
+    plank.name = 'roofHatchPlank';
     const lift = q(1) * 0.0012;
     plank.position.set(hatchX, curbTopY + 0.007 + lift, hatchZ + (p - 1.5) * 0.050 + q(1) * 0.0008);
     plank.rotation.set(q(1) * 0.022, q(1) * 0.008, q(1) * 0.006);
@@ -2350,6 +2402,7 @@ export function* buildArchitectureSection(
   }
   strapXs.forEach((bx, k) => {
     const strap = new THREE.Mesh(track(createRustedStrapGeo(0.016, 0.010, 0.20, 71 + k)), hatchIronMat);
+    strap.name = 'roofHatchStrap';
     strap.position.set(hatchX + bx, curbTopY + 0.019, hatchZ);
     strap.castShadow = true;
     strap.receiveShadow = true;
@@ -2357,6 +2410,7 @@ export function* buildArchitectureSection(
     // A nail through the strap into each plank.
     for (let p = 0; p < 4; p++) {
       const nail = new THREE.Mesh(track(createNailHeadGeo(0.0042, 90 + k * 4 + p)), hatchIronMat);
+      nail.name = 'roofHatchNail';
       nail.position.set(hatchX + bx + (hRng() - 0.5) * 0.002, curbTopY + 0.0235, hatchZ + (p - 1.5) * 0.050);
       // Same shadow flags as the straps: the castle merge then draws all the hatch iron in one call.
       nail.castShadow = true;
@@ -2365,6 +2419,7 @@ export function* buildArchitectureSection(
     }
   });
   const hatchRing = new THREE.Mesh(track(createRustedRingGeo(0.018, 0.004, 77)), hatchIronMat);
+  hatchRing.name = 'roofHatchRing';
   hatchRing.position.set(hatchX, Math.max(plankTops[3], plankTops[2]) + 0.003, hatchZ + 0.065);
   hatchRing.rotation.set(0.05, 0.4, 0.03);
   hatchRing.castShadow = true;
@@ -2431,19 +2486,20 @@ export function* buildArchitectureSection(
   };
   const brazIronMat = track(lambertMaterial('castle.brazierIron'));
   const brazAshMat = track(lambertMaterial('castle.brazierAsh'));
-  const addBrazierPart = (geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z: number) => {
+  const addBrazierPart = (name: string, geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z: number) => {
     const mesh = new THREE.Mesh(track(geo), mat);
+    mesh.name = name;
     mesh.position.set(brazX + x, roofY + y, brazZ + z);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     castle.add(mesh);
     return mesh;
   };
-  addBrazierPart(createFireBasketGeo(), brazIronMat, 0, 0, 0);
+  addBrazierPart('brazierBowl', createFireBasketGeo(), brazIronMat, 0, 0, 0);
   for (let leg = 0; leg < 3; leg++) {
     const a = (leg / 3) * Math.PI * 2 + 0.4;
     const footY = floorY(brazX + Math.sin(a) * 0.08, brazZ + Math.cos(a) * 0.08) - roofY;
-    addBrazierPart(createForgedLegGeo(a, footY, 300 + leg), brazIronMat, 0, 0, 0);
+    addBrazierPart('brazierLeg', createForgedLegGeo(a, footY, 300 + leg), brazIronMat, 0, 0, 0);
   }
   // Logs: one long one across the ash, one burnt through into two pieces beside it, a short piece
   // resting across both. [len, radius, yaw, x, z, y, pitch]
@@ -2455,7 +2511,7 @@ export function* buildArchitectureSection(
   ];
   const darkSpots: DarkSpot[] = [];
   logs.forEach(([len, rad, yaw, lx, lz, ly, pitch], k) => {
-    const log = addBrazierPart(createCharredLogGeo(len, rad, 401 + k * 11), brazAshMat, lx, ly, lz);
+    const log = addBrazierPart('brazierLog', createCharredLogGeo(len, rad, 401 + k * 11), brazAshMat, lx, ly, lz);
     log.rotation.set(bRng() * Math.PI * 2, -yaw, pitch, 'YZX');
     for (let t = -0.5; t <= 0.5; t += 0.25) darkSpots.push([lx + Math.cos(yaw) * len * t, lz + Math.sin(yaw) * len * t, rad * 1.2]);
   });
@@ -2466,10 +2522,10 @@ export function* buildArchitectureSection(
     coals.push([Math.sin(a) * r, Math.cos(a) * r, 0.004 + bRng() * 0.004]);
   }
   for (const [cx, cz, sz] of coals) darkSpots.push([cx, cz, sz * 1.4]);
-  addBrazierPart(createAshBedGeo(darkSpots), brazAshMat, 0, 0, 0);
+  addBrazierPart('brazierAshBed', createAshBedGeo(darkSpots), brazAshMat, 0, 0, 0);
   coals.forEach(([cx, cz, sz], i) => {
     const y = ASH_Y + 0.004 * (1 - Math.min(1, Math.hypot(cx, cz) / 0.07) ** 2) + sz * 0.25;
-    const coal = addBrazierPart(createCharcoalGeo(sz, 431 + i), brazAshMat, cx, y, cz);
+    const coal = addBrazierPart('brazierCoal', createCharcoalGeo(sz, 431 + i), brazAshMat, cx, y, cz);
     coal.rotation.set(bRng() * 0.6, bRng() * 6.3, bRng() * 0.6);
   });
   // Soot under the bowl and ash blown out toward the middle of the roof, with three coals that fell.
@@ -2484,13 +2540,14 @@ export function* buildArchitectureSection(
     m.polygonOffsetUnits = -2;
     return m;
   })());
+  soot.name = 'brazierSoot';
   soot.position.set(brazX, 0, brazZ);
   soot.receiveShadow = true;
   castle.add(soot);
   for (let i = 0; i < 3; i++) {
     const a = spillA + (bRng() - 0.5) * 1.2, r = 0.085 + bRng() * 0.035;
     const x = Math.sin(a) * r, z = Math.cos(a) * r, sz = 0.0035 + bRng() * 0.0025;
-    const coal = addBrazierPart(createCharcoalGeo(sz, 451 + i), brazAshMat, x, floorY(brazX + x, brazZ + z) - roofY + sz * 0.2, z);
+    const coal = addBrazierPart('brazierSpilledCoal', createCharcoalGeo(sz, 451 + i), brazAshMat, x, floorY(brazX + x, brazZ + z) - roofY + sz * 0.2, z);
     coal.rotation.set(bRng() * 0.4, bRng() * 6.3, bRng() * 0.4);
   }
 
@@ -2503,6 +2560,7 @@ export function* buildArchitectureSection(
   ];
   scuppers.forEach(([sx, sy, sz, sRot], si) => {
     const spout = new THREE.Mesh(stoneBlockPool[si % 3], copingStoneMat);
+    spout.name = 'drainSpout';
     spout.position.set(sx, sy, sz);
     spout.scale.set(0.058, 0.044, 0.11);
     spout.rotation.y = sRot;
@@ -2529,6 +2587,7 @@ export function* buildArchitectureSection(
     const [r1, r2, r3] = [cRng(), cRng(), cRng()];
     const geo = track(createStoneFragmentGeo(0.095 * sc, 0.052 * sc, 0.076 * sc, 977 + k * 13));
     const chunk = new THREE.Mesh(geo, copingStoneMat);
+    chunk.name = 'roofRubble';
     chunk.rotation.set((r1 - 0.5) * 0.4, r2 * 6, 0.22 + r3 * 0.18);
     chunk.updateMatrix();
     // Sink the lowest point 4 mm below the floor under it.
@@ -2543,6 +2602,7 @@ export function* buildArchitectureSection(
       const a = gRng() * Math.PI * 2, r = 0.042 * sc + gRng() * 0.014;
       const gx = rx + Math.sin(a) * r, gz = rz + Math.cos(a) * r;
       const grit = new THREE.Mesh(gritGeos[i % 2], copingStoneMat);
+      grit.name = 'roofRubbleGrit';
       const s = 0.5 + gRng() * 0.6;
       grit.scale.setScalar(s);
       grit.rotation.set(gRng() * 0.5, gRng() * 6.3, gRng() * 0.5);
@@ -2590,21 +2650,22 @@ export function* buildArchitectureSection(
   castle.add(roofMossInst);
 
   // === 2. OUTER RUINED CURTAIN WALLS & VISIBLE INNER STONE STAIRCASE ===
-  addSculptedWall(-0.96, 0.62, 0.06, 0.28, 1.28, 1.48, { courseH: 0.072, mossTop: 0.52, relief: 0.014 });
-  addSculptedWall(-0.96, 1.38, -0.48, 0.28, 0.34, 0.36, { courseH: 0.068, ruinTop: false, mossTop: 0.50, relief: 0.012 });
-  addCopingCap(-0.96, 1.56, -0.48, 0.31, 0.042, 0.39, 0.015, -0.02);
-  addSculptedWall(-0.96, 1.32, -0.06, 0.26, 0.20, 0.26, { courseH: 0.068, ruinTop: true, mossTop: 0.55, relief: 0.012 });
-  addSculptedWall(-0.96, 1.18, 0.46, 0.28, 0.24, 0.30, { courseH: 0.068, ruinTop: false, mossTop: 0.50, relief: 0.012 });
-  addCopingCap(-0.96, 1.31, 0.46, 0.31, 0.040, 0.33, -0.02, 0.015);
+  addSculptedWall('leftCurtainWall', -0.96, 0.62, 0.06, 0.28, 1.28, 1.48, { courseH: 0.072, mossTop: 0.52, relief: 0.014 });
+  addSculptedWall('leftCurtainParapet', -0.96, 1.38, -0.48, 0.28, 0.34, 0.36, { courseH: 0.068, ruinTop: false, mossTop: 0.50, relief: 0.012 });
+  addCopingCap('curtainCopingCap', -0.96, 1.56, -0.48, 0.31, 0.042, 0.39, 0.015, -0.02);
+  addSculptedWall('leftCurtainParapet', -0.96, 1.32, -0.06, 0.26, 0.20, 0.26, { courseH: 0.068, ruinTop: true, mossTop: 0.55, relief: 0.012 });
+  addSculptedWall('leftCurtainParapet', -0.96, 1.18, 0.46, 0.28, 0.24, 0.30, { courseH: 0.068, ruinTop: false, mossTop: 0.50, relief: 0.012 });
+  addCopingCap('curtainCopingCap', -0.96, 1.31, 0.46, 0.31, 0.040, 0.33, -0.02, 0.015);
   yield;
 
   // Upper stone wall-walk landing behind left curtain parapet
-  addSculptedWall(-0.68, 0.58, -0.42, 0.34, 0.96, 0.44, { courseH: 0.072, mossTop: 0.46, relief: 0.012 });
+  addSculptedWall('wallWalkLanding', -0.68, 0.58, -0.42, 0.34, 0.96, 0.44, { courseH: 0.072, mossTop: 0.46, relief: 0.012 });
 
   // Visible flight of 7 stone courtyard stairs climbing up along the left curtain wall toward the keep! (Exact reference feature!)
   const innerStairGeo = track(createSculptedMasonryBox(0.36, 0.11, 0.18, { courseH: 0.07, stoneW: 0.12, relief: 0.010, mossTop: 0.36, seed: 941 }));
   for (let st = 0; st < 7; st++) {
     const stair = new THREE.Mesh(innerStairGeo, sculptedMasonryMat);
+    stair.name = 'courtyardStair';
     stair.position.set(-0.66, 0.14 + st * 0.125, 0.42 - st * 0.125);
     stair.castShadow = true;
     stair.receiveShadow = true;
@@ -2642,8 +2703,8 @@ export function* buildArchitectureSection(
   castle.add(frontGateMesh);
 
   // Partial broken limestone coping caps clinging to the two high ruined front bastion shoulders
-  addCopingCap(-0.88, 1.26, 0.78, 0.20, 0.038, 0.32, 0.03, 0.04);
-  addCopingCap(0.72, 1.39, 0.78, 0.22, 0.040, 0.32, -0.02, -0.05);
+  addCopingCap('bastionCopingCap', -0.88, 1.26, 0.78, 0.20, 0.038, 0.32, 0.03, 0.04);
+  addCopingCap('bastionCopingCap', 0.72, 1.39, 0.78, 0.22, 0.040, 0.32, -0.02, -0.05);
 
   // Radial chiseled, beveled & cracked 3D limestone arch voussoirs + proud chipped central keystone!
   const archCX = -0.08, archCY = 0.42, archCZ = 0.78;
@@ -2657,6 +2718,7 @@ export function* buildArchitectureSection(
     const vH = isKeystone ? 0.106 : 0.082;
     const vD = isKeystone ? 0.352 : 0.336;
     const voussoir = new THREE.Mesh(stoneBlockPool[vi % 3], copingStoneMat);
+    voussoir.name = isKeystone ? 'gateKeystone' : 'gateVoussoir';
     voussoir.position.set(
       archCX + Math.cos(ang) * rad,
       archCY + Math.sin(ang) * rad,
@@ -2676,6 +2738,7 @@ export function* buildArchitectureSection(
       const bh = 0.082;
       const bd = 0.338 + (longB ? 0.014 : 0.0);
       const jStone = new THREE.Mesh(stoneBlockPool[(jb + (sSide > 0 ? 1 : 0)) % 3], copingStoneMat);
+      jStone.name = 'gateJambStone';
       jStone.position.set(archCX + sSide * (0.215 + bw * 0.45), 0.042 + jb * 0.081, archCZ);
       jStone.scale.set(bw, bh, bd);
       jStone.rotation.set(0, (cRng() - 0.5) * 0.05, (cRng() - 0.5) * 0.04);
@@ -2688,6 +2751,7 @@ export function* buildArchitectureSection(
   // === 2B. TRUE 3D STACKED ARCHITECTURAL STONEWORK: CORNER QUOINS, CORBEL BRACKETS & RUINED BREACH TEETH! ===
   // Breaks EVERY sharp vertical 90° castle corner & flat breach edge with real protruding beveled/cracked 3D stones!
   const addCastleCornerQuoins = (
+    name: string,
     cx: number, cz: number, yStart: number, yEnd: number,
     signX: number, signZ: number, skipProb = 0.14
   ) => {
@@ -2701,6 +2765,7 @@ export function* buildArchitectureSection(
       const qh = stepH * (0.90 + cRng() * 0.14);
       const outPush = 0.014 + cRng() * 0.010;
       const qMesh = new THREE.Mesh(stoneBlockPool[(r + Math.abs(Math.round(cx * 7))) % 3], copingStoneMat);
+      qMesh.name = name;
       qMesh.position.set(
         cx - signX * (qw * 0.5 - outPush),
         yStart + (r + 0.5) * stepH,
@@ -2717,6 +2782,7 @@ export function* buildArchitectureSection(
   for (const sx of [-1, 1]) {
     for (const sz of [-1, 1]) {
       addCastleCornerQuoins(
+        'keepCornerQuoin',
         keepX + sx * keepW * 0.5,
         keepZ + sz * keepD * 0.5,
         0.55, keepH - 0.10, sx, sz, 0.12
@@ -2724,16 +2790,17 @@ export function* buildArchitectureSection(
     }
   }
   // Wrap outer ruined curtain corners (front-left, front-right, back-left, back-right) with weathered 3D quoins!
-  addCastleCornerQuoins(-1.10,  0.93, 0.04, 1.20, -1,  1, 0.18);
-  addCastleCornerQuoins( 1.06,  0.93, 0.04, 1.34,  1,  1, 0.16);
-  addCastleCornerQuoins(-1.10, -0.68, 0.08, 1.24, -1, -1, 0.18);
-  addCastleCornerQuoins( 1.06, -0.53, 0.08, 1.18,  1, -1, 0.18);
+  addCastleCornerQuoins('curtainCornerQuoin', -1.10,  0.93, 0.04, 1.20, -1,  1, 0.18);
+  addCastleCornerQuoins('curtainCornerQuoin', 1.06,  0.93, 0.04, 1.34,  1,  1, 0.16);
+  addCastleCornerQuoins('curtainCornerQuoin', -1.10, -0.68, 0.08, 1.24, -1, -1, 0.18);
+  addCastleCornerQuoins('curtainCornerQuoin', 1.06, -0.53, 0.08, 1.18,  1, -1, 0.18);
 
   // Medieval 3D corbelled stone parapet brackets stepping out directly underneath the overhanging keep cornice!
   const addCorbelRow = (x0: number, z0: number, alongX: boolean, spanLen: number, count: number, outSign: number) => {
     for (let i = 0; i < count; i++) {
       const f = count > 1 ? (i / (count - 1) - 0.5) : 0;
       const corbel = new THREE.Mesh(stoneBlockPool[i % 3], copingStoneMat);
+      corbel.name = 'parapetCorbel';
       corbel.position.set(
         alongX ? x0 + f * spanLen : x0 + outSign * 0.036,
         keepH - beltH - 0.015,
@@ -2772,6 +2839,7 @@ export function* buildArchitectureSection(
   ];
   breachTeeth.forEach(([bx, by, bz, bw, bh, bd, rx, rz], bi) => {
     const tooth = new THREE.Mesh(stoneBlockPool[bi % 3], copingStoneMat);
+    tooth.name = 'breachStone';
     tooth.position.set(bx, by, bz);
     tooth.scale.set(bw, bh, bd);
     tooth.rotation.set(rx, (cRng() - 0.5) * 0.12, rz);
@@ -2787,11 +2855,13 @@ export function* buildArchitectureSection(
   for (const px of [-0.15, -0.075, 0.0, 0.075, 0.15]) {
     const barH = 0.22 - Math.abs(px) * 0.25;
     const vSpike = new THREE.Mesh(track(new THREE.CylinderGeometry(0.006, 0.004, barH, 5)), ironMat);
+    vSpike.name = 'portcullisBar';
     vSpike.position.set(px, 0.03, 0);
     portGroup.add(vSpike);
   }
   for (const py of [0.00, 0.085]) {
     const hRail = new THREE.Mesh(track(new THREE.BoxGeometry(0.38, 0.014, 0.014)), ironMat);
+    hRail.name = 'portcullisRail';
     hRail.position.set(0, py, 0);
     portGroup.add(hRail);
   }
@@ -2814,6 +2884,7 @@ export function* buildArchitectureSection(
   ];
   frontFallenSlabs.forEach(([fx, fy, fz, fw, fh, fd, rx, ry, rz], si) => {
     const slab = new THREE.Mesh(stoneBlockPool[(si + 1) % 3], copingStoneMat);
+    slab.name = 'fallenWallBlock';
     slab.position.set(fx, fy, fz);
     slab.scale.set(fw, fh, fd);
     slab.rotation.set(rx, ry, rz);
@@ -2831,6 +2902,7 @@ export function* buildArchitectureSection(
   ];
   for (const [rx, ry, rz, sc] of frontRubblePiles) {
     const chunk = new THREE.Mesh(frontRubbleGeo, copingStoneMat);
+    chunk.name = 'gateRubble';
     chunk.position.set(rx, ry, rz);
     chunk.rotation.set(cRng() * 2, cRng() * 6, cRng() * 2);
     chunk.scale.set(sc * 1.15, sc * 0.72, sc);
@@ -2873,15 +2945,16 @@ export function* buildArchitectureSection(
   ));
   rightCurtainGeo.rotateY(Math.PI / 2);
   const rightCurtainMesh = new THREE.Mesh(rightCurtainGeo, sculptedMasonryMat);
+  rightCurtainMesh.name = 'rightCurtainWall';
   rightCurtainMesh.position.set(0.92, -0.02, 0.16);
   rightCurtainMesh.castShadow = true;
   rightCurtainMesh.receiveShadow = true;
   castle.add(rightCurtainMesh);
-  addSculptedWall(0.92, 1.28, -0.34, 0.28, 0.34, 0.38, { courseH: 0.068, ruinTop: false, mossTop: 0.42, relief: 0.014 });
-  addCopingCap(0.92, 1.46, -0.34, 0.31, 0.042, 0.41, 0.01, -0.018);
-  addSculptedWall(0.92, 1.22, 0.12, 0.26, 0.22, 0.28, { courseH: 0.068, ruinTop: true, mossTop: 0.48, relief: 0.014 });
-  addSculptedWall(0.92, 1.28, 0.58, 0.28, 0.36, 0.34, { courseH: 0.068, ruinTop: false, mossTop: 0.42, relief: 0.014 });
-  addCopingCap(0.92, 1.47, 0.58, 0.31, 0.042, 0.37, -0.015, 0.015);
+  addSculptedWall('rightCurtainParapet', 0.92, 1.28, -0.34, 0.28, 0.34, 0.38, { courseH: 0.068, ruinTop: false, mossTop: 0.42, relief: 0.014 });
+  addCopingCap('curtainCopingCap', 0.92, 1.46, -0.34, 0.31, 0.042, 0.41, 0.01, -0.018);
+  addSculptedWall('rightCurtainParapet', 0.92, 1.22, 0.12, 0.26, 0.22, 0.28, { courseH: 0.068, ruinTop: true, mossTop: 0.48, relief: 0.014 });
+  addSculptedWall('rightCurtainParapet', 0.92, 1.28, 0.58, 0.28, 0.36, 0.34, { courseH: 0.068, ruinTop: false, mossTop: 0.42, relief: 0.014 });
+  addCopingCap('curtainCopingCap', 0.92, 1.47, 0.58, 0.31, 0.042, 0.37, -0.015, 0.015);
 
   // Sculpted fallen stone rubble blocks scattered inside the open ruined courtyard!
   const rubbleGeo = track(createFracturedRockGeo(0.10, 955, 2, 0.68));
@@ -2910,6 +2983,7 @@ export function* buildArchitectureSection(
   const addHollowWindowSill = (sx: number, sy: number, sz: number, facingX: boolean, w = 0.14, h = 0.28, wallThick = 0.22) => {
     // Deep sunlit stone windowsill spanning the full wall thickness + projecting subtly outside!
     const sill = new THREE.Mesh(stoneBlockA, copingStoneMat);
+    sill.name = 'windowSill';
     sill.position.set(
       sx - (facingX ? wallThick * 0.44 : 0),
       sy - h * 0.5 - 0.016,

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergedPartAt } from './scene/mergeParts';
 
 // Debug report for bug reports: the ` key copies where the camera is and what it looks at,
 // so a reported problem can be seen again from the same place.
@@ -27,6 +28,13 @@ function nearestName(o: THREE.Object3D): string {
   return '';
 }
 
+// A merged mesh (castle_merged) names the part that was hit: "castle › brazierLog".
+function hitName(hit: THREE.Intersection): string {
+  const part = mergedPartAt(hit.object, hit.faceIndex);
+  if (part?.name) return `${nearestName(hit.object.parent ?? hit.object)} › ${part.name}`;
+  return nearestName(hit.object);
+}
+
 export function buildDebugInfo(src: DebugInfoSource): string {
   const cam = src.camera;
   cam.updateMatrixWorld();
@@ -38,7 +46,7 @@ export function buildDebugInfo(src: DebugInfoSource): string {
   // Only a solid surface is a look-at point: particles and lines are not what a report points at.
   const hit = ray.intersectObject(src.root, true).find((h) => (h.object as THREE.Mesh).isMesh && isShown(h.object));
   const lookAt = hit ? hit.point : pos.clone().addScaledVector(dir, LOOK_FALLBACK_DIST);
-  const name = hit ? nearestName(hit.object) : '';
+  const name = hit ? hitName(hit) : '';
 
   const lines = [
     'Little Home debug',

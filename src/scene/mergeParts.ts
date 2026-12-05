@@ -28,3 +28,33 @@ export function mergeIndexed(geos: THREE.BufferGeometry[], useGroups = false): T
   }
   return mergeGeometries(geos, useGroups);
 }
+
+/**
+ * One source part of a merged mesh: its index range (start, count, in index entries like a drawRange)
+ * and what it was. Kept on the merged mesh as `userData.parts`, in index order, so a hit's triangle
+ * says which part was hit. Metadata only: the merged geometry and its draw call do not change.
+ */
+export interface MergedPart {
+  name: string;
+  /** The source material's atlas use id (`userData.lookUse`), when it has one. */
+  look?: string;
+  start: number;
+  count: number;
+}
+
+/** The source part of a merged mesh that holds triangle `faceIndex` (a raycast hit's), or null. */
+export function mergedPartAt(mesh: THREE.Object3D, faceIndex: number | null | undefined): MergedPart | null {
+  const parts = mesh.userData.parts as MergedPart[] | undefined;
+  if (!parts?.length || faceIndex == null) return null;
+  const at = faceIndex * 3;
+  let lo = 0;
+  let hi = parts.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const p = parts[mid];
+    if (at < p.start) hi = mid - 1;
+    else if (at >= p.start + p.count) lo = mid + 1;
+    else return p;
+  }
+  return null;
+}
