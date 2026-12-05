@@ -1,8 +1,10 @@
-// Hot rebuild of the life section (docs/plan.md 13b, src/dev/hotSection.ts, src/scene/life.ts), real
+// Hot rebuild of the life section (docs/plan.md 13b, src/dev/hotSection.ts, src/scene/life/), real
 // app on its own Vite dev server. Pages and steps:
 //   classic: 1. comment edit, 2. collar colour edit (the strap material shows it), 3. the file back,
 //            4. engineer edit (steamTrain.ts takes him at load; classic does not show him): in place,
-//            5. wiring edit (buildLifeAndAtmosphere, a load read): exactly one reload.
+//            5. wiring edit (life/index.ts, buildLifeAndAtmosphere, a load read): exactly one reload.
+//            A save to a sub-module (life/sheep.ts) bubbles to the accepting life/index.ts: steps 1-3 are
+//            saves to sheep.ts, a comment edit of index.ts itself runs as well.
 //   modern:  the chair sits at the rocket's balcony seat (it is under the life root now); one
 //            comment edit, the chair still there.
 //   train:   engineer edit: exactly one reload (the cab's engineer must be built again).
@@ -18,24 +20,30 @@ import path from 'node:path';
 import { ROOT, launch } from '../perf/lib.mjs';
 
 const port = Number(process.argv[2] ?? 5293);
-const FILE = path.join(ROOT, 'src/scene/life.ts');
+const INDEX = path.join(ROOT, 'src/scene/life/index.ts');
+const SHEEP = path.join(ROOT, 'src/scene/life/sheep.ts');
+const VILLAGER = path.join(ROOT, 'src/scene/life/villager/index.ts');
 const OUT = path.join(ROOT, 'scratch/out/dev');
 fs.mkdirSync(OUT, { recursive: true });
-const original = fs.readFileSync(FILE, 'utf8');
-fs.writeFileSync(path.join(OUT, 'life.backup.ts'), original);
-const restoreFile = () => {
-  if (fs.readFileSync(FILE, 'utf8') !== original) fs.writeFileSync(FILE, original);
+const originals = new Map([INDEX, SHEEP, VILLAGER].map((f) => [f, fs.readFileSync(f, 'utf8')]));
+for (const [f, text] of originals) fs.writeFileSync(path.join(OUT, `life.backup.${path.basename(path.dirname(f))}.${path.basename(f)}`), text);
+const restoreFiles = () => {
+  for (const [f, text] of originals) if (fs.readFileSync(f, 'utf8') !== text) fs.writeFileSync(f, text);
 };
 
-const edit = (from, to) => {
+// An edit is { file, text }: the whole new text of one module.
+const edit = (file, from, to) => {
+  const original = originals.get(file);
   if (original.split(from).length !== 2) throw new Error(`edit target not unique: ${from}`);
-  return original.replace(from, to);
+  return { file, text: original.replace(from, to) };
 };
-const COMMENT = edit('  const SHEEP_TURN_STEP = 0.9;', '  const SHEEP_TURN_STEP = 0.9; // a comment');
-const COLLAR = edit('    color: 0x762b1c, // rich', '    color: 0x1c4c76, // rich');
-const ENGINEER = edit('pipeEmber.position.set(0.035, 0.046, 0.097);', 'pipeEmber.position.set(0.035, 0.047, 0.097);');
+const pristine = (file) => ({ file, text: originals.get(file) });
+const COMMENT = edit(SHEEP, '  const SHEEP_TURN_STEP = 0.9;', '  const SHEEP_TURN_STEP = 0.9; // a comment');
+const COMMENT_INDEX = edit(INDEX, "  root.name = 'life';", "  root.name = 'life'; // a comment");
+const COLLAR = edit(SHEEP, '    color: 0x762b1c, // rich', '    color: 0x1c4c76, // rich');
+const ENGINEER = edit(VILLAGER, 'pipeEmber.position.set(0.035, 0.046, 0.097);', 'pipeEmber.position.set(0.035, 0.047, 0.097);');
 // A code change in the wiring (Vite's transform drops comments).
-const WIRING = edit('  for (; !r.done; r = steps.next()) await yieldFrame();', '  while (!r.done) {\n    await yieldFrame();\n    r = steps.next();\n  }');
+const WIRING = edit(INDEX, '  for (; !r.done; r = steps.next()) await yieldFrame();', '  while (!r.done) {\n    await yieldFrame();\n    r = steps.next();\n  }');
 
 const results = [];
 const check = (name, ok, detail) => {
@@ -152,14 +160,14 @@ const waitLog = async (P, n0, re, label) => {
   }
 };
 
-const hotRebuild = async (P, label, text, expect = {}) => {
+const hotRebuild = async (P, label, { file, text }, expect = {}) => {
   const { page } = P;
   const navs0 = P.navs;
   await page.evaluate(markOld);
   const before = await page.evaluate(readLife);
   const n0 = P.logs.length;
   const t0 = await page.evaluate(() => performance.now());
-  fs.writeFileSync(FILE, text);
+  fs.writeFileSync(file, text);
   const line = await waitLog(P, n0, /life rebuilt in/, label);
   await waitLog(P, n0, /life: walk grid made again/, label);
   const t1 = await page.evaluate(() => performance.now());
@@ -184,10 +192,10 @@ const hotRebuild = async (P, label, text, expect = {}) => {
   return { label, line, block };
 };
 
-const reloadOnce = async (P, label, text) => {
+const reloadOnce = async (P, label, { file, text }) => {
   const navs1 = P.navs;
   const t0 = Date.now();
-  fs.writeFileSync(FILE, text);
+  fs.writeFileSync(file, text);
   try {
     await P.page.waitForEvent('framenavigated', { timeout: 30000 });
     await P.page.waitForFunction(() => window.__SCENE_READY__ === true, null, { timeout: 240000 });
@@ -195,7 +203,7 @@ const reloadOnce = async (P, label, text) => {
     await P.page.waitForTimeout(3000);
     check(`${label}: one full reload`, P.navs - navs1 === 1, { navs: P.navs - navs1, saveToReady: ready });
   } finally {
-    fs.writeFileSync(FILE, original);
+    fs.writeFileSync(file, originals.get(file));
   }
   // Restoring reloads again; wait for it, so the server is left serving the original.
   await P.page.waitForEvent('framenavigated', { timeout: 30000 }).catch(() => undefined);
@@ -210,11 +218,13 @@ try {
     const load = await P.page.evaluate(readLife);
     console.log(`classic: life ${JSON.stringify(load.children)}, collar ${load.collar}`);
     check('classic load: sheep animate', ((await P.page.evaluate(sheepMoves)) ?? { changed: 0 }).changed > 0, {});
-    rows.push(await hotRebuild(P, 'classic comment edit', COMMENT, { collar: load.collar }));
-    rows.push(await hotRebuild(P, 'classic collar edit', COLLAR, { collar: '1c4c76' }));
-    rows.push(await hotRebuild(P, 'classic restore', original, { collar: load.collar }));
+    rows.push(await hotRebuild(P, 'classic comment edit (index.ts)', COMMENT_INDEX, { collar: load.collar }));
+    rows.push(await hotRebuild(P, 'classic restore index', pristine(INDEX), { collar: load.collar }));
+    rows.push(await hotRebuild(P, 'classic comment edit (sheep.ts)', COMMENT, { collar: load.collar }));
+    rows.push(await hotRebuild(P, 'classic collar edit (sheep.ts)', COLLAR, { collar: '1c4c76' }));
+    rows.push(await hotRebuild(P, 'classic restore', pristine(SHEEP), { collar: load.collar }));
     rows.push(await hotRebuild(P, 'classic engineer edit (not shown here)', ENGINEER));
-    rows.push(await hotRebuild(P, 'classic restore 2', original, { collar: load.collar }));
+    rows.push(await hotRebuild(P, 'classic restore 2', pristine(VILLAGER), { collar: load.collar }));
     await reloadOnce(P, 'classic wiring edit (load read)', WIRING);
     check('classic: no errors after the reloads', P.errors.length === 0, P.errors.slice(0, 5));
     await P.page.context().close();
@@ -224,13 +234,13 @@ try {
     const load = await P.page.evaluate(readLife);
     check('modern load: chair at the seat, under the life root', JSON.stringify(load.chair) === JSON.stringify(load.seat) && load.chairUnderRoot, { chair: load.chair, seat: load.seat });
     rows.push(await hotRebuild(P, 'modern comment edit', COMMENT, { seat: true }));
-    rows.push(await hotRebuild(P, 'modern restore', original, { seat: true }));
+    rows.push(await hotRebuild(P, 'modern restore', pristine(SHEEP), { seat: true }));
     await P.page.context().close();
   }
   {
     const P = await open('&scene=train');
     rows.push(await hotRebuild(P, 'train comment edit', COMMENT));
-    rows.push(await hotRebuild(P, 'train restore', original));
+    rows.push(await hotRebuild(P, 'train restore', pristine(SHEEP)));
     await reloadOnce(P, 'train engineer edit (steamTrain took him at load)', ENGINEER);
     check('train: no errors after the reloads', P.errors.length === 0, P.errors.slice(0, 5));
     await P.page.context().close();
@@ -240,7 +250,7 @@ try {
   console.error(e);
   exitCode = 1;
 } finally {
-  restoreFile();
+  restoreFiles();
   await browser.close();
   server.kill();
 }
