@@ -1,7 +1,9 @@
 # Plan: the look system (atlas, layers, effects)
 
-Goal: try look ideas fast (materials, textures, post) with few edits and few tokens, and with
-**no cost in the architecture**: everything resolves once during the build, and nothing runs in the frame loop.
+Goal: you describe a vibe (how things look in the game), and the agent builds it as **one effect file**
+with few edits and few tokens. There are **no UI controls**: no new panel work, no panel test cases.
+**No cost in the architecture**: everything resolves once during the build, and nothing runs in the frame loop.
+Test for each step: does it make "vibe → one effect file → shot" cheaper or more reliable?
 
 ```mermaid
 flowchart LR
@@ -39,11 +41,14 @@ flowchart LR
   Facts of the place that are not look (a waterline) come from the call: `stoneMaterial(use, textures, { waterY })`, with `wetRise` in the entry. The two roofs (`procMode: 'roof'`, `mossyRoof`) are not stone and stay for step 5.
   `EFFECT_NAMES` is marked pure, so the sculpt worker (it imports trainTrack for the tunnel frames) drops the look code and the effect files.
   Near-duplicate stones are not merged (needs a side-by-side and your choice).
-- [ ] 5. `extends` for entries, then the triplanar `procMode` chains (`triplanarPBR.ts:178`) become `surface.*` entries.
-- [ ] 6. Scenes as layers: `?scene=` loads `src/look/scenes/<name>.ts` (builders, camera, uses). The 32 `variant ===` branches move area by area.
-- [ ] 7. Terrain features as data: brook / mill race / pond modules (`terrain.ts:278, :393, :735, :827` today). `getTerrainHeight` cost per call is measured before and after; if the loop is slower, the feature list compiles into one function at load.
-- [ ] 8. A global `lighting` slot (three's lighting chunk; the default sets nothing), and effects that **add** things (passes, outline hulls).
-- [ ] 9. Other texture sets and the other post passes (lens, volumetric, depth light) as atlas entries, when a look round needs them.
+- [ ] 5. Other materials as entries: `extends` for entries, then the roofs, wood and metal, and the triplanar `procMode` chains (`triplanarPBR.ts:178`) become `surface.*` entries.
+- [ ] 6. A global `lighting` slot (three's lighting chunk; the default sets nothing), and effects that **add** things (passes, outline hulls).
+- [ ] 7. Other texture sets and the other post passes (lens, volumetric, depth light) as atlas entries.
+- [ ] 8. Vibe trial: you describe one vibe; the agent builds it as one effect file and shows shots. Report the edits and tokens it took, and what the atlas could not reach.
+
+Later (structure, not look; not needed for a vibe):
+- Scenes as layers: `?scene=` loads `src/look/scenes/<name>.ts` (builders, camera, uses). The 32 `variant ===` branches move area by area.
+- Terrain features as data: brook / mill race / pond modules (`terrain.ts:278, :393, :735, :827` today). `getTerrainHeight` cost per call is measured before and after; if the loop is slower, the feature list compiles into one function at load.
 
 ## Measured
 
