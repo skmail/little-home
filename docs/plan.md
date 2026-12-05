@@ -45,9 +45,10 @@ flowchart LR
   22 wood and metal materials are `standardMaterial(use, maps)` calls: 5 `wood.*` and 16 `metal.*` entries, 22 use lines. Their maps come from the call (texture sets are step 7).
   Not in this step: the Lambert timbers (track trestle, tower timber and shingles, prop wood, train wood) and the batched tag colours of the train and the track props. A vibe that changes all wood needs them.
   Proof in dev: `node scratch/look/hot.mjs`, now 11 cases (new: a wood value, a base entry reaching its `extends` child, surface GLSL text).
+- [ ] 5b. The rest of the wood and metal (chosen 2026-12-05, before step 6): the Lambert timbers (track trestle, tower timber, tower trim, shingles, prop wood, train wood) and the batched tag colours of the train and the track props (`MaterialBatcher.redirects`, `propMatRedirects`) as entries and use lines, so one effect reaches every wood and metal.
 - [ ] 6. A global `lighting` slot (three's lighting chunk; the default sets nothing), and effects that **add** things (passes, outline hulls).
 - [ ] 7. Other texture sets and the other post passes (lens, volumetric, depth light) as atlas entries.
-- [ ] 8. Vibe trial: you describe one vibe; the agent builds it as one effect file and shows shots. Report the edits and tokens it took, and what the atlas could not reach.
+- [ ] 8. Vibe trial (chosen vibe: **golden autumn evening**: low warm sun, long shadows, amber foliage, damp moss, warm wood): you describe one vibe; the agent builds it as one effect file and shows shots. Report the edits and tokens it took, and what the atlas could not reach.
 
 Later (structure, not look; not needed for a vibe):
 - Scenes as layers: `?scene=` loads `src/look/scenes/<name>.ts` (builders, camera, uses). The 32 `variant ===` branches move area by area.
