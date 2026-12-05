@@ -1,52 +1,57 @@
-// Vibe: golden autumn evening. A low amber sun rakes across the diorama and lays long cool
-// shadows; the trees turn gold and russet over dark damp moss; the timber reads warm. Three
-// decisions carry it: the sun (low, amber, the same in every scene), the leaf hue shift (the
-// foliage slot) and the evening balance in the grade (amber highs, violet shadows). The rest
-// (moss, wood, sky) only supports them. Effect files import only types (see Layer in ../layer.ts).
+// ?effect=goldenEvening: a golden autumn evening. A low amber sun rakes the diorama and stretches
+// the shadows; the broadleaf trees and shrubs turn amber and rust while the spruces stay dark green;
+// the moss goes deep and damp, the timber warm. Effect files import only types (see Layer in ../layer.ts).
 import type { Layer } from '../layer';
-import foliage from './goldenEvening/foliage.glsl?raw';
-import tonemap from './goldenEvening/tonemap.glsl?raw';
+import autumnLeaf from './goldenEvening/autumnLeaf.glsl?raw';
+import roofAlbedo from './goldenEvening/roofAlbedo.glsl?raw';
 
-type V3 = [number, number, number];
+type Vec3 = [number, number, number];
 
-// Low in the west-south-west: about 19 degrees up, so every shadow runs about three times its height.
-const sun = { color: 0xffa865, intensity: 12.5, position: [17.6, 6.4, -6.2] as V3 };
-// The open sky lights the shadows: a cool violet blue, dimmer than by day.
-const hemi = { sky: 0x8590c4, ground: 0x2a1c10, intensity: 0.24 };
-const fill = { color: 0x7c8ac6, intensity: 0.3 };
-const rig = { key: sun, hemi, fill };
+// One low sun for every scene (about 18 degrees up, from the right): it rakes across the view, so
+// the shadows run long across the ground toward the camera's left.
+const sunAt: Vec3 = [21.0, 6.9, 1.5];
+const sun = { color: 0xffb474, intensity: 7.6, position: sunAt };
+// The sky side of the light: dimmer, lavender-blue, so the shade reads cool against the sun.
+const hemi = { sky: 0x8c8fb8, ground: 0x2a1d12, intensity: 0.3 };
+const fill = { color: 0x8a92c8, intensity: 0.3 };
+const bounce = { color: 0xffb27a, intensity: 0.36 };
 
 export default {
-  'light.classic': { ...rig, bounce: { color: 0xffb27a, intensity: 0.36 } },
-  'light.modern': rig,
-  'light.train': rig,
-  'light.shadow': { radius: 2.1 },
+  'light.classic': { key: sun, hemi, fill, bounce },
+  'light.modern': { key: sun, hemi, fill, bounce },
+  'light.train': { key: sun, hemi, fill },
   'light.environment': {
-    zenith: [0.3, 0.42, 0.72],
-    horizon: [1.25, 0.82, 0.52],
-    key: { color: [9.0, 6.0, 3.2], position: [17.6, 6.4, -6.2] },
+    zenith: [0.3, 0.36, 0.62],
+    horizon: [1.25, 0.78, 0.46],
+    key: { color: [8.6, 5.4, 2.8], position: sunAt },
   },
+  // Evening light is lower; the exposure lifts it back so the image is dimmer than day, not murky.
+  'light.exposure': 1.14,
+  // The walker's sky and the orbit's tabletop: a warm haze, not the day beige.
+  'light.sky': { day: 0xb08562 },
+  'table.top': { day: { lit: 0xc4a07c, shade: 0x6e5c52, deep: 0x2a2018 } },
 
-  // The tabletop is unlit: its evening colours are set by hand (warm in the open, violet in shade).
-  'table.top': { day: { lit: 0xb09276, shade: 0x5c5560, deep: 0x26201f } },
+  // Plant kinds: deciduous leaves turn, the meadow dries to olive gold, evergreens stay.
+  'glsl.foliage.color': autumnLeaf,
+  'foliage.broadleafCanopy': { tint: { color: 0xd8862e, amount: 0.85 } }, // amber oak and beech
+  'foliage.leafSprig': { tint: { color: 0x8e6a30, amount: 0.5 } }, // shrubs only start to turn: bronze-olive
+  'foliage.grassBlade': { tint: { color: 0xa89a48, amount: 0.45 } }, // dry olive-gold meadow
+  'foliage.fernFrond': { tint: { color: 0xa8662c, amount: 0.7 } }, // bronze bracken
+  'foliage.hostaLeaf': { tint: { color: 0xd4b048, amount: 0.6 } }, // butter-yellow hosta
+  'foliage.reed': { tint: { color: 0xc4a35e, amount: 0.55 } }, // straw reeds
+  // Wall ivy only starts to turn (olive-bronze), so it stays in the roof's green family: a
+  // crimson ivy would be a fourth hue on the cottage and the modern house.
+  'foliage.ivyLeaf': { tint: { color: 0x7d6a2c, amount: 0.4 } },
 
-  'glsl.foliage.color': foliage,
+  // The roof moss is the roof's vertex colour: its emerald eaves go olive in the low light.
+  'surface.roof': { albedo: roofAlbedo },
 
-  'glsl.grade.globals': 'uniform float uGoldenShadow; uniform float uGoldenHigh;',
-  'glsl.grade.tonemap': tonemap,
-  'post.grade': { uniforms: { uGoldenShadow: { value: 0.55 }, uGoldenHigh: { value: 0.6 } } },
+  // Damp moss: deeper and darker on every stone top and roof.
+  'moss.color': [0.1, 0.15, 0.03],
 
-  // The evening sky the river reflects where it finds nothing nearer: dimmer, a lavender grey.
-  'glsl.water.skyReflection': 'vec3 skyReflCol = mix(vec3(0.40, 0.44, 0.56), vec3(0.06, 0.13, 0.28), uNight);',
-
-  'surface.rock': { dampWeight: 0.6 },
-  'surface.masonry': { dampWeight: 0.6 },
-  // Damp moss: darker and deeper green than the dry default, on every stone and roof.
-  'moss.color': [0.085, 0.165, 0.03],
-
-  // Warm wood: the grey weathered timbers take back some of their honey.
-  'wood.weatheredOak': { color: 0xd2b896 },
-  'wood.darkAgedBeam': { color: 0x684f3a },
-  'wood.silverTimber': { color: 0x8a7a66, silver: { sat: 0.45 } },
-  'wood.tintedSilverTimber': { silver: { sat: 0.4 } },
+  // Warm wood: the same timber, its colour pulled toward honey and chestnut (values only, no gloss).
+  'wood.weatheredOak': { color: 0xd2b48e },
+  'wood.darkAgedBeam': { color: 0x6a5038 },
+  'wood.silverTimber': { color: 0x8c7a64 },
+  'wood.silverShingle': { color: 0x6c625a },
 } satisfies Layer;

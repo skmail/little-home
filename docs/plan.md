@@ -90,6 +90,21 @@ flowchart LR
   The sky: `light.sky` (day, dusk, night), was `background` in three rig entries. Gap 2 was a wrong finding: `background` already was the walk's sky. The orbit shots do not show it (the orbit camera sees the tabletop), and nothing named it the sky.
   Moss: one `moss.color` (linear RGB). The default left the code (`triplanarPBR.ts`). A material that differs gives `mossTint`, a multiplier (6 stone and 2 roof entries; 2 stone entries held the default and drop it; 6-digit ratios, so the values stay the same at the probe's 6 decimals).
   Proof in dev: `node scratch/look/hot.mjs`, now 20 cases (new: a foliage value on the live uniform, the sky on the live background, the shared moss on every stone; the moss swap compiles the 6 triplanar programs again, in dev only).
+  Trial again (same vibe, one fresh worker, effect written from scratch, brief `scratch/look/trial_brief_step9.md`): `goldenEvening.ts` 57 lines + 2 GLSL chunks (`autumnLeaf.glsl` 8, `roofAlbedo.glsl` 7).
+
+  | | Step 8 | Step 9 |
+  |---|---|---|
+  | Atlas ids set | 38 (21 of them one moss colour) | 21 |
+  | GLSL ids | 4 (foliage slot, grade globals, tonemap, river sky) | 2 (foliage slot, `surface.roof`) |
+  | Lines (effect + GLSL) | 102 | 72 |
+  | Rounds | 4 of 5 | 5 of 5 |
+  | Worker tokens / tool calls / time | 131,962 / 62 / 12 min | 96,411 / 25 / 7.8 min |
+
+  One sample each, and the briefs differ (step 9 names the shot command and the files not to read), so the token figure is a direction, not a measurement of the atlas alone.
+  What changed in use: per-kind tints (canopy amber 0.85, shrubs bronze-olive 0.5, grass olive-gold 0.45, fern, hosta, reed, ivy; spruce and petals untouched) replace the translucency trick; the meadow no longer turns solid amber. The walk sky is set (`light.sky`). Moss is one line. No grade stage was replaced.
+  Taste check (`clip_halves.mjs`): near-white 0.000 % in every orbit row, 0.003 % vs 0.003 % in the walk; mean luma 72 vs 85-88 in orbit (evening), 86 vs 90 in the walk. Draws and programs equal to the default (248 / 259 / 183 / 104; 72 / 76 / 91). Main chunk the same size as step 9; only the lazy effect's file hash differs.
+  Weak points: `surface.roof` copies the default roof GLSL to add an olive shift, which the worker saw almost no effect from (a copy also misses later default changes). The train-walk girder arch reads pale cream under the low side sun.
+  Not reached, per the worker, worst first: (1) the bright green roofs (the worker thinks the green is the `pbr.mossyRoof` texture, unchecked; the modern green roofs' source was not found); (2) variation inside one plant kind (the instance palettes in vegetation.ts); (3) the shadow-camera bounds at this sun height, unchecked; (4) the water stays day turquoise (`glsl.water.skyReflection` was not tried).
 
 Later (structure, not look; not needed for a vibe):
 - Scenes as layers: `?scene=` loads `src/look/scenes/<name>.ts` (builders, camera, uses). The 32 `variant ===` branches move area by area.
