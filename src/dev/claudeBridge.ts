@@ -163,7 +163,7 @@ const HTML = `
   <div class="cb-tags" hidden></div>
   <div class="cb-composer">
     <textarea class="cb-text" rows="1" placeholder="What should Claude do?  Type @ to mark an object, spot, path or area"></textarea>
-    <button class="cb-at" title="Mark an object, spot, path or area (or type @)">🎯</button>
+    <button class="cb-at" title="Mark an object, spot, path or area (or type @)"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2" fill="currentColor" stroke="none"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg></button>
     <button class="cb-send" title="Send (Enter)">↑</button>
   </div>
   <div class="cb-foot">
@@ -298,7 +298,7 @@ export function installClaudeBridge(src: ClaudeBridgeSource): void {
   const toggleDebug = $<HTMLButtonElement>('.cb-toggle-debug');
   const tagsRow = $<HTMLDivElement>('.cb-tags');
 
-  // Targets: typing @ (or 🎯) starts the marking tools (object, point, path, area); the mark puts
+  // Targets: typing @ (or the target button) starts the marking tools (object, point, path, area); the mark puts
   // @<tag> in the text where the @ was. A target lives as long as its @tag is in the text.
   let targets: Target[] = [];
   const SHAPE_TAG = { point: 'spot', path: 'path', area: 'area', brush: 'paint' } as const;
@@ -362,7 +362,7 @@ export function installClaudeBridge(src: ClaudeBridgeSource): void {
       tagsRow.appendChild(chip);
     }
   }
-  // `at` is the index of the @ that started it (one is inserted when it came from the 🎯 button).
+  // `at` is the index of the @ that started it (one is inserted when it came from the target button).
   function startPick(at: number): void {
     if (picker.isPicking()) return;
     panel.classList.add('is-picking');
