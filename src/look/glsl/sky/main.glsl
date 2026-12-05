@@ -1,0 +1,27 @@
+    // The sky dome (src/scene/sky.ts). Linear HDR out, like every scene surface: the grade tonemaps it.
+    uniform vec3 uZenith;
+    uniform vec3 uHorizon;
+    uniform float uGradient;
+    uniform vec3 uLightDir;
+    uniform vec3 uSunColor;
+    uniform vec4 uSun;
+    uniform vec4 uCloudShape;
+    uniform vec2 uCloudDrift;
+    uniform vec3 uCloudLit;
+    uniform vec3 uCloudShade;
+    uniform float uCloudOpacity;
+    uniform float uTime;
+    varying vec3 vRay;
+
+    #include "glsl.sky.lib"
+
+    void main() {
+      vec3 dir = normalize(vRay);
+      // One pixel's angular size: sets the softest edge an edge may have, so nothing shimmers.
+      float pixelAngle = length(fwidth(dir));
+      vec3 col;
+      #include "glsl.sky.gradient"
+      #include "glsl.sky.sun"
+      #include "glsl.sky.clouds"
+      gl_FragColor = vec4(col, 1.0);
+    }

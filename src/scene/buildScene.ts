@@ -23,6 +23,7 @@ import { createParticleField } from './particles';
 import { buildLifeAndAtmosphere, type LifeSystem } from './life';
 import { buildFarmyardAnimals, FARMYARD_GROUP_NAME } from './farmyard';
 import { buildWalkGridAsync } from './walkGrid';
+import { buildSky, SKY_NAME, type Sky } from './sky';
 import { setWalkGridFollow } from '../dev/hotSection';
 import { WIND_UNIFORMS } from './wind';
 import { checkSolo, isSolo, wants } from '../solo';
@@ -198,7 +199,8 @@ async function assembleBuiltScene(
   installLightingSlot(scene);
   // The light rig: atlas entries (src/look/atlas/light.ts), the day rig of this scene.
   const L = look(`light.${variant}`);
-  scene.background = new THREE.Color(L.sky.day);
+  // The sky behind everything (sky.dome, the rig's sky colours).
+  const sky = buildSky(scene, variant, track);
 
   // The studio environment (light.environment), baked once into a PMREM map.
   const devPmrem = import.meta.hot ? new THREE.PMREMGenerator(renderer) : undefined;
@@ -370,7 +372,7 @@ async function assembleBuiltScene(
   const walkGridOptions = {
     terrainMeshes: groundObjects,
     waterMaterial: water.material,
-    ignoreSubtrees: ['sheepFlock', FARMYARD_GROUP_NAME],
+    ignoreSubtrees: ['sheepFlock', FARMYARD_GROUP_NAME, SKY_NAME],
   };
   const walkGrid = await buildWalkGridAsync(renderer, scene, walkGridOptions, sliceYield);
   life.attachWalkGrid(walkGrid);
@@ -411,6 +413,7 @@ async function assembleBuiltScene(
     frontLantern,
     millLantern,
     plateTable,
+    sky,
     water,
     particles,
     river,
@@ -434,6 +437,7 @@ function createLightingController(parts: {
   frontLantern: THREE.PointLight;
   millLantern: THREE.PointLight;
   plateTable: ReturnType<typeof buildPlateAndTable>;
+  sky: Sky;
   water: ReturnType<typeof createWaterMaterial>;
   particles: ReturnType<typeof createParticleField>;
   river: RiverSystem;
@@ -455,6 +459,7 @@ function createLightingController(parts: {
     frontLantern,
     millLantern,
     plateTable,
+    sky,
     water,
     particles,
     river,
@@ -483,10 +488,6 @@ function createLightingController(parts: {
   });
   let { day: L, night: N, lamps } = readRig();
 
-  const bgDay = new THREE.Color();
-  const bgDusk = new THREE.Color();
-  const bgNight = new THREE.Color();
-
   const keyDayCol = new THREE.Color();
   const keyDuskCol = new THREE.Color();
   const keyNightCol = new THREE.Color();
@@ -513,9 +514,6 @@ function createLightingController(parts: {
     frontLantern.color.set(lamps.front.color);
     millLantern.color.set(lamps.mill.color);
     const D = r.dusk;
-    bgDay.set(L.sky.day);
-    bgDusk.set(L.sky.dusk);
-    bgNight.set(L.sky.night);
     keyDayCol.set(L.key.color);
     keyDuskCol.set(D.key.color);
     keyNightCol.set(N.key.color);
@@ -544,14 +542,7 @@ function createLightingController(parts: {
   const DAY_NIGHT_DURATION = 2.2;
 
   const applyLightingAt = (e: number, time: number) => {
-    // 1. Background & studio tabletop: Day -> Rose-Amber Dusk -> Velvety Midnight Indigo
-    if (e <= 0.5) {
-      const k = e * 2.0;
-      (scene.background as THREE.Color).copy(bgDay).lerp(bgDusk, k);
-    } else {
-      const k = (e - 0.5) * 2.0;
-      (scene.background as THREE.Color).copy(bgDusk).lerp(bgNight, k);
-    }
+    // 1. Studio tabletop: Day -> Rose-Amber Dusk -> Velvety Midnight Indigo (the sky follows the key, below)
     plateTable.setNight(e);
 
     // 2. Flicker-Free Linear Celestial Crossfade:
@@ -563,11 +554,13 @@ function createLightingController(parts: {
       key.color.copy(keyDayCol).lerp(keyDuskCol, k);
       key.position.lerpVectors(keyDayPos, keyDuskPos, k);
       key.intensity = L.key.intensity * (1.0 - k);
+      sky.setLighting(e, key, 1.0 - k);
     } else {
       const k = clamp01((e - 0.52) / 0.48);
       key.color.copy(keyNightCol);
       key.position.lerpVectors(keyMoonRisePos, keyNightPos, k);
       key.intensity = N.key.intensity * k;
+      sky.setLighting(e, key, 0.0);
     }
 
     // 3. Hemisphere, Sky Fill, Bounce & Environment IBL
@@ -668,6 +661,7 @@ function createLightingController(parts: {
         applyLightingAt(nightE, time);
 
         water.setTime(time);
+        sky.setTime(time);
         particles.setTime(time);
         river.update(time);
         arch.update(time, dt);

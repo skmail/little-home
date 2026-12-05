@@ -15,6 +15,10 @@ import gradeGrain from '../glsl/grade/grain.glsl?raw';
 import foliageTranslucency from '../glsl/foliage/translucency.glsl?raw';
 import waterSkyReflection from '../glsl/water/skyReflection.glsl?raw';
 import volumetricDensity from '../glsl/volumetric/density.glsl?raw';
+import skyLib from '../glsl/sky/lib.glsl?raw';
+import skyGradient from '../glsl/sky/gradient.glsl?raw';
+import skySun from '../glsl/sky/sun.glsl?raw';
+import skyClouds from '../glsl/sky/clouds.glsl?raw';
 
 export const glslChunks = area<string>()({
   'glsl.lensCoc': LENS_COC_GLSL,
@@ -54,4 +58,10 @@ export const glslChunks = area<string>()({
   // dims what is behind it) and `shaftDens` (sunlit air that scatters god rays). In scope: `wp`
   // (world position), `lit` (0 in the sun's shadow .. 1), `islandMask`, `uTime`, `fogWisp3D(p, t)`.
   'glsl.volumetric.density': volumetricDensity,
+  // The sky dome (sky.dome's main, src/scene/sky.ts), stage by stage. Each stage reads `dir` (the
+  // view ray, world space, unit), `pixelAngle` and the dome's uniforms, and changes `col` (linear).
+  'glsl.sky.lib': skyLib, // global scope: hash, value noise, an fbm that drops octaves finer than a pixel
+  'glsl.sky.gradient': skyGradient, // horizon -> zenith; sets col
+  'glsl.sky.sun': skySun, // the warm side of the sky, the disc's mask (disc)
+  'glsl.sky.clouds': skyClouds, // cumulus, drift, the disc behind them
 });

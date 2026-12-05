@@ -9,6 +9,7 @@ import { outlines } from './atlas/outline';
 import { pbrSets } from './atlas/pbr';
 import { addedPasses, lens, post } from './atlas/post';
 import { roof } from './atlas/roof';
+import { skyDome } from './atlas/sky';
 import { stone } from './atlas/stone';
 import { moss, surface } from './atlas/surface';
 import { table, tableShadow } from './atlas/table';
@@ -40,6 +41,7 @@ export type Atlas = typeof glslChunks &
   typeof trainTints &
   typeof trackPropTints &
   typeof lightRigs &
+  typeof skyDome &
   typeof duskLight &
   typeof nightLight &
   typeof shadowLook &

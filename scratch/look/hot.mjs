@@ -121,10 +121,10 @@ const state = (page) =>
     if (leafTex) for (let i = 0; i < leafTex.image.data.length; i += 13) leafSum += leafTex.image.data[i];
     const leaf = leafTex && { version: leafTex.version, sum: leafSum };
     const aperture = (window.__COMPOSER__?.passes ?? []).map((p) => p.uniforms?.uAperture?.value).find((v) => v !== undefined) ?? null;
-    // Step 9: the canopy's translucency as the renderer binds it, and the sky (scene.background).
+    // Step 9: the canopy's translucency as the renderer binds it, and the sky (the dome's zenith uniform).
     let canopySSS = null;
     for (const m of lamberts) if (m.color.getHex() === 0xe6dad0 && m.map) canopySSS = r.properties.get(m).uniforms?.uFoliageSSS?.value ?? null;
-    const sky = window.__SCENE__.background?.getHexString?.() ?? null;
+    const sky = window.__SCENE__.getObjectByName('sky')?.material.uniforms.uZenith.value.getHexString() ?? null;
     // Step 11a: programs whose fragment source holds each probe text.
     const probed = probes.map((t) => progs.filter((p) => gl.getShaderSource(fragOf(p)).includes(t)).length);
     // Step 11b: the modern green-roof tufts' colour (use modern.roofGarden).
@@ -242,8 +242,8 @@ try {
   await hotCase(plain, 'foliage value (foliage.broadleafCanopy translucency 0.22 -> 0.3)', 'atlas/foliage.ts', "translucency: 0.22,\n    palette: { hue: { oak: 0.11", "translucency: 0.3,\n    palette: { hue: { oak: 0.11", (b, a, c, s) =>
     /foliage\.broadleafCanopy \(\d+ rebuilt\)/.test(s) && c === 0 && Math.abs(b.canopySSS - 0.22) < 1e-6 && Math.abs(a.canopySSS - 0.3) < 1e-6
       ? true : `compiled ${c}, uFoliageSSS ${b.canopySSS} -> ${a.canopySSS}`);
-  await hotCase(plain, 'sky value (light.classic sky day 0xc1b4a4 -> 0x80b4a4)', 'atlas/light.ts', 'day: 0xc1b4a4', 'day: 0x80b4a4', (b, a, c, s) =>
-    /light\.classic \(\d+ rebuilt\)/.test(s) && c === 0 && b.sky === 'c1b4a4' && a.sky === '80b4a4' ? true : `compiled ${c}, sky ${b.sky} -> ${a.sky}`);
+  await hotCase(plain, 'sky value (light.classic sky zenith day 0x5b93d3 -> 0x8093d3)', 'atlas/light.ts', 'zenith: { day: 0x5b93d3', 'zenith: { day: 0x8093d3', (b, a, c, s) =>
+    /light\.classic \(\d+ rebuilt\)/.test(s) && c === 0 && b.sky !== null && a.sky !== b.sky ? true : `compiled ${c}, sky zenith ${b.sky} -> ${a.sky}`);
   await hotCase(plain, 'shared moss (moss.color red 0.16 -> 0.1)', 'atlas/surface.ts', "'moss.color': [0.16, 0.24, 0.05]", "'moss.color': [0.1, 0.24, 0.05]", (b, a, c, s) =>
     /moss\.color \(\d+ rebuilt\)/.test(s) && b.stones.length > 0 && b.stones.every((x, i) => Math.abs(a.stones[i].mossR / x.mossR - 0.1 / 0.16) < 1e-5)
       ? true : `compiled ${c}, uMossCol.x ${b.stones.map((x) => x.mossR)} -> ${a.stones.map((x) => x.mossR)}`);

@@ -2,16 +2,17 @@
 // look, exposure and the studio environment (IBL). Read once at build; the shadow-camera bounds,
 // the lanterns and the day/night animation stay in code and take their values from here.
 import { area } from '../layer';
+import type { SkyTone } from './sky';
 
 export type Vec3 = [number, number, number];
 
 export interface LightRig {
   /**
-   * The sky: one flat colour behind everything (scene.background, sRGB hex), blended day -> dusk ->
-   * night with the light. The walker sees it above the horizon and between the trees; the orbit
-   * camera sees the tabletop (table.top) and meets the sky only past the table's edge.
+   * The sky's gradient (src/scene/sky.ts, sky.dome): the colour straight up and at the horizon, for
+   * each time of day (display sRGB hex). The walker sees the whole dome; the orbit camera sees it
+   * past the table's edge. The horizon meets the far table (table.top), so it stays near its colour.
    */
-  sky: { day: number; dusk: number; night: number };
+  sky: { zenith: SkyTone; horizon: SkyTone };
   /** The sun: a directional light aimed at the origin, the only one that casts shadows. */
   key: { color: number; intensity: number; position: Vec3 };
   /** Sky and ground ambient. */
@@ -28,9 +29,8 @@ export interface LightRig {
 export const lightRigs = area<LightRig>()({
   'light.classic': {
     sky: {
-      day: 0xc1b4a4, // sRGB (193,180,164), sampled from the reference backdrop
-      dusk: 0x524250,
-      night: 0x0d1424,
+      zenith: { day: 0x5b93d3, dusk: 0x3a3f6c, night: 0x070c1a },
+      horizon: { day: 0xd0cdc2, dusk: 0xc98a64, night: 0x16203a },
     },
     key: { color: 0xffe9ce, intensity: 6.65, position: [16.6, 15.8, -4.4] },
     hemi: { sky: 0x8ab8e4, ground: 0x1e1b14, intensity: 0.26 },
@@ -40,6 +40,8 @@ export const lightRigs = area<LightRig>()({
   },
   'light.modern': {
     extends: 'light.classic',
+    // A cleaner, cooler blue over the concrete and glass.
+    sky: { zenith: { day: 0x5596d8 }, horizon: { day: 0xccd0cc } },
     key: { color: 0xffebd2, intensity: 6.1, position: [16.4, 15.4, -2.4] },
     hemi: { sky: 0x90bce4, ground: 0x1a1a14, intensity: 0.28 },
     fill: { color: 0x8db6e0, intensity: 0.39 },
@@ -48,6 +50,8 @@ export const lightRigs = area<LightRig>()({
   },
   'light.train': {
     extends: 'light.classic',
+    // A warmer haze low down, for the steam and the timber.
+    sky: { horizon: { day: 0xd4cab9 } },
     key: { intensity: 5.85, position: [16.4, 15.2, -2.6] },
     hemi: { sky: 0x8eb8e2, ground: 0x221d16, intensity: 0.28 },
     fill: { color: 0x8bb4de },

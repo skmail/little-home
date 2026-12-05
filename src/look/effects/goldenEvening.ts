@@ -15,12 +15,13 @@ const sun = { color: 0xffb474, intensity: 7.6, position: sunAt };
 const hemi = { sky: 0x8c8fb8, ground: 0x2a1d12, intensity: 0.3 };
 const fill = { color: 0x8a92c8, intensity: 0.3 };
 const bounce = { color: 0xffb27a, intensity: 0.36 };
+const eveningSky = { horizon: { day: 0xb08562 } };
 
 export default {
-  // The walker's sky: a warm haze, not the day beige (modern and train extend classic, so they take it too).
-  'light.classic': { key: sun, hemi, fill, bounce, sky: { day: 0xb08562 } },
-  'light.modern': { key: sun, hemi, fill, bounce },
-  'light.train': { key: sun, hemi, fill },
+  // The sky's horizon: a warm haze (each scene sets its own day horizon, so all three take it here).
+  'light.classic': { key: sun, hemi, fill, bounce, sky: eveningSky },
+  'light.modern': { key: sun, hemi, fill, bounce, sky: eveningSky },
+  'light.train': { key: sun, hemi, fill, sky: eveningSky },
   'light.environment': {
     zenith: [0.3, 0.36, 0.62],
     horizon: [1.25, 0.78, 0.46],

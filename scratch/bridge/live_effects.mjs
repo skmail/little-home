@@ -60,7 +60,7 @@ const state = (page) =>
         out.add(`${m.type} prog=${src(p.currentProgram)} ${vals.join(' ')} ${uv.join(' ')}`);
       }
     });
-    out.add(`sky=${window.__SCENE__.background?.getHexString?.()}`);
+    out.add(`sky=${window.__SCENE__.getObjectByName('sky')?.material.uniforms.uZenith.value.getHexString()}`);
     return [...out].sort();
   });
 // The state twice, 30 frames apart: a value that changes on its own (a pose, a flicker) is moving
