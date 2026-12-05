@@ -279,7 +279,7 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
               // disc's large triangles into streaks. The tier yields as a whole instead: the boughs
               // facing the walker swing aside round the trunk and dip. Each vertex turns about the
               // trunk by angles smooth round the ring, so the disc bends and never tears; where it
-              // parts it stretches at most 1.6x.
+              // parts it stretches at most 2x.
               // touch matches the ring's touch in foliageSprings.ts (its sound): the body is a segment
               // from 0.85 ahead of the walker back to its trail point; the ring is touched once that
               // segment reaches its rim, if the rim is level with the body.
@@ -306,12 +306,12 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
                 float h = 0.5 + 0.5 * cosD;
                 // The trunk side stays put; the outer boughs bend.
                 float bend = touch * smoothstep(0.15, 0.7, r / ringR);
-                // Swing aside: largest ~50 deg off the walker, zero facing it and behind the trunk.
-                // d(yaw)/d(angle) stays in -0.3..0.6: the disc never folds over itself.
-                float yaw = bend * 0.6 * uPushScale * sinD * h * h;
-                // Off the body vertically too: a rim below the torso dips, one above it lifts, so no
-                // tier sags into the walker's face.
-                float dip = bend * 0.3 * uPushScale * h * h * h * clamp((uPlayerPos.y - rimY) / 0.25, -1.0, 1.0);
+                // The boughs swing aside, left and right of the walker: up to ~30 deg, largest ~50 deg
+                // round the ring from the walker, zero facing it and behind the trunk.
+                // d(yaw)/d(angle) stays in -0.5..1: the disc never folds over itself.
+                float yaw = bend * 1.2 * uPushScale * sinD * h * h;
+                // A rim below the torso also dips a little under the body; none lifts or sags into view.
+                float dip = bend * 0.12 * uPushScale * h * h * h * clamp((uPlayerPos.y - rimY) / 0.25, 0.0, 1.0);
                 float cy = cos(yaw);
                 float sy = sin(yaw);
                 vec2 xz = vec2(relP.x * cy - relP.z * sy, relP.x * sy + relP.z * cy);
