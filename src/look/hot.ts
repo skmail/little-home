@@ -4,7 +4,7 @@
 // rebuilds only what read a changed one. Callers sit inside `if (import.meta.hot)`, so a build
 // drops this module.
 import { beginLookSwap, endLookSwap, look, setEffects, watchLook } from './layer';
-import { mossyRoofPbr, pbr, type PbrId } from './atlas/pbr';
+import { pbrSets, type PbrId } from './atlas/pbr';
 import { forgePbrSet, refillPBRSet, type RawPBRCollection } from '../scene/pbrMaterialForge';
 import { drawTexture, refillTexture, TEXTURE_PARTS, type ProceduralTextureSet } from '../scene/textures';
 
@@ -30,7 +30,7 @@ export function installLookHotSwap(hot: NonNullable<ImportMeta['hot']>): void {
 
 /** A changed texture generator or value runs the generator again here, on the main thread, into the live textures. */
 export function watchTextures(set: ProceduralTextureSet): void {
-  for (const id of [...Object.keys(pbr), ...Object.keys(mossyRoofPbr)] as PbrId[]) {
+  for (const id of Object.keys(pbrSets) as PbrId[]) {
     const pbrSet = set.pbr[id.slice('pbr.'.length) as keyof RawPBRCollection];
     watchLook(() => look(id), () => refillPBRSet(pbrSet, forgePbrSet(id)));
   }

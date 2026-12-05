@@ -5,20 +5,14 @@ import { duskLight, environmentLight, exposure, lamps, lightRigs, nightLight, sh
 import { matte } from './atlas/matte';
 import { lambertMetal, metal } from './atlas/metal';
 import { outlines } from './atlas/outline';
-import { mossyRoofPbr, pbr } from './atlas/pbr';
+import { pbrSets } from './atlas/pbr';
 import { addedPasses, lens, post } from './atlas/post';
 import { roof } from './atlas/roof';
 import { stone } from './atlas/stone';
 import { moss, surface } from './atlas/surface';
 import { table, tableShadow } from './atlas/table';
-import {
-  bladeDetailTexture,
-  fernFrondTexture,
-  foliageAtlasTexture,
-  leafClusterTexture,
-  paintedTextures,
-  rubbleTextures,
-} from './atlas/texture';
+import './atlas/texture';
+import type { TextureAtlas } from './atlas/texture';
 import { lambertUses, standardUses, trackPropTints, trainTints, triplanarUses } from './atlas/uses';
 import { lambertWood, wood } from './atlas/wood';
 import { water, waterBoil, waterCurtain, waterCutaway, waterSpray } from './atlas/water';
@@ -27,14 +21,8 @@ export type Atlas = typeof glslChunks &
   typeof post &
   typeof addedPasses &
   typeof lens &
-  typeof pbr &
-  typeof mossyRoofPbr &
-  typeof paintedTextures &
-  typeof rubbleTextures &
-  typeof leafClusterTexture &
-  typeof fernFrondTexture &
-  typeof bladeDetailTexture &
-  typeof foliageAtlasTexture &
+  typeof pbrSets &
+  TextureAtlas &
   typeof surface &
   typeof moss &
   typeof stone &

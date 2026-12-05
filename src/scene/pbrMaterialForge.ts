@@ -1,6 +1,14 @@
 import * as THREE from 'three';
 import { look } from '../look/layer';
-import type { MossyRoofLook, PbrId, PbrTexture } from '../look/atlas/pbr';
+import type {
+  MossyRoofLook,
+  NaturalStoneLook,
+  PbrId,
+  PbrTexture,
+  StoneFlagstoneLook,
+  StoneWallLook,
+  TimberBeamLook,
+} from '../look/atlas/pbr';
 
 /**
  * Procedural Substance-Grade Seamless PBR Material Forge (100% procedural, zero external assets!).
@@ -10,15 +18,13 @@ import type { MossyRoofLook, PbrId, PbrTexture } from '../look/atlas/pbr';
  *   - normal: Linear tangent-space normal map derived via Sobel gradient from the true composite heightfield
  *   - pack:   Linear ORM-style packed texture (R = roughness, G = cavity AO, B = normalized height)
  *
- * Four handcrafted procedural material sets matching realistic miniature/photogrammetry reference craft:
+ * Handcrafted procedural material sets matching realistic miniature/photogrammetry reference craft:
  *   1. stoneWall      — Irregular multi-size fractured medieval fieldstone & chinking rubble, cleavage facets,
  *                       branching cracks, mottled slate/limestone/ochre weathering, pale lichen & mossy joints
  *   2. stoneFlagstone — Ancient cracked medieval coping/paving limestone slabs with branching fissures,
  *                       spalled edges, porous mineral pitting & mossy earth seams
  *   3. mossyRoof      — Layered fibrous thatch/shingle base blanketed with shaggy velvety multi-tone moss,
  *                       tiny twigs, dry needles & deep shaded moss hollows
- *   4. agedWood       — Weathered dark oak planks with deep grain fibers, growth rings, knot whorls,
- *                       vertical weather splits, iron peg accents & creeping damp moss streaks
  */
 
 export interface RawPBRMaterialData {
@@ -33,7 +39,6 @@ export interface RawPBRCollection {
   stoneFlagstone: RawPBRMaterialData;
   naturalStone: RawPBRMaterialData;
   mossyRoof: RawPBRMaterialData;
-  agedWood: RawPBRMaterialData;
   timberBeam: RawPBRMaterialData;
 }
 
@@ -49,7 +54,6 @@ export interface ForgedPBRCollection {
   stoneFlagstone: PBRMaterialSet;
   naturalStone: PBRMaterialSet;
   mossyRoof: PBRMaterialSet;
-  agedWood: PBRMaterialSet;
   timberBeam: PBRMaterialSet;
   dispose: () => void;
 }
@@ -281,7 +285,7 @@ function carveWrappedCracks(
  * - Varied irregular stone courses with occasional double-height hero stones + wedged small chinking stones
  * - Fractured chiseled rock cleavage facets + branching cracks + spalled edges + white lichen + damp mossy joints
  */
-export function forgeStoneWall(S: number): RawPBRMaterialData {
+export function forgeStoneWall(S: number, p: StoneWallLook): RawPBRMaterialData {
   const albedo = new Uint8Array(S * S * 4);
   const pack = new Uint8Array(S * S * 4);
   const height = new Float32Array(S * S);
@@ -405,9 +409,9 @@ export function forgeStoneWall(S: number): RawPBRMaterialData {
       const macroVar = tileFbm(u0, v0, 4, 2, 2503);
       const baseTone = 0.21 + h1 * 0.25 + (h3 > 0.78 ? -0.095 : 0) + (h3 < 0.16 ? 0.07 : 0);
       const warmBias = (h2 - 0.45) * 0.13 + (macroVar - 0.5) * 0.08;
-      let sr = baseTone * (1.02 + warmBias);
-      let sg = baseTone * (1.00 + warmBias * 0.45);
-      let sb = baseTone * (0.94 - warmBias * 0.72);
+      let sr = baseTone * (p.stone[0] + warmBias * p.warm[0]);
+      let sg = baseTone * (p.stone[1] + warmBias * p.warm[1]);
+      let sb = baseTone * (p.stone[2] + warmBias * p.warm[2]);
 
       // Crisp cleavage lighting contrast + mineral speckles + dark pores
       const rockTex = 0.70 + cleavage * 0.38 + (rockFbm - 0.5) * 0.36 + (microPore - 0.5) * 0.24 + (fineGrit - 0.5) * 0.16;
@@ -418,17 +422,17 @@ export function forgeStoneWall(S: number): RawPBRMaterialData {
       // Crusty pale sage-ivory lichen flecks on rough stone shoulders
       const lichenN = tileFbm(u0, v0, 16, 2, 3001);
       const lichen = smooth(0.64, 0.79, lichenN + (microPore - 0.5) * 0.18) * stoneMask * smooth(0.35, 0.75, h1);
-      sr = sr * (1 - lichen * 0.48) + 0.54 * lichen * 0.48;
-      sg = sg * (1 - lichen * 0.48) + 0.55 * lichen * 0.48;
-      sb = sb * (1 - lichen * 0.48) + 0.46 * lichen * 0.48;
+      sr = sr * (1 - lichen * 0.48) + p.lichen[0] * lichen * 0.48;
+      sg = sg * (1 - lichen * 0.48) + p.lichen[1] * lichen * 0.48;
+      sb = sb * (1 - lichen * 0.48) + p.lichen[2] * lichen * 0.48;
 
       // Recessed dark earthy humus-lime mortar + patchy deep olive-emerald damp moss (NEVER bright lime grout!)
       const mossPatch = tileFbm(u0, v0, 8, 2, 3511);
       const mossTuft = tileRidged(u0, v0, 32, 2, 3701);
       const creviceMoss = smooth(0.46, 0.76, mossPatch + (1 - stoneMask) * 0.20 + crack * 0.16) * (1 - stoneMask * 0.78);
-      const mr = (0.135 + microPore * 0.075 + fineGrit * 0.04) * (1 - creviceMoss * 0.62) + (0.075 + mossTuft * 0.065) * creviceMoss * 0.62;
-      const mg = (0.128 + microPore * 0.070 + fineGrit * 0.04) * (1 - creviceMoss * 0.62) + (0.125 + mossTuft * 0.095) * creviceMoss * 0.62;
-      const mb = (0.112 + microPore * 0.060 + fineGrit * 0.03) * (1 - creviceMoss * 0.62) + (0.038 + mossTuft * 0.025) * creviceMoss * 0.62;
+      const mr = (p.mortar[0] + microPore * 0.075 + fineGrit * 0.04) * (1 - creviceMoss * 0.62) + (p.moss[0] + mossTuft * 0.065) * creviceMoss * 0.62;
+      const mg = (p.mortar[1] + microPore * 0.070 + fineGrit * 0.04) * (1 - creviceMoss * 0.62) + (p.moss[1] + mossTuft * 0.095) * creviceMoss * 0.62;
+      const mb = (p.mortar[2] + microPore * 0.060 + fineGrit * 0.03) * (1 - creviceMoss * 0.62) + (p.moss[2] + mossTuft * 0.025) * creviceMoss * 0.62;
 
       // Blend stone & mortar + darken branching fracture cracks naturally
       let r = mr + (sr - mr) * stoneMask;
@@ -466,7 +470,7 @@ export function forgeStoneWall(S: number): RawPBRMaterialData {
  * Matches the user's far-right `Stone Details` / `Stone rough details` panels!
  * Harmonized mineral palette with `stoneWall` so top & side stone faces fuse seamlessly!
  */
-export function forgeStoneFlagstone(S: number): RawPBRMaterialData {
+export function forgeStoneFlagstone(S: number, p: StoneFlagstoneLook): RawPBRMaterialData {
   const albedo = new Uint8Array(S * S * 4);
   const pack = new Uint8Array(S * S * 4);
   const height = new Float32Array(S * S);
@@ -562,9 +566,9 @@ export function forgeStoneFlagstone(S: number): RawPBRMaterialData {
       const macroVar = tileFbm(u0, v0, 4, 2, 2609);
       const baseTone = 0.24 + h1 * 0.20 + (h3 < 0.18 ? -0.065 : 0);
       const warm = (h2 - 0.44) * 0.12 + (macroVar - 0.5) * 0.08;
-      let sr = baseTone * (1.02 + warm);
-      let sg = baseTone * (1.00 + warm * 0.45);
-      let sb = baseTone * (0.93 - warm * 0.72);
+      let sr = baseTone * (p.stone[0] + warm * p.warm[0]);
+      let sg = baseTone * (p.stone[1] + warm * p.warm[1]);
+      let sb = baseTone * (p.stone[2] + warm * p.warm[2]);
 
       const texMul = 0.72 + cleavage * 0.34 + (rockFbm - 0.5) * 0.36 + (microPore - 0.5) * 0.26 + (fineGrit - 0.5) * 0.16;
       sr *= texMul; sg *= texMul; sb *= texMul;
@@ -573,9 +577,9 @@ export function forgeStoneFlagstone(S: number): RawPBRMaterialData {
       const mossPatch = tileFbm(u0, v0, 8, 2, 3607);
       const mossTuft = tileRidged(u0, v0, 32, 2, 3803);
       const jointMoss = smooth(0.44, 0.74, mossPatch + (1 - slabMask) * 0.24 + crack * 0.22);
-      const mr = (0.14 + microPore * 0.07) * (1 - jointMoss * 0.58) + (0.08 + mossTuft * 0.07) * jointMoss * 0.58;
-      const mg = (0.132 + microPore * 0.065) * (1 - jointMoss * 0.58) + (0.135 + mossTuft * 0.10) * jointMoss * 0.58;
-      const mb = (0.112 + microPore * 0.055) * (1 - jointMoss * 0.58) + (0.040 + mossTuft * 0.025) * jointMoss * 0.58;
+      const mr = (p.mortar[0] + microPore * 0.07) * (1 - jointMoss * 0.58) + (p.moss[0] + mossTuft * 0.07) * jointMoss * 0.58;
+      const mg = (p.mortar[1] + microPore * 0.065) * (1 - jointMoss * 0.58) + (p.moss[1] + mossTuft * 0.10) * jointMoss * 0.58;
+      const mb = (p.mortar[2] + microPore * 0.055) * (1 - jointMoss * 0.58) + (p.moss[2] + mossTuft * 0.025) * jointMoss * 0.58;
 
       let r = mr + (sr - mr) * slabMask;
       let g = mg + (sg - mg) * slabMask;
@@ -611,7 +615,7 @@ export function forgeStoneFlagstone(S: number): RawPBRMaterialData {
  * - Layered weathered thatch/shingle strands underneath thick billowy tufted velvet moss
  * - Deep emerald-shadow hollows, golden-olive sunlit moss ridges, tiny scattered dried twigs & needles!
  */
-export function forgeMossyRoof(S: number, { moss }: MossyRoofLook): RawPBRMaterialData {
+export function forgeMossyRoof(S: number, { straw, twig: twigTint, moss }: MossyRoofLook): RawPBRMaterialData {
   const albedo = new Uint8Array(S * S * 4);
   const pack = new Uint8Array(S * S * 4);
   const height = new Float32Array(S * S);
@@ -651,9 +655,9 @@ export function forgeMossyRoof(S: number, { moss }: MossyRoofLook): RawPBRMateri
 
       // Weathered dark thatch / timber-shingle base color
       const strawTone = (0.14 + strand1 * 0.14 + strand2 * 0.06) * (0.65 + 0.45 * courseStep);
-      const tr = strawTone * 1.18;
-      const tg = strawTone * 0.96;
-      const tb = strawTone * 0.58;
+      const tr = strawTone * straw[0];
+      const tg = strawTone * straw[1];
+      const tb = strawTone * straw[2];
 
       // Rich organic multi-tone woodland moss (deep dark emerald roots -> lush moss green -> golden-chartreuse sunlit crests!)
       const crest = clamp01(moundMoss * 0.45 + tuftRidged * 0.35 + velvetMicro * 0.20);
@@ -668,9 +672,9 @@ export function forgeMossyRoof(S: number, { moss }: MossyRoofLook): RawPBRMateri
       // Scattered tiny dried twigs / golden needles nestled in the moss!
       if (twig > 0.05) {
         const tw = clamp01(twig * 0.85);
-        r = r * (1 - tw) + 0.32 * tw;
-        g = g * (1 - tw) + 0.23 * tw;
-        b = b * (1 - tw) + 0.11 * tw;
+        r = r * (1 - tw) + twigTint[0] * tw;
+        g = g * (1 - tw) + twigTint[1] * tw;
+        b = b * (1 - tw) + twigTint[2] * tw;
       }
 
       const cavityAO = clamp01(0.32 + 0.68 * smooth(0.18, 0.84, hVal));
@@ -694,137 +698,12 @@ export function forgeMossyRoof(S: number, { moss }: MossyRoofLook): RawPBRMateri
 }
 
 /**
- * 4. WEATHERED OLD OAK PLANKS & MOSSY TIMBER (1024x1024 seamless Albedo + Normal + ORM-Pack)
- * Matches the user's `Old Wood` & `Timber` panels:
- * - Irregular hand-sawn oak planks with deep recessed board seams, strong cathedral grain fibers,
- *   vertical weather splits, dark wood knots, silvery aging, and creeping mossy damp streaks!
- */
-export function forgeAgedWood(S: number): RawPBRMaterialData {
-  const albedo = new Uint8Array(S * S * 4);
-  const pack = new Uint8Array(S * S * 4);
-  const height = new Float32Array(S * S);
-
-  const numPlanks = 7;
-  const plankBounds: number[] = [0];
-  let acc = 0;
-  const rawW = [0.145, 0.132, 0.158, 0.125, 0.152, 0.138, 0.150];
-  for (const w of rawW) { acc += w; plankBounds.push(acc); }
-
-  // Deterministic knot positions per plank: [plankIdx, knotU, knotV, knotR]
-  const knots: Array<[number, number, number, number]> = [];
-  for (let p = 0; p < numPlanks; p++) {
-    for (let k = 0; k < 2; k++) {
-      knots.push([
-        p,
-        0.25 + iHash2(p, k, 6101) * 0.50,
-        iHash2(p, k, 6113),
-        0.016 + iHash2(p, k, 6121) * 0.016,
-      ]);
-    }
-  }
-
-  for (let y = 0; y < S; y++) {
-    const v = y / S;
-    const rowOff = y * S;
-    for (let x = 0; x < S; x++) {
-      const u = x / S;
-
-      // Locate plank
-      let pIdx = 0;
-      while (pIdx < numPlanks - 1 && u >= plankBounds[pIdx + 1]) pIdx++;
-      const pX0 = plankBounds[pIdx], pX1 = plankBounds[pIdx + 1];
-      const pW = pX1 - pX0;
-      const lu = (u - pX0) / pW;
-
-      const pH1 = iHash2(pIdx, 3, 6203);
-      const pH2 = iHash2(pIdx, 9, 6211);
-
-      // Slightly irregular sawn plank edge seam
-      const seamJit = (tileNoise(u * 16, v * 16, 16, 6229) - 0.5) * 0.0025;
-      const distEdge = Math.min(u - pX0, pX1 - u) + seamJit;
-      const seamMask = smooth(0.0025, 0.0085, distEdge);
-      const bevel = smooth(0.004, 0.018, distEdge);
-
-      // Compute knot distortion around wood knots on this plank
-      let knotWarp = 0;
-      let knotDark = 0;
-      for (let k = pIdx * 2; k < pIdx * 2 + 2; k++) {
-        const [, ku, kv, kr] = knots[k];
-        const du = (lu - ku) * pW;
-        let dv = v - kv;
-        if (dv > 0.5) dv -= 1;
-        if (dv < -0.5) dv += 1;
-        const dist = Math.hypot(du * 1.4, dv * 0.55);
-        const infl = Math.exp(-(dist * dist) / (kr * kr * 2.5));
-        knotWarp += infl * 0.85;
-        knotDark = Math.max(knotDark, smooth(kr * 1.15, kr * 0.25, dist));
-      }
-
-      // Rich longitudinal wood fibers, cathedral growth rings & sharp vertical weather splits!
-      const vShift = ((v + pH1 * 0.73) % 1 + 1) % 1;
-      const uWarp = ((u + pH2 * 0.41) % 1 + 1) % 1;
-      const grainBroad = tileFbm(uWarp, vShift, 16, 2, 6301);
-      const ringPhase = (lu * 3.8 + grainBroad * 2.6 + knotWarp * 3.5) * Math.PI * 2;
-      const rings = 0.5 + 0.5 * Math.sin(ringPhase);
-      const fiberFine = tileNoise2(u * 128, v * 16, 128, 16, 6421);
-      const fiberMicro = tileNoise2(u * 256, v * 64, 256, 64, 6521);
-
-      // Deep narrow vertical drying splits/cracks running along the wood fibers
-      const splitField = tileRidged(uWarp, vShift, 32, 2, 6607);
-      const splitCrack = smooth(0.84, 0.96, splitField) * smooth(0.25, 0.65, tileFbm(uWarp, vShift, 8, 2, 6653));
-
-      const woodH = (0.58 + pH1 * 0.14) * (0.76 + 0.24 * bevel)
-        + (rings - 0.5) * 0.10 + (fiberFine - 0.5) * 0.14 + (fiberMicro - 0.5) * 0.06
-        - splitCrack * 0.36 - knotDark * 0.18;
-      const hVal = clamp01(woodH * seamMask + 0.10 * (1 - seamMask));
-      height[rowOff + x] = hVal;
-
-      // Rich aged chestnut / weathered dark oak palette (matching user's `Old Wood` panels!)
-      const plankTone = 0.74 + pH1 * 0.38;
-      const silvering = tileFbm(u, v, 8, 2, 6701) * 0.26;
-      const baseL = (0.19 + rings * 0.075 + grainBroad * 0.08 + (fiberFine - 0.5) * 0.08 + (fiberMicro - 0.5) * 0.04) * plankTone;
-      let r = baseL * (1.28 - silvering * 0.20);
-      let g = baseL * (0.94 - silvering * 0.05);
-      let b = baseL * (0.62 + silvering * 0.18);
-
-      // Darken knots, splits, and board seams
-      const darkMul = (1 - knotDark * 0.62) * (1 - splitCrack * 0.72) * (0.16 + 0.84 * seamMask);
-      r *= darkMul; g *= darkMul; b *= darkMul;
-
-      // Subtle weathered dark-chestnut shadow in recessed seams & splits (no green banding on horizontal beams/wheel/fence!)
-      const seamDamp = (1 - bevel) * 0.30 + splitCrack * 0.25;
-      const dampShade = 1.0 - seamDamp * 0.35;
-      r *= dampShade;
-      g *= dampShade;
-      b *= dampShade;
-
-      const cavityAO = clamp01((0.36 + 0.64 * seamMask) * (1 - splitCrack * 0.60) * (0.84 + 0.16 * bevel));
-      const rough = clamp01(0.76 + seamDamp * 0.12 + splitCrack * 0.16 + (0.5 - fiberFine) * 0.12);
-
-      const idx = (rowOff + x) * 4;
-      albedo[idx] = toSrgbByte(r * 1.46);
-      albedo[idx + 1] = toSrgbByte(g * 1.46);
-      albedo[idx + 2] = toSrgbByte(b * 1.46);
-      albedo[idx + 3] = 255;
-
-      pack[idx] = Math.round(rough * 255);
-      pack[idx + 1] = Math.round(cavityAO * 255);
-      pack[idx + 2] = Math.round(hVal * 255);
-      pack[idx + 3] = 255;
-    }
-  }
-
-  const normalBytes = buildNormalFromHeight(height, S, 3.0);
-  return { size: S, albedo, normal: normalBytes, pack };
-}
-
-/**
  * 5. DEEP-RELIEF WEATHERED ANTIQUE OAK TIMBER BEAM (512x512 seamless Albedo + Normal + ORM/Depth Pack)
  * ZERO vertical plank cut seams! Rugged rough-hewn longitudinal oak fibers, deep split-wood checks,
  * silvered weathered grain crests, dark umber crevices & high-contrast depth map (pack.b) for
  * real-time Parallax Occlusion Mapping on window frames, lintels, sills, mullions & sloped bargeboards.
  */
-export function forgeTimberBeam(S: number): RawPBRMaterialData {
+export function forgeTimberBeam(S: number, { tint, dust }: TimberBeamLook): RawPBRMaterialData {
   const albedo = new Uint8Array(S * S * 4);
   const pack = new Uint8Array(S * S * 4);
   const height = new Float32Array(S * S);
@@ -891,9 +770,9 @@ export function forgeTimberBeam(S: number): RawPBRMaterialData {
       // Rich warm weathered exterior cottage oak (soft driftwood-brown / warm umber matching user's reference photos!)
       const weatherDust = tileFbm(u, v, 4, 2, 7701);
       const baseL = 0.145 + rings * 0.032 + grainSoft * 0.034 + (fiberMed - 0.5) * 0.022 + (fiberFine - 0.5) * 0.014;
-      let r = baseL * (1.22 - weatherDust * 0.10);
-      let g = baseL * (0.98 - weatherDust * 0.04);
-      let b = baseL * (0.74 + weatherDust * 0.08);
+      let r = baseL * (tint[0] + weatherDust * dust[0]);
+      let g = baseL * (tint[1] + weatherDust * dust[1]);
+      let b = baseL * (tint[2] + weatherDust * dust[2]);
 
       // Gentle warm-brown crevice darkening inside sparse checks & subtle grain hollows
       const grooveShadow = smooth(0.24, 0.72, hVal);
@@ -927,7 +806,7 @@ export function forgeTimberBeam(S: number): RawPBRMaterialData {
  * lintels, sills & chiseled coping caps: natural sedimentary strata, fractured cleavage planes,
  * subtle branching hairline mineral fissures, pitted limestone pores & faint pale lichen flecks.
  */
-export function forgeNaturalStone(S: number): RawPBRMaterialData {
+export function forgeNaturalStone(S: number, p: NaturalStoneLook): RawPBRMaterialData {
   const albedo = new Uint8Array(S * S * 4);
   const pack = new Uint8Array(S * S * 4);
   const height = new Float32Array(S * S);
@@ -976,29 +855,29 @@ export function forgeNaturalStone(S: number): RawPBRMaterialData {
       // Natural weathered alpine granite & river fieldstone palette (cool slate shadows + warm mineral highlights!)
       const warmShift = (tileFbm(u0, v0, 4, 2, 2311) - 0.48) * 0.18;
       const baseTone = 0.26 + broadRock * 0.16 + (strata - 0.5) * 0.055;
-      let r = baseTone * (1.02 + warmShift);
-      let g = baseTone * (1.00 + warmShift * 0.48);
-      let b = baseTone * (0.95 - warmShift * 0.62);
+      let r = baseTone * (p.stone[0] + warmShift * p.warm[0]);
+      let g = baseTone * (p.stone[1] + warmShift * p.warm[1]);
+      let b = baseTone * (p.stone[2] + warmShift * p.warm[2]);
 
       // Crystalline quartz/biotite mineral flecks (fine sharp 256px grit, NEVER blurry polka dots!)
       const quartz = smooth(0.76, 0.94, crystalSpeck) * 0.18;
       const biotite = smooth(0.74, 0.94, 1 - crystalSpeck) * 0.22;
       const texMul = (0.72 + cleavage * 0.32 + sharpFacet * 0.16 + (medFracture - 0.5) * 0.26 + (microPore - 0.5) * 0.22 + (fineGrit - 0.5) * 0.16) * (1 - biotite);
-      r = r * texMul + quartz * 0.22;
-      g = g * texMul + quartz * 0.22;
-      b = b * texMul + quartz * 0.21;
+      r = r * texMul + quartz * p.quartz[0];
+      g = g * texMul + quartz * p.quartz[1];
+      b = b * texMul + quartz * p.quartz[2];
 
       // Subtle crustose silvery-sage & warm-ochre lichen patches on weathered dry stone ridges
       const lichenN = tileFbm(u0, v0, 8, 3, 2741) * tileFbm(u0, v0, 24, 2, 2897);
       const lichen = smooth(0.45, 0.68, lichenN) * 0.28;
-      r = r * (1 - lichen) + 0.42 * lichen;
-      g = g * (1 - lichen) + 0.44 * lichen;
-      b = b * (1 - lichen) + 0.37 * lichen;
+      r = r * (1 - lichen) + p.lichen[0] * lichen;
+      g = g * (1 - lichen) + p.lichen[1] * lichen;
+      b = b * (1 - lichen) + p.lichen[2] * lichen;
 
       // Deepen hairline mineral cracks & crevices with dark earthy shadow
-      r = r * (1 - crack * 0.62) + 0.080 * crack * 0.32;
-      g = g * (1 - crack * 0.62) + 0.078 * crack * 0.32;
-      b = b * (1 - crack * 0.62) + 0.068 * crack * 0.32;
+      r = r * (1 - crack * 0.62) + p.crack[0] * crack * 0.32;
+      g = g * (1 - crack * 0.62) + p.crack[1] * crack * 0.32;
+      b = b * (1 - crack * 0.62) + p.crack[2] * crack * 0.32;
 
       const cavityAO = clamp01((0.60 + 0.40 * cleavage) * (0.78 + 0.22 * sharpFacet) * (0.82 + 0.18 * microPore) * (1 - crack * 0.64));
       const rough = clamp01(0.76 + (0.5 - microPore) * 0.18 + crack * 0.16 + lichen * 0.12 - quartz * 0.24);
@@ -1026,8 +905,8 @@ export function forgePbrSet(id: PbrId): RawPBRMaterialData {
   return t.generator(t.size, t.params);
 }
 
-/** The PBR sets in two halves that can run in separate workers (stone ~280 ms, wood ~210 ms, measured
- * 2026-12-04). Progress counts the six forges of the whole collection. */
+/** The PBR sets in two halves that can run in separate workers (stone ~280 ms; wood ~210 ms measured
+ * 2026-12-04 with an unread third set, since removed). Progress counts the five forges of the whole collection. */
 export type PBRHalf = 'stone' | 'wood';
 
 export function forgeProceduralPBRHalfRaw(
@@ -1035,23 +914,21 @@ export function forgeProceduralPBRHalfRaw(
   onStep?: (completed: number, total: number, label: string) => void
 ): Partial<RawPBRCollection> {
   if (half === 'stone') {
-    onStep?.(0, 6, 'Forging fieldstone PBR…');
+    onStep?.(0, 5, 'Forging fieldstone PBR…');
     const stoneWall = forgePbrSet('pbr.stoneWall');
-    onStep?.(1, 6, 'Forging limestone flagstones…');
+    onStep?.(1, 5, 'Forging limestone flagstones…');
     const stoneFlagstone = forgePbrSet('pbr.stoneFlagstone');
-    onStep?.(2, 6, 'Forging weathered rock…');
+    onStep?.(2, 5, 'Forging weathered rock…');
     const naturalStone = forgePbrSet('pbr.naturalStone');
-    onStep?.(3, 6, 'Forging mossy thatch roof…');
+    onStep?.(3, 5, 'Forging mossy thatch roof…');
     return { stoneWall, stoneFlagstone, naturalStone };
   }
-  onStep?.(3, 6, 'Forging mossy thatch roof…');
+  onStep?.(3, 5, 'Forging mossy thatch roof…');
   const mossyRoof = forgePbrSet('pbr.mossyRoof');
-  onStep?.(4, 6, 'Forging aged oak planks…');
-  const agedWood = forgePbrSet('pbr.agedWood');
-  onStep?.(5, 6, 'Forging rough-hewn timber…');
+  onStep?.(4, 5, 'Forging rough-hewn timber…');
   const timberBeam = forgePbrSet('pbr.timberBeam');
-  onStep?.(6, 6, 'PBR materials ready');
-  return { mossyRoof, agedWood, timberBeam };
+  onStep?.(5, 5, 'PBR materials ready');
+  return { mossyRoof, timberBeam };
 }
 
 export function forgeProceduralPBRRaw(
@@ -1064,7 +941,7 @@ export function forgeProceduralPBRRaw(
 }
 
 export function collectPBRTransferables(raw: Partial<RawPBRCollection>): Transferable[] {
-  const sets = [raw.stoneWall, raw.stoneFlagstone, raw.naturalStone, raw.mossyRoof, raw.agedWood, raw.timberBeam];
+  const sets = [raw.stoneWall, raw.stoneFlagstone, raw.naturalStone, raw.mossyRoof, raw.timberBeam];
   const out: Transferable[] = [];
   for (const s of sets) {
     if (s) out.push(s.albedo.buffer, s.normal.buffer, s.pack.buffer);
@@ -1077,7 +954,6 @@ export function hydrateProceduralPBRMaterials(raw: RawPBRCollection, maxAniso = 
   const stoneFlagstone = hydratePBRSet(raw.stoneFlagstone, maxAniso);
   const naturalStone = hydratePBRSet(raw.naturalStone, maxAniso);
   const mossyRoof = hydratePBRSet(raw.mossyRoof, maxAniso);
-  const agedWood = hydratePBRSet(raw.agedWood, maxAniso);
   const timberBeam = hydratePBRSet(raw.timberBeam, maxAniso);
 
   return {
@@ -1085,14 +961,12 @@ export function hydrateProceduralPBRMaterials(raw: RawPBRCollection, maxAniso = 
     stoneFlagstone,
     naturalStone,
     mossyRoof,
-    agedWood,
     timberBeam,
     dispose: () => {
       stoneWall.dispose();
       stoneFlagstone.dispose();
       naturalStone.dispose();
       mossyRoof.dispose();
-      agedWood.dispose();
       timberBeam.dispose();
     },
   };

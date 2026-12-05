@@ -37,21 +37,147 @@ export interface ProceduralTexture<P> {
 /** A texture whose look is all in its generator: wrap the generator to change it. */
 type Fixed = Record<string, never>;
 
-export const paintedTextures = area<ProceduralTexture<Fixed>>()({
-  'texture.plateGlaze': { generator: drawPlateGlaze, params: {} }, // the stoneware plate's glaze
-  'texture.slateShingle': { generator: drawSlateShingles, params: {} }, // slate shingles with moss tufts (+ bump)
-  'texture.oakPlank': { generator: drawOakPlanks, params: {} }, // weathered oak planks, algae patina (+ bump)
-  'texture.beamWood': { generator: drawBeamWood, params: {} }, // seamless beam grain along U (+ bump)
-  'texture.limestoneBlock': { generator: drawLimestoneBlock, params: {} }, // dressed limestone blocks (+ bump)
-  'texture.soilSection': { generator: drawSoilSection, params: {} }, // soil and roots in cross-section (+ bump)
-  'texture.terrainDetail': { generator: drawTerrainDetail, params: {} }, // pebbles, soil grain, turf crevices
-  'texture.cliffRock': { generator: drawCliffRock, params: {} }, // stratified cliff rock (+ bump)
-  'texture.pineBough': { generator: drawPineBough, params: {} }, // feathery pine bough
-  'texture.spruceWhorl': { generator: drawSpruceWhorl, params: {} }, // spruce whorl from above, 1024 px
+const paintedTextures = area<ProceduralTexture<Fixed>>()({
   'texture.flowerPetal': { generator: drawFlowerPetals, params: {} }, // petal, pollen disc, floret atlas
   'texture.mushroom': { generator: drawMushrooms, params: {} }, // toadstool cap, gills, stalk atlas
-  'texture.smokePuff': { generator: drawSmokePuff, params: {} }, // soft smoke sprite
 });
+
+// Below, a `tint` or `silver` of a wood multiplies the wood's grey tone per channel (1 = no change);
+// an offset row (`tint` of a stone, `core`, `needle`) adds to the grey tone per channel. A `warm`,
+// `silver` or `fresh` row is what one unit of that noise adds (signed).
+
+/** The stoneware plate's glaze. */
+export interface PlateGlazeLook {
+  /** The clean glaze, and what full wear adds to it (signed). */
+  glaze: RGB;
+  worn: RGB;
+}
+
+/** Slate shingles with moss tufts. */
+export interface SlateShingleLook {
+  /** Offset on the slate's grey tone, and what each shingle's warm drift adds. */
+  tint: RGB;
+  warm: RGB;
+  /** The moss over the courses (its darkest). */
+  moss: RGB;
+}
+
+/** Weathered oak planks with an algae patina. */
+export interface OakPlankLook {
+  /** Wood tint, and what the silvering adds to it (times 0..0.26). */
+  tint: RGB;
+  silver: RGB;
+  /** The algae in the board seams (its darkest). */
+  algae: RGB;
+}
+
+/** Seamless beam grain along U. */
+export interface BeamWoodLook {
+  /** Wood tint, and what the silvering adds to it (times 0..0.24). */
+  tint: RGB;
+  silver: RGB;
+}
+
+/** Dressed limestone blocks. */
+export interface LimestoneBlockLook {
+  /** Offset on the stone's grey tone, and what the warm drift adds. */
+  tint: RGB;
+  warm: RGB;
+  /** The algae specks in the pores. */
+  algae: RGB;
+}
+
+/** Soil and roots in cross-section. */
+export interface SoilSectionLook {
+  /** The soil, the pale pebbles and the moss along the top (each its darkest). */
+  soil: RGB;
+  pebble: RGB;
+  moss: RGB;
+}
+
+/** Terrain micro-detail (it multiplies the ground colour). */
+export interface TerrainDetailLook {
+  /** Offset on the detail's grey tone. */
+  tint: RGB;
+}
+
+/** Stratified cliff rock. */
+export interface CliffRockLook {
+  /** Offset on the rock's grey tone. */
+  tint: RGB;
+  /** The lichen flecks. */
+  lichen: RGB;
+}
+
+/** The pine bough sprite. */
+export interface PineBoughLook {
+  /** Offsets on the grey tone: the dark core needles and the bough needles. */
+  core: RGB;
+  needle: RGB;
+}
+
+/** The spruce whorl from above. */
+export interface SpruceWhorlLook {
+  /** Offsets on the grey tone: the shaded underlay needles and the sunlit needles. */
+  underlay: RGB;
+  needle: RGB;
+  /** What fresh growth at the bough tips adds to the needles. */
+  fresh: RGB;
+  /** The woody twig core. */
+  twig: RGB;
+}
+
+/** The soft smoke sprite (its alpha is the puff). */
+export interface SmokePuffLook {
+  smoke: RGB;
+}
+
+const lookTextures = {
+  ...area<ProceduralTexture<PlateGlazeLook>>()({
+    'texture.plateGlaze': { generator: drawPlateGlaze, params: { glaze: [236, 236, 237], worn: [-102, -108, -116] } },
+  }),
+  ...area<ProceduralTexture<SlateShingleLook>>()({
+    // Slate shingles with moss tufts (+ bump).
+    'texture.slateShingle': { generator: drawSlateShingles, params: { tint: [8, 6, -8], warm: [1, 0.6, 0], moss: [88, 98, 26] } },
+  }),
+  ...area<ProceduralTexture<OakPlankLook>>()({
+    // Weathered oak planks, algae patina (+ bump).
+    'texture.oakPlank': { generator: drawOakPlanks, params: { tint: [1.06, 0.9, 0.7], silver: [-0.1, -0.02, 0.12], algae: [78, 92, 46] } },
+  }),
+  ...area<ProceduralTexture<BeamWoodLook>>()({
+    // Seamless beam grain along U (+ bump).
+    'texture.beamWood': { generator: drawBeamWood, params: { tint: [1.06, 0.91, 0.72], silver: [-0.09, -0.02, 0.11] } },
+  }),
+  ...area<ProceduralTexture<LimestoneBlockLook>>()({
+    // Dressed limestone blocks (+ bump).
+    'texture.limestoneBlock': { generator: drawLimestoneBlock, params: { tint: [4, 2, -6], warm: [1, 0.5, -0.6], algae: [76, 96, 42] } },
+  }),
+  ...area<ProceduralTexture<SoilSectionLook>>()({
+    // Soil and roots in cross-section (+ bump).
+    'texture.soilSection': { generator: drawSoilSection, params: { soil: [74, 62, 42], pebble: [128, 122, 104], moss: [52, 72, 18] } },
+  }),
+  ...area<ProceduralTexture<TerrainDetailLook>>()({
+    // Pebbles, soil grain, turf crevices.
+    'texture.terrainDetail': { generator: drawTerrainDetail, params: { tint: [0, 3, -6] } },
+  }),
+  ...area<ProceduralTexture<CliffRockLook>>()({
+    // Stratified cliff rock (+ bump).
+    'texture.cliffRock': { generator: drawCliffRock, params: { tint: [8, 4, -6], lichen: [128, 136, 98] } },
+  }),
+  ...area<ProceduralTexture<PineBoughLook>>()({
+    'texture.pineBough': { generator: drawPineBough, params: { core: [-8, 10, -12], needle: [-10, 12, -16] } },
+  }),
+  ...area<ProceduralTexture<SpruceWhorlLook>>()({
+    // Spruce whorl from above, 1024 px.
+    'texture.spruceWhorl': {
+      generator: drawSpruceWhorl,
+      params: { underlay: [-8, 6, -12], needle: [-10, 14, -18], fresh: [24, 18, -38], twig: [64, 46, 30] },
+    },
+  }),
+  ...area<ProceduralTexture<SmokePuffLook>>()({
+    'texture.smokePuff': { generator: drawSmokePuff, params: { smoke: [242, 243, 242] } },
+  }),
+};
 
 /** Rubble masonry. `seed` and `rows` are the pattern; the rest is its look. */
 export interface RubbleStoneLook {
@@ -64,7 +190,7 @@ export interface RubbleStoneLook {
   mortarLuma: number;
 }
 
-export const rubbleTextures = area<ProceduralTexture<RubbleStoneLook>>()({
+const rubbleTextures = area<ProceduralTexture<RubbleStoneLook>>()({
   // Cottage and chimney fieldstone, 20 courses.
   'texture.fieldstone': { generator: drawRubbleStone, params: { seed: 4242, rows: 20, brightness: 168, warmShift: 12, mortarLuma: 74 } },
   // Castle and bridge stone, 18 courses, darker and cooler.
@@ -80,7 +206,7 @@ export interface LeafClusterLook {
   sheen: RGB;
 }
 
-export const leafClusterTexture = area<ProceduralTexture<LeafClusterLook>>()({
+const leafClusterTexture = area<ProceduralTexture<LeafClusterLook>>()({
   'texture.leafCluster': { generator: drawLeafCluster, params: { shade: [38, 56, 20], sun: [154, 190, 78], sheen: [235, 245, 165] } },
 });
 
@@ -93,7 +219,7 @@ export interface FernFrondLook {
   fresh: RGB;
 }
 
-export const fernFrondTexture = area<ProceduralTexture<FernFrondLook>>()({
+const fernFrondTexture = area<ProceduralTexture<FernFrondLook>>()({
   'texture.fernFrond': {
     generator: drawFernFrond,
     params: { stem: [[54, 62, 26], [96, 132, 42], [158, 198, 64]], old: [68, 112, 32], fresh: [142, 190, 56] },
@@ -106,7 +232,7 @@ export interface BladeDetailLook {
   blade: [RGB, RGB, RGB];
 }
 
-export const bladeDetailTexture = area<ProceduralTexture<BladeDetailLook>>()({
+const bladeDetailTexture = area<ProceduralTexture<BladeDetailLook>>()({
   'texture.bladeDetail': { generator: drawBladeDetail, params: { blade: [[196, 206, 184], [228, 236, 214], [252, 255, 236]] } },
 });
 
@@ -122,7 +248,7 @@ export interface FoliageAtlasLook {
   twig: RGB;
 }
 
-export const foliageAtlasTexture = area<ProceduralTexture<FoliageAtlasLook>>()({
+const foliageAtlasTexture = area<ProceduralTexture<FoliageAtlasLook>>()({
   'texture.foliageAtlas': {
     generator: drawFoliageAtlas,
     params: {
@@ -134,10 +260,13 @@ export const foliageAtlasTexture = area<ProceduralTexture<FoliageAtlasLook>>()({
   },
 });
 
-export type TextureId =
-  | keyof typeof paintedTextures
-  | keyof typeof rubbleTextures
-  | keyof typeof leafClusterTexture
-  | keyof typeof fernFrondTexture
-  | keyof typeof bladeDetailTexture
-  | keyof typeof foliageAtlasTexture;
+/** Every canvas texture entry (the atlas type). */
+export type TextureAtlas = typeof paintedTextures &
+  typeof lookTextures &
+  typeof rubbleTextures &
+  typeof leafClusterTexture &
+  typeof fernFrondTexture &
+  typeof bladeDetailTexture &
+  typeof foliageAtlasTexture;
+
+export type TextureId = keyof TextureAtlas;

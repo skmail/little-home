@@ -2,12 +2,23 @@ import * as THREE from 'three';
 import { fbm2D, mulberry32, ridged2D } from './noise';
 import { look } from '../look/layer';
 import type {
+  BeamWoodLook,
   BladeDetailLook,
+  CliffRockLook,
   FernFrondLook,
   FoliageAtlasLook,
   LeafClusterLook,
+  LimestoneBlockLook,
+  OakPlankLook,
+  PineBoughLook,
+  PlateGlazeLook,
   ProceduralTexture,
   RubbleStoneLook,
+  SlateShingleLook,
+  SmokePuffLook,
+  SoilSectionLook,
+  SpruceWhorlLook,
+  TerrainDetailLook,
   TextureId,
 } from '../look/atlas/texture';
 import {
@@ -298,7 +309,7 @@ export function generateProceduralTexturesRaw(
 
 /** 1. Ceramic stoneware plate: off-white glaze with grey kiln smudges, fine veins and specks.
  * No shading is baked in; the light rig shades the rim. */
-export function drawPlateGlaze(): TextureMaps {
+export function drawPlateGlaze({ glaze, worn }: PlateGlazeLook): TextureMaps {
   const [plateC, plateCtx] = makeCanvas(512, 512);
   {
     const img = plateCtx.createImageData(512, 512);
@@ -320,9 +331,9 @@ export function drawPlateGlaze(): TextureMaps {
 
         // Warm-taupe ceramic kiln glaze patina (matches handcrafted stoneware rim in reference!)
         const idx = (y * 512 + x) * 4;
-        img.data[idx] = Math.max(0, Math.min(255, 236 - wear * 102 + (swirl - 0.5) * 18));
-        img.data[idx + 1] = Math.max(0, Math.min(255, 236 - wear * 108 + (swirl - 0.5) * 16));
-        img.data[idx + 2] = Math.max(0, Math.min(255, 237 - wear * 116 + (swirl - 0.5) * 15));
+        img.data[idx] = Math.max(0, Math.min(255, glaze[0] + wear * worn[0] + (swirl - 0.5) * 18));
+        img.data[idx + 1] = Math.max(0, Math.min(255, glaze[1] + wear * worn[1] + (swirl - 0.5) * 16));
+        img.data[idx + 2] = Math.max(0, Math.min(255, glaze[2] + wear * worn[2] + (swirl - 0.5) * 15));
         img.data[idx + 3] = 255;
       }
     }
@@ -484,7 +495,7 @@ export function drawRubbleStone(p: RubbleStoneLook): TextureMaps {
 }
 
 /** 3. Detailed Overlapping Weathered Slate Roof Shingles + Fibrous Moss Tufts (no blurry Perlin clouds!) */
-export function drawSlateShingles(): TextureMaps {
+export function drawSlateShingles({ tint, warm, moss }: SlateShingleLook): TextureMaps {
   const [roofC, roofCtx] = makeCanvas(512, 512);
   const [roofBC, roofBCtx] = makeCanvas(512, 512);
   {
@@ -525,9 +536,9 @@ export function drawSlateShingles(): TextureMaps {
         // Shingle slate/cedar weathered base color
         const sTone = 52 + h1 * 34 + (grain - 0.5) * 26;
         const sWarm = (h2 - 0.4) * 18;
-        const baseR = (sTone + sWarm + 8) * underLipAO * seamAO;
-        const baseG = (sTone + sWarm * 0.6 + 6) * underLipAO * seamAO;
-        const baseB = (sTone - 8) * underLipAO * seamAO;
+        const baseR = (sTone + sWarm * warm[0] + tint[0]) * underLipAO * seamAO;
+        const baseG = (sTone + sWarm * warm[1] + tint[1]) * underLipAO * seamAO;
+        const baseB = (sTone + sWarm * warm[2] + tint[2]) * underLipAO * seamAO;
 
         // Fibrous clumped velvety golden-olive moss growing organically over shingle courses & seams!
         const mossPatch = fbm2D(u * 5.5 + 1.7, v * 5.5 - 0.9, 4, 606);
@@ -536,9 +547,9 @@ export function drawSlateShingles(): TextureMaps {
         const seamMossBoost = (1 - underLipAO) * 0.35 + (1 - seamAO) * 0.25;
         const mossAmt = Math.max(0, Math.min(1, (mossPatch * 0.78 + mossFiber * 0.34 + seamMossBoost - 0.36) * 2.5));
 
-        const mR = 88 + mossFiber * 64 + mossMicro * 36 + (h2 - 0.5) * 18;
-        const mG = 98 + mossFiber * 58 + mossMicro * 32;
-        const mB = 26 + mossFiber * 22 + mossMicro * 14;
+        const mR = moss[0] + mossFiber * 64 + mossMicro * 36 + (h2 - 0.5) * 18;
+        const mG = moss[1] + mossFiber * 58 + mossMicro * 32;
+        const mB = moss[2] + mossFiber * 22 + mossMicro * 14;
 
         const r = baseR * (1 - mossAmt) + mR * mossAmt;
         const g = baseG * (1 - mossAmt) + mG * mossAmt;
@@ -570,7 +581,7 @@ export function drawSlateShingles(): TextureMaps {
 }
 
 /** 4. High-Detail Weathered Oak Timber Planks + Damp Green Algae/Moss Patina (color + bump!) */
-export function drawOakPlanks(): TextureMaps {
+export function drawOakPlanks({ tint, silver, algae }: OakPlankLook): TextureMaps {
   const [woodC, woodCtx] = makeCanvas(512, 512);
   const [woodBC, woodBCtx] = makeCanvas(512, 512);
   {
@@ -602,9 +613,9 @@ export function drawOakPlanks(): TextureMaps {
 
         // Warm sunlit weathered driftwood / honey-cedar oak (matches natural miniature wood reference — NOT dark brown/neon green!)
         const base = (114 + grain * 52 + ring * 18 + (fine - 0.5) * 20) * seamAO * plankTone * weather * splitDark;
-        let r = base * (1.06 - silvering * 0.10);
-        let g = base * (0.90 - silvering * 0.02);
-        let b = base * (0.70 + silvering * 0.12);
+        let r = base * (tint[0] + silvering * silver[0]);
+        let g = base * (tint[1] + silvering * silver[1]);
+        let b = base * (tint[2] + silvering * silver[2]);
 
         // Very subtle dusty sage-olive damp weathering tucked naturally inside board seams & shaded wood grain
         const angV = v * Math.PI * 2;
@@ -613,9 +624,9 @@ export function drawOakPlanks(): TextureMaps {
         const algaeStreak = fbm2D(u * 24.0, vy2 * 1.4 - vy1 * 1.1 + 4.2, 3, 887);
         const seamDamp = (1.0 - seamAO) * 0.42;
         const algaeMask = Math.max(0, Math.min(0.38, (algaeNoise * 0.65 + algaeStreak * 0.25 + seamDamp - 0.62) * 1.85));
-        const algR = 78 + algaeStreak * 28;
-        const algG = 92 + algaeNoise * 30;
-        const algB = 46 + algaeStreak * 14;
+        const algR = algae[0] + algaeStreak * 28;
+        const algG = algae[1] + algaeNoise * 30;
+        const algB = algae[2] + algaeStreak * 14;
         r = r * (1 - algaeMask) + algR * algaeMask;
         g = g * (1 - algaeMask) + algG * algaeMask;
         b = b * (1 - algaeMask) + algB * algaeMask;
@@ -646,7 +657,7 @@ export function drawOakPlanks(): TextureMaps {
 }
 
 /** 4a. Continuous Solid Timber Beam Wood (horizontal fibers along U, ZERO plank seams -> bargeboards, lintels, beams!) */
-export function drawBeamWood(): TextureMaps {
+export function drawBeamWood({ tint, silver: silverShift }: BeamWoodLook): TextureMaps {
   const [beamC, beamCtx] = makeCanvas(256, 256);
   const [beamBC, beamBCtx] = makeCanvas(256, 256);
   {
@@ -669,9 +680,9 @@ export function drawBeamWood(): TextureMaps {
         const silver = fbm2D(Math.sin(au) * 1.3 + 2.1, Math.cos(av) * 1.8 - 1.5, 3, 947) * 0.24;
 
         const base = (122 + grain * 46 + ring * 16 + (fine - 0.5) * 18) * weather * splitDark;
-        const r = base * (1.06 - silver * 0.09);
-        const g = base * (0.91 - silver * 0.02);
-        const b = base * (0.72 + silver * 0.11);
+        const r = base * (tint[0] + silver * silverShift[0]);
+        const g = base * (tint[1] + silver * silverShift[1]);
+        const b = base * (tint[2] + silver * silverShift[2]);
 
         const idx = (y * S + x) * 4;
         img.data[idx] = Math.max(12, Math.min(255, r));
@@ -699,7 +710,7 @@ export function drawBeamWood(): TextureMaps {
 }
 
 /** 4b. Fine-Grained Dressed Weathered Limestone Surface (specifically for individual 3D stone blocks — NO black cliff-crack blotches!) */
-export function drawLimestoneBlock(): TextureMaps {
+export function drawLimestoneBlock({ tint, warm: warmShift, algae }: LimestoneBlockLook): TextureMaps {
   const [lsC, lsCtx] = makeCanvas(512, 512);
   const [lsBC, lsBCtx] = makeCanvas(512, 512);
   {
@@ -720,16 +731,16 @@ export function drawLimestoneBlock(): TextureMaps {
         // Pale warm limestone/sandstone mineral body (155..220 range -> crisp sunlit stone, NOT dark blotchy camo!)
         const lum = (168 + (broad - 0.5) * 44 + (grain - 0.5) * 32 + (pores - 0.5) * 20 + (chisel - 0.5) * 14) * crackMul;
         const warm = (fbm2D(u * 9.0 + 3.2, v * 9.0 - 1.7, 3, 2029) - 0.45) * 16;
-        let r = lum + warm + 4;
-        let g = lum + warm * 0.5 + 2;
-        let b = lum - warm * 0.6 - 6;
+        let r = lum + warm * warmShift[0] + tint[0];
+        let g = lum + warm * warmShift[1] + tint[1];
+        let b = lum + warm * warmShift[2] + tint[2];
 
         // Subtle damp lichen & fine green algae specks clinging in stone pores!
         const alg = Math.max(0, fbm2D(u * 8.5 + 4.1, v * 8.5 + 2.3, 3, 2053) - 0.60) * 2.1;
         const algK = Math.min(0.45, alg * 0.48);
-        r = r * (1 - algK) + 76 * algK;
-        g = g * (1 - algK) + 96 * algK;
-        b = b * (1 - algK) + 42 * algK;
+        r = r * (1 - algK) + algae[0] * algK;
+        g = g * (1 - algK) + algae[1] * algK;
+        b = b * (1 - algK) + algae[2] * algK;
 
         const i = (y * S + x) * 4;
         img.data[i] = Math.max(36, Math.min(246, r));
@@ -754,7 +765,7 @@ export function drawLimestoneBlock(): TextureMaps {
 }
 
 /** 5. High-Frequency Craggy Soil & Roots Cutout Cross-Section (color + bump -> lifts soil Gx from 3.1 to >6.5!) */
-export function drawSoilSection(): TextureMaps {
+export function drawSoilSection({ soil, pebble, moss }: SoilSectionLook): TextureMaps {
   const [soilC, soilCtx] = makeCanvas(512, 256);
   const [soilBC, soilBCtx] = makeCanvas(512, 256);
   {
@@ -772,18 +783,18 @@ export function drawSoilSection(): TextureMaps {
 
         // Natural earthy dark-umber/peaty soil cross-section (NOT reddish!) with embedded pale limestone pebbles & roots
         const isPebble = pebbles > 0.78 && v > 0.14;
-        let r = (74 + n1 * 62 + root * 58 + (pebbles - 0.5) * 34) * crevice * (1.02 - v * 0.36);
-        let g = (62 + n1 * 52 + root * 48 + (pebbles - 0.5) * 28) * crevice * (1.02 - v * 0.38);
-        let b = (42 + n1 * 36 + root * 32 + (pebbles - 0.5) * 20) * crevice * (1.02 - v * 0.38);
+        let r = (soil[0] + n1 * 62 + root * 58 + (pebbles - 0.5) * 34) * crevice * (1.02 - v * 0.36);
+        let g = (soil[1] + n1 * 52 + root * 48 + (pebbles - 0.5) * 28) * crevice * (1.02 - v * 0.38);
+        let b = (soil[2] + n1 * 36 + root * 32 + (pebbles - 0.5) * 20) * crevice * (1.02 - v * 0.38);
         if (isPebble) {
-          r = 128 + n1 * 36;
-          g = 122 + n1 * 34;
-          b = 104 + n1 * 28;
+          r = pebble[0] + n1 * 36;
+          g = pebble[1] + n1 * 34;
+          b = pebble[2] + n1 * 28;
         }
 
-        r = r * (1 - mossTop) + (52 + n1 * 54) * mossTop;
-        g = g * (1 - mossTop) + (72 + n1 * 56) * mossTop;
-        b = b * (1 - mossTop) + (18 + n1 * 18) * mossTop;
+        r = r * (1 - mossTop) + (moss[0] + n1 * 54) * mossTop;
+        g = g * (1 - mossTop) + (moss[1] + n1 * 56) * mossTop;
+        b = b * (1 - mossTop) + (moss[2] + n1 * 18) * mossTop;
 
         const i = (y * 512 + x) * 4;
         img.data[i] = Math.max(0, Math.min(255, r));
@@ -808,7 +819,7 @@ export function drawSoilSection(): TextureMaps {
 }
 
 /** 6. High-Frequency Terrain Micro-Detail Texture (pebbles, soil grain & dark turf crevices) */
-export function drawTerrainDetail(): TextureMaps {
+export function drawTerrainDetail({ tint }: TerrainDetailLook): TextureMaps {
   const [tdC, tdCtx] = makeCanvas(512, 512);
   {
     const img = tdCtx.createImageData(512, 512);
@@ -818,9 +829,9 @@ export function drawTerrainDetail(): TextureMaps {
         const n2 = ridged2D(x * 0.28, y * 0.28, 3, 1212);
         const v = 165 + (n1 - 0.5) * 95 + (n2 - 0.5) * 78;
         const i = (y * 512 + x) * 4;
-        img.data[i] = Math.max(48, Math.min(255, v));
-        img.data[i + 1] = Math.max(48, Math.min(255, v + 3));
-        img.data[i + 2] = Math.max(42, Math.min(255, v - 6));
+        img.data[i] = Math.max(48, Math.min(255, v + tint[0]));
+        img.data[i + 1] = Math.max(48, Math.min(255, v + tint[1]));
+        img.data[i + 2] = Math.max(42, Math.min(255, v + tint[2]));
         img.data[i + 3] = 255;
       }
     }
@@ -830,7 +841,7 @@ export function drawTerrainDetail(): TextureMaps {
 }
 
 /** 7. Fractured Stratified Granite & Limestone Cliff Rock (sharp cleavage cracks, strata ledges, mineral grain!) */
-export function drawCliffRock(): TextureMaps {
+export function drawCliffRock({ tint, lichen: lichenTint }: CliffRockLook): TextureMaps {
   const [rkC, rkCtx] = makeCanvas(512, 512);
   const [rkBC, rkBCtx] = makeCanvas(512, 512);
   {
@@ -855,14 +866,14 @@ export function drawCliffRock(): TextureMaps {
 
         // Warm buff-gray natural limestone/granite facets (matching user's zoomed-in rock reference!)
         const baseL = 132 + (strata - 0.5) * 74 + (microPit - 0.5) * 52 + (micaSpeck > 0.78 ? 28 : 0);
-        let r = (baseL + 8) * deepCrack;
-        let g = (baseL + 4) * deepCrack;
-        let b = (baseL - 6) * deepCrack;
+        let r = (baseL + tint[0]) * deepCrack;
+        let g = (baseL + tint[1]) * deepCrack;
+        let b = (baseL + tint[2]) * deepCrack;
 
         // Subtle warm ochre mineral vein & pale gray-green lichen flecks (top moss handled in 3D triplanar shader!)
-        r = r * (1 - lichen * 0.35) + 128 * lichen * 0.35;
-        g = g * (1 - lichen * 0.28) + 136 * lichen * 0.28;
-        b = b * (1 - lichen * 0.42) + 98 * lichen * 0.42;
+        r = r * (1 - lichen * 0.35) + lichenTint[0] * lichen * 0.35;
+        g = g * (1 - lichen * 0.28) + lichenTint[1] * lichen * 0.28;
+        b = b * (1 - lichen * 0.42) + lichenTint[2] * lichen * 0.42;
 
         const i = (y * S + x) * 4;
         img.data[i] = Math.max(14, Math.min(248, r));
@@ -1087,7 +1098,7 @@ export function drawLeafCluster(p: LeafClusterLook): TextureMaps {
 }
 
 /** 9. HIGH-CONTRAST FEATHERY SPRUCE/PINE BOUGH (dark shaded interior + crisp fine needles + RGB bleed!) */
-export function drawPineBough(): TextureMaps {
+export function drawPineBough({ core, needle }: PineBoughLook): TextureMaps {
   const [pineC, pineCtx] = makeCanvas(256, 256);
   {
     pineCtx.clearRect(0, 0, 256, 256);
@@ -1097,7 +1108,7 @@ export function drawPineBough(): TextureMaps {
       const a = rng() * Math.PI * 2;
       const r = Math.pow(rng(), 0.68) * 80;
       const shade = Math.round(40 + (r / 80) * 62 + (rng() - 0.5) * 24);
-      pineCtx.fillStyle = `rgb(${Math.max(14, shade - 8)},${Math.max(18, shade + 10)},${Math.max(12, shade - 12)})`;
+      pineCtx.fillStyle = `rgb(${Math.max(14, shade + core[0])},${Math.max(18, shade + core[1])},${Math.max(12, shade + core[2])})`;
       pineCtx.beginPath();
       pineCtx.ellipse(128 + Math.cos(a) * r, 128 + Math.sin(a) * r, 12 + rng() * 9, 6 + rng() * 5, a, 0, Math.PI * 2);
       pineCtx.fill();
@@ -1113,7 +1124,7 @@ export function drawPineBough(): TextureMaps {
         const by = 128 + sin * d;
         const nLen = (1 - t * 0.50) * (15 + rng() * 9);
         const shade = Math.round(78 + t * 135 + (rng() - 0.5) * 36);
-        pineCtx.strokeStyle = `rgb(${Math.max(18, Math.min(255, shade - 10))},${Math.max(22, Math.min(255, shade + 12))},${Math.max(16, Math.min(255, shade - 16))})`;
+        pineCtx.strokeStyle = `rgb(${Math.max(18, Math.min(255, shade + needle[0]))},${Math.max(22, Math.min(255, shade + needle[1]))},${Math.max(16, Math.min(255, shade + needle[2]))})`;
         pineCtx.lineWidth = 3.1;
         for (const side of [-1, 1]) {
           const na = ang + side * (0.45 + rng() * 0.38);
@@ -1132,7 +1143,7 @@ export function drawPineBough(): TextureMaps {
 /** 9b. Spruce whorl seen from above: 11 boughs of uneven length, each with forward-swept side twigs
  * that carry fine needles. Drawn at 1024 px so single needles still resolve in close-up views.
  * Gaps between boughs are transparent, which gives each tier a feathered outline. */
-export function drawSpruceWhorl(): TextureMaps {
+export function drawSpruceWhorl({ underlay, needle: needleTint, fresh: freshTint, twig: twigTint }: SpruceWhorlLook): TextureMaps {
   const [spruceC, spruceCtx] = makeCanvas(1024, 1024);
   {
     const ctx = spruceCtx;
@@ -1140,6 +1151,7 @@ export function drawSpruceWhorl(): TextureMaps {
     const C = 512;
     ctx.clearRect(0, 0, 1024, 1024);
     ctx.lineCap = 'round';
+    const twigColor = rgb(twigTint);
     // One needled twig from (x, y) along angle a. `tip` (0..1) marks pale new growth at bough ends.
     const twig = (x: number, y: number, a: number, len: number, needle: number, tip: number) => {
       const ux = Math.cos(a);
@@ -1147,7 +1159,7 @@ export function drawSpruceWhorl(): TextureMaps {
       // Thicker dark shaded lower needles underlay (creates real 3D branch volume & eliminates paper-thin feel!)
       const r0 = Math.hypot(x - C, y - C) / C;
       const u0 = Math.round(28 + r0 * 38);
-      ctx.strokeStyle = `rgb(${u0 - 8},${u0 + 6},${u0 - 12})`;
+      ctx.strokeStyle = `rgb(${u0 + underlay[0]},${u0 + underlay[1]},${u0 + underlay[2]})`;
       ctx.lineWidth = needle * 0.92;
       ctx.beginPath();
       ctx.moveTo(x, y);
@@ -1155,7 +1167,7 @@ export function drawSpruceWhorl(): TextureMaps {
       ctx.stroke();
 
       // Deep shaded woody spruce twig core visible near inner branch junctions
-      ctx.strokeStyle = 'rgb(64,46,30)';
+      ctx.strokeStyle = twigColor;
       ctx.lineWidth = Math.max(1.8, (1.15 - r0 * 0.7) * 4.2);
       ctx.beginPath();
       ctx.moveTo(x, y);
@@ -1170,9 +1182,9 @@ export function drawSpruceWhorl(): TextureMaps {
         const rad = Math.hypot(px - C, py - C) / C;
         const fresh = tip * smooth(0.58, 1.0, t);
         const v = 74 + rad * 154 + (rng() - 0.5) * 48 + fresh * 34;
-        const rr = Math.max(14, Math.min(255, v - 10 + fresh * 24));
-        const gg = Math.max(18, Math.min(255, v + 14 + fresh * 18));
-        const bb = Math.max(12, Math.min(255, v - 18 - fresh * 38));
+        const rr = Math.max(14, Math.min(255, v + needleTint[0] + fresh * freshTint[0]));
+        const gg = Math.max(18, Math.min(255, v + needleTint[1] + fresh * freshTint[1]));
+        const bb = Math.max(12, Math.min(255, v + needleTint[2] + fresh * freshTint[2]));
         ctx.strokeStyle = `rgb(${rr | 0},${gg | 0},${bb | 0})`;
         ctx.lineWidth = 1.85;
         for (const side of [-1, 1]) {
@@ -1787,7 +1799,7 @@ export function drawFoliageAtlas(p: FoliageAtlasLook): TextureMaps {
 }
 
 /** 10. Soft Wispy Smoke Puff Sprite */
-export function drawSmokePuff(): TextureMaps {
+export function drawSmokePuff({ smoke }: SmokePuffLook): TextureMaps {
   const [smC, smCtx] = makeCanvas(128, 128);
   {
     const img = smCtx.createImageData(128, 128);
@@ -1800,9 +1812,9 @@ export function drawSmokePuff(): TextureMaps {
         const wisp = fbm2D(x * 0.08 + 2, y * 0.08 + 5, 4, 1313);
         const a = Math.pow(falloff, 1.35) * (0.55 + 0.72 * wisp);
         const i = (y * 128 + x) * 4;
-        img.data[i] = 242;
-        img.data[i + 1] = 243;
-        img.data[i + 2] = 242;
+        img.data[i] = smoke[0];
+        img.data[i + 1] = smoke[1];
+        img.data[i + 2] = smoke[2];
         img.data[i + 3] = Math.max(0, Math.min(255, a * 255));
       }
     }
