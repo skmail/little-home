@@ -20,7 +20,7 @@ import { buildArchitectureAsync, type ArchitectureRefs } from './architecture';
 import { buildVegetationAsync } from './vegetation';
 import { createWaterMaterial } from './water';
 import { createParticleField } from './particles';
-import { buildLifeAndAtmosphere } from './life';
+import { buildLifeAndAtmosphere, type LifeSystem } from './life';
 import { buildFarmyardAnimals, FARMYARD_GROUP_NAME } from './farmyard';
 import { buildWalkGridAsync } from './walkGrid';
 import { setWalkGridFollow } from '../dev/hotSection';
@@ -332,7 +332,8 @@ async function assembleBuiltScene(
   onProgress?.(84, isModern ? 'Sculpting sheep, birds & atmosphere…' : 'Sculpting sheep, birds & cottage life…');
   await maybeYield();
 
-  const life = buildLifeAndAtmosphere(
+  const life = await buildLifeAndAtmosphere(
+    sliceYield,
     scene,
     textures,
     arch.chimney1Top,
@@ -421,7 +422,7 @@ function createLightingController(parts: {
   particles: ReturnType<typeof createParticleField>;
   river: RiverSystem;
   arch: ArchitectureRefs;
-  life: ReturnType<typeof buildLifeAndAtmosphere>;
+  life: LifeSystem;
   farmyard: ReturnType<typeof buildFarmyardAnimals>;
   disposables: Array<{ dispose: () => void }>;
   variant: SceneVariant;
