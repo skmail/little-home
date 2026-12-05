@@ -1,6 +1,7 @@
 // The whole atlas. The main thread imports this file once (main.ts), which registers every area.
+import { foliage } from './atlas/foliage';
 import { glslChunks } from './atlas/glsl';
-import { duskLight, environmentLight, exposure, lamps, lightRigs, nightLight, shadowLook } from './atlas/light';
+import { duskLight, environmentLight, exposure, lamps, lightRigs, nightLight, shadowLook, sky } from './atlas/light';
 import { matte } from './atlas/matte';
 import { lambertMetal, metal } from './atlas/metal';
 import { outlines } from './atlas/outline';
@@ -8,7 +9,7 @@ import { pbr } from './atlas/pbr';
 import { addedPasses, lens, post } from './atlas/post';
 import { roof } from './atlas/roof';
 import { stone } from './atlas/stone';
-import { surface } from './atlas/surface';
+import { moss, surface } from './atlas/surface';
 import { table } from './atlas/table';
 import {
   bladeDetailTexture,
@@ -34,6 +35,7 @@ export type Atlas = typeof glslChunks &
   typeof bladeDetailTexture &
   typeof foliageAtlasTexture &
   typeof surface &
+  typeof moss &
   typeof stone &
   typeof roof &
   typeof wood &
@@ -49,10 +51,12 @@ export type Atlas = typeof glslChunks &
   typeof lightRigs &
   typeof duskLight &
   typeof nightLight &
+  typeof sky &
   typeof shadowLook &
   typeof exposure &
   typeof environmentLight &
   typeof lamps &
   typeof outlines &
+  typeof foliage &
   typeof water &
   typeof table;

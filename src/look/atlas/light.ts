@@ -6,8 +6,6 @@ import { area } from '../layer';
 export type Vec3 = [number, number, number];
 
 export interface LightRig {
-  /** Backdrop colour (sRGB hex) behind the plate. */
-  background: number;
   /** The sun: a directional light aimed at the origin, the only one that casts shadows. */
   key: { color: number; intensity: number; position: Vec3 };
   /** Sky and ground ambient. */
@@ -23,7 +21,6 @@ export interface LightRig {
 /** The day rig of each scene, by scene name. A child gives only what differs from light.classic. */
 export const lightRigs = area<LightRig>()({
   'light.classic': {
-    background: 0xc1b4a4, // sRGB (193,180,164), sampled from the reference backdrop
     key: { color: 0xffe9ce, intensity: 6.65, position: [16.6, 15.8, -4.4] },
     hemi: { sky: 0x8ab8e4, ground: 0x1e1b14, intensity: 0.26 },
     fill: { color: 0x88b2e0, intensity: 0.38, position: [-10.5, 7.2, 14.5] },
@@ -50,14 +47,12 @@ export const lightRigs = area<LightRig>()({
 
 /** The midpoint of the day -> night blend: the sun sets toward it, then the moon rises. */
 export interface DuskLight {
-  background: number;
   key: { color: number; position: Vec3 };
   hemi: { sky: number };
 }
 
 export const duskLight = area<DuskLight>()({
   'light.dusk': {
-    background: 0x524250,
     key: { color: 0xff8c48, position: [12.2, 9.6, -10.0] },
     hemi: { sky: 0x6e5a88 },
   },
@@ -65,7 +60,6 @@ export const duskLight = area<DuskLight>()({
 
 /** The end of the blend: the key light is the moon, rising from `rise` to `position`. */
 export interface NightLight {
-  background: number;
   key: { color: number; intensity: number; rise: Vec3; position: Vec3 };
   hemi: { sky: number; ground: number; intensity: number };
   fill: { color: number; intensity: number };
@@ -75,12 +69,30 @@ export interface NightLight {
 
 export const nightLight = area<NightLight>()({
   'light.night': {
-    background: 0x0d1424,
     key: { color: 0x8cb8ff, intensity: 2.45, rise: [-13.8, 12.8, -11.4], position: [-12.5, 16.5, -10.5] },
     hemi: { sky: 0x213666, ground: 0x0a1120, intensity: 0.44 },
     fill: { color: 0x5882cc, intensity: 0.34 },
     bounce: { color: 0x3a5488, intensity: 0.18 },
     environment: 0.055,
+  },
+});
+
+/**
+ * The sky: one flat colour behind everything (scene.background, sRGB hex), blended day -> dusk ->
+ * night with the light. The walker sees it above the horizon and between the trees; the orbit
+ * camera sees the tabletop (table.top) instead and meets the sky only past the table's edge.
+ */
+export interface SkyLight {
+  day: number;
+  dusk: number;
+  night: number;
+}
+
+export const sky = area<SkyLight>()({
+  'light.sky': {
+    day: 0xc1b4a4, // sRGB (193,180,164), sampled from the reference backdrop
+    dusk: 0x524250,
+    night: 0x0d1424,
   },
 });
 

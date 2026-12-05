@@ -19,7 +19,7 @@ export const stone = area<TriplanarMaterial>()({
     surface: 'surface.rock',
     triplanar: {
       scale: 1.60, bumpStrength: 1.18, pbrNormalScale: 1.12, pbrGain: 1.04,
-      topMoss: 0.56, mossSlope: 0.58, wetY: 0.50, microGrain: 0.44, mossColor: [0.14, 0.25, 0.04],
+      topMoss: 0.56, mossSlope: 0.58, wetY: 0.50, microGrain: 0.44, mossTint: [0.875, 1.041667, 0.8],
     },
     texture: 'naturalStone',
   },
@@ -44,7 +44,7 @@ export const stone = area<TriplanarMaterial>()({
     triplanar: {
       scale: 1.75, topScaleRatio: 0.84, masonryMood: 0.36, bumpStrength: 0.90,
       pbrNormalScale: 0.96, pbrGain: 1.28, topMoss: 0.42, mossSlope: 0.52, microGrain: 0.32,
-      mossColor: [0.16, 0.24, 0.06],
+      mossTint: [1, 1, 1.2],
     },
     texture: 'stoneWall',
     topTexture: 'stoneFlagstone',
@@ -56,7 +56,7 @@ export const stone = area<TriplanarMaterial>()({
     triplanar: {
       scale: 1.75, topScaleRatio: 0.86, masonryMood: 0.16, bumpStrength: 0.92,
       pbrNormalScale: 0.98, pbrGain: 1.30, topMoss: 0.20, mossSlope: 0.62, microGrain: 0.30,
-      mossColor: [0.15, 0.25, 0.04],
+      mossTint: [0.9375, 1.041667, 0.8],
     },
     texture: 'stoneWall',
     topTexture: 'stoneFlagstone',
@@ -68,7 +68,7 @@ export const stone = area<TriplanarMaterial>()({
     triplanar: {
       scale: 1.38, topScaleRatio: 0.88, jointWander: 0.0, masonryMood: 0.22,
       bumpStrength: 0.94, pbrNormalScale: 1.0, pbrGain: 1.16, topMoss: 0.34, mossSlope: 0.56,
-      microGrain: 0.32, mossColor: [0.16, 0.24, 0.05], groundBlend: 0.92, groundBlendHeight: 0.28,
+      microGrain: 0.32, groundBlend: 0.92, groundBlendHeight: 0.28,
     },
     texture: 'stoneWall',
     topTexture: 'stoneFlagstone',
@@ -89,7 +89,7 @@ export const stone = area<TriplanarMaterial>()({
       // The moss film tints every joint: at walking distance that reads as a green grid. A walker sees
       // the moss as the 3D cushions and ivy instead, on bare stone.
       topMoss: 0.0,
-      mossSlope: 0.56, microGrain: 0.32, mossColor: [0.16, 0.24, 0.05], groundBlend: 0.92, groundBlendHeight: 0.28,
+      mossSlope: 0.56, microGrain: 0.32, groundBlend: 0.92, groundBlendHeight: 0.28,
     },
     texture: 'stoneWall',
     topTexture: 'stoneFlagstone',
@@ -147,7 +147,7 @@ export const stone = area<TriplanarMaterial>()({
     surface: 'surface.rock',
     triplanar: {
       scale: 1.50, topScaleRatio: 1.0, bumpStrength: 0.92, pbrNormalScale: 0.98,
-      pbrGain: 1.18, topMoss: 0.14, mossSlope: 0.74, microGrain: 0.32, mossColor: [0.16, 0.23, 0.05],
+      pbrGain: 1.18, topMoss: 0.14, mossSlope: 0.74, microGrain: 0.32, mossTint: [1, 0.958333, 1],
       groundBlend: 0.30, groundBlendHeight: 0.08,
     },
     texture: 'naturalStone',
@@ -179,7 +179,7 @@ export const stone = area<TriplanarMaterial>()({
     surface: 'surface.rock',
     triplanar: {
       scale: 2.4, bumpStrength: 1.10, pbrNormalScale: 0.96, pbrGain: 1.16,
-      topMoss: 0.24, mossSlope: 0.78, microGrain: 0.38, mossColor: [0.16, 0.25, 0.05],
+      topMoss: 0.24, mossSlope: 0.78, microGrain: 0.38, mossTint: [1, 1.041667, 1],
       groundBlend: 0.92, groundBlendHeight: 0.055,
     },
     texture: 'naturalStone',
@@ -210,7 +210,7 @@ export const stone = area<TriplanarMaterial>()({
     surface: 'surface.rock',
     triplanar: {
       scale: 1.35, bumpStrength: 1.20, pbrNormalScale: 1.05, pbrGain: 1.18,
-      topMoss: 0.44, mossSlope: 0.65, microGrain: 0.38, mossColor: [0.13, 0.24, 0.04],
+      topMoss: 0.44, mossSlope: 0.65, microGrain: 0.38, mossTint: [0.8125, 1, 0.8],
     },
     texture: 'naturalStone',
   },

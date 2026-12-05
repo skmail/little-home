@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { glsl } from '../look/layer';
+import { glsl, look, watchLook } from '../look/layer';
+import type { FoliageId, FoliageLook } from '../look/atlas/foliage';
 
 /**
  * Shared GPU Wind Flow System (zero CPU allocations per frame!).
@@ -35,8 +36,6 @@ export interface WindOptions {
   canopyMode?: boolean;
   /** Multiplier on white dielectric GGX specular (low for needles/leaves to prevent chalky white back-view glare!). */
   foliageSpec?: number;
-  /** Subtle warm chlorophyll backlit subsurface leaf glow (0 for bark/trunks, 0.14..0.28 for leaves/ferns/grass). */
-  translucency?: number;
   /** How strongly the first-person walker pushes/bends this foliage aside (0 for solid trunks, ~0.85..1.25 for plants/boughs). */
   pushScale?: number;
   /** True for 360-deg radiating crowns (fern rosettes, spruce whorls) whose arms part sideways & dip instead of tilting opposite sides upward. */
@@ -50,14 +49,17 @@ export interface WindOptions {
   crownPivot?: 'self' | 'ground' | 'ring';
 }
 
-export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshLambertMaterial>(mat: T, opts: WindOptions): T {
+/**
+ * Makes a plant material sway, and gives it the look of its kind (atlas entry foliage.*: colour,
+ * translucency, the tint an effect's foliage slot reads).
+ */
+export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshLambertMaterial>(mat: T, kind: FoliageId, opts: WindOptions): T {
   const amp = opts.amplitude;
   const flutter = opts.flutter ?? 1.0;
   const anchorY = opts.anchorY ?? 0.0;
   const heightSpan = opts.heightSpan ?? 0.35;
   const canopyMode = opts.canopyMode ? 1.0 : 0.0;
   const foliageSpec = opts.foliageSpec ?? 0.22;
-  const translucency = opts.translucency ?? 0.0;
   const pushScale = opts.pushScale ?? 1.0;
   const radialPush = opts.radialPush ? 1.0 : 0.0;
   const crownPivot = opts.crownPivot === 'ground' ? 1.0 : opts.crownPivot === 'ring' ? 2.0 : 0.0;
@@ -69,6 +71,18 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
 
   // Look chunks (src/look/atlas/glsl.ts), resolved once here at build.
   const colorSlot = glsl('#include "glsl.foliage.color"');
+  // The kind's look. Its uniforms are made here, so a dev hot swap can set them on the live program.
+  const sss = { value: 0 };
+  const tint = { value: new THREE.Vector4() };
+  const dress = (f: FoliageLook) => {
+    mat.color.set(f.color);
+    sss.value = f.translucency;
+    const t = f.tint ?? { color: 0xffffff, amount: 0 };
+    const c = new THREE.Color(t.color);
+    tint.value.set(c.r, c.g, c.b, t.amount);
+  };
+  dress(look(kind));
+  if (import.meta.hot) watchLook(() => look(kind), dress);
 
   const prevCompile = mat.onBeforeCompile;
   mat.onBeforeCompile = (shader, renderer) => {
@@ -92,7 +106,8 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
     shader.uniforms.uRadialPush = { value: radialPush };
     shader.uniforms.uCrownPivot = { value: crownPivot };
     shader.uniforms.uFoliageSpec = { value: foliageSpec };
-    shader.uniforms.uFoliageSSS = { value: translucency };
+    shader.uniforms.uFoliageSSS = sss;
+    shader.uniforms.uFoliageTint = tint;
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -289,7 +304,7 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
         '#include <common>',
         `#include <common>
         uniform float uFoliageSpec;
-        uniform float uFoliageSSS;`
+        uniform float uFoliageSSS;${colorSlot === '' ? '' : '\n        uniform vec4 uFoliageTint;'}`
       )
       .replace(
         '#include <lights_fragment_end>',

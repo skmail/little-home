@@ -32,13 +32,25 @@ export const surface = area<TriplanarSurface>()({
 
 export type SurfaceId = keyof typeof surface;
 
+/**
+ * The moss on every triplanar material (stone tops, roof slabs; linear RGB). A material that
+ * differs gives `triplanar.mossTint`, a multiplier, so one change here reaches all of them.
+ * The bright green roof moss is not this: it is the roof's vertex colour (surface.roof.albedo).
+ */
+export const moss = area<[number, number, number]>()({
+  'moss.color': [0.16, 0.24, 0.05],
+});
+
 /** A triplanar material (stone, roofs): standard parameters, a surface kind and forged texture sets. */
 export interface TriplanarMaterial {
   /** MeshStandardMaterial parameters. */
   standard: { color: number; roughness: number; metalness: number; envMapIntensity?: number; vertexColors?: boolean };
   surface: SurfaceId;
   /** Triplanar shading; its texture sets are named by `texture` and `topTexture`. */
-  triplanar: Omit<TriplanarOptions, 'pbrSet' | 'topPbrSet' | 'surface' | 'surfaceName'>;
+  triplanar: Omit<TriplanarOptions, 'pbrSet' | 'topPbrSet' | 'surface' | 'surfaceName' | 'mossColor'> & {
+    /** This material's moss against moss.color, per channel (default 1, 1, 1). */
+    mossTint?: [number, number, number];
+  };
   /** A forged PBR set (atlas id pbr.<texture>). */
   texture: TextureId;
   /** A second forged set for the tops (+Y/-Y faces). */

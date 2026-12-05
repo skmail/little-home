@@ -144,8 +144,8 @@ export interface TriplanarOptions {
   wetY?: number;
   /** World-space micro-grain roughness/albedo contrast (0..1). */
   microGrain?: number;
-  /** Optional custom tint for top moss (linear RGB). */
-  mossColor?: [number, number, number];
+  /** Colour of the top moss (linear RGB; the look's moss.color times the material's tint). */
+  mossColor: [number, number, number];
   /** The surface kind and its name (one compiled program per name). */
   surface: TriplanarSurface;
   surfaceName: string;
@@ -184,7 +184,7 @@ export function applyTriplanarPBR(
   const jointWander = opts.jointWander ?? 0.0;
   const wetY = opts.wetY ?? -99.0;
   const microGrain = opts.microGrain ?? 0.30;
-  const mossColor = opts.mossColor ?? [0.16, 0.24, 0.05];
+  const mossColor = opts.mossColor;
   const surface = opts.surface;
   const masonryMood = opts.masonryMood ?? 0.0;
   const pbrSet = opts.pbrSet;

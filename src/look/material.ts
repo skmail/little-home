@@ -17,14 +17,14 @@ export interface TriplanarPlace {
 export function triplanarMaterial(use: TriplanarUseId, textures: ProceduralTextureSet, place: TriplanarPlace = {}): THREE.MeshStandardMaterial {
   const read = () => {
     const m = look(look(use).material);
-    return { m, surface: look(m.surface) };
+    return { m, surface: look(m.surface), moss: look('moss.color') };
   };
   const r = read();
-  const mat = dress(new THREE.MeshStandardMaterial(), r.m, r.surface, textures, place);
+  const mat = dress(new THREE.MeshStandardMaterial(), r, textures, place);
   markLookUse(mat, use);
   if (import.meta.hot) {
     watchLook(read, (s) => {
-      dress(mat, s.m, s.surface, textures, place);
+      dress(mat, s, textures, place);
       // three reuses the program of an unchanged cache key without running onBeforeCompile, so the
       // triplanar values would stay. Dropping the GPU state runs it again on the next frame; the
       // program itself comes from the renderer's cache while another material still holds it.
@@ -38,16 +38,17 @@ export function triplanarMaterial(use: TriplanarUseId, textures: ProceduralTextu
 
 function dress(
   mat: THREE.MeshStandardMaterial,
-  s: TriplanarMaterial,
-  surface: TriplanarSurface,
+  { m: s, surface, moss }: { m: TriplanarMaterial; surface: TriplanarSurface; moss: [number, number, number] },
   textures: ProceduralTextureSet,
   place: TriplanarPlace
 ): THREE.MeshStandardMaterial {
   mat.setValues(s.standard);
   const wet = s.wetRise !== undefined && place.waterY !== undefined ? { wetY: place.waterY + s.wetRise } : {};
+  const { mossTint = [1, 1, 1], ...triplanar } = s.triplanar;
   return applyTriplanarPBR(mat, {
-    ...s.triplanar,
+    ...triplanar,
     ...wet,
+    mossColor: [moss[0] * mossTint[0], moss[1] * mossTint[1], moss[2] * mossTint[2]],
     surface,
     // The id without its area: the program cache key part (one program per surface).
     surfaceName: s.surface.slice('surface.'.length),

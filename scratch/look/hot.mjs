@@ -74,7 +74,7 @@ const state = (page) =>
       const tex = u?.uPbrAlbedo?.value;
       let sum = 0;
       if (tex) for (let i = 0; i < tex.image.data.length; i += 97) sum += tex.image.data[i];
-      return { roughness: m.roughness, topMoss: u?.uTopMoss?.value, texVersion: tex?.version, texSum: sum };
+      return { roughness: m.roughness, topMoss: u?.uTopMoss?.value, mossR: u?.uMossCol?.value?.x, texVersion: tex?.version, texSum: sum };
     });
     // Wood and metal (plain standard materials) and the roofs, with the damp weight their compiled
     // fragment source holds.
@@ -114,7 +114,11 @@ const state = (page) =>
     if (leafTex) for (let i = 0; i < leafTex.image.data.length; i += 13) leafSum += leafTex.image.data[i];
     const leaf = leafTex && { version: leafTex.version, sum: leafSum };
     const aperture = (window.__COMPOSER__?.passes ?? []).map((p) => p.uniforms?.uAperture?.value).find((v) => v !== undefined) ?? null;
-    return { leaf, aperture, sun, lightingProbe, maxProgramId: Math.max(...progs.map((p) => p.id)), programs: progs.length, graniteCool: loc ? gl.getUniform(grade.program, loc) : null, stones, standards, roofs, lambertColors, tinted };
+    // Step 9: the canopy's translucency as the renderer binds it, and the sky (scene.background).
+    let canopySSS = null;
+    for (const m of lamberts) if (m.color.getHex() === 0xe6dad0 && m.map) canopySSS = r.properties.get(m).uniforms?.uFoliageSSS?.value ?? null;
+    const sky = window.__SCENE__.background?.getHexString?.() ?? null;
+    return { canopySSS, sky, leaf, aperture, sun, lightingProbe, maxProgramId: Math.max(...progs.map((p) => p.id)), programs: progs.length, graniteCool: loc ? gl.getUniform(grade.program, loc) : null, stones, standards, roofs, lambertColors, tinted };
   }, TINTS);
 
 async function openPage(query) {
@@ -202,6 +206,16 @@ try {
   await hotCase(plain, 'pass value (post.lens aperture 0.064 -> 0.05)', 'atlas/post.ts', "'post.lens': { aperture: 0.064", "'post.lens': { aperture: 0.05", (b, a, c, s) =>
     s.includes('post.lens (1 rebuilt)') && c === 0 && Math.abs(b.aperture - a.aperture - 0.014) < 1e-6
       ? true : `compiled ${c}, uAperture ${b.aperture} -> ${a.aperture}`);
+  // Step 9: a plant kind's value on its live uniform, the sky entry on the live background, and the
+  // shared moss colour on every stone that reads it (a material's mossTint multiplies it).
+  await hotCase(plain, 'foliage value (foliage.broadleafCanopy translucency 0.22 -> 0.3)', 'atlas/foliage.ts', "'foliage.broadleafCanopy': { color: 0xe6dad0, translucency: 0.22 }", "'foliage.broadleafCanopy': { color: 0xe6dad0, translucency: 0.3 }", (b, a, c, s) =>
+    s.includes('foliage.broadleafCanopy (1 rebuilt)') && c === 0 && Math.abs(b.canopySSS - 0.22) < 1e-6 && Math.abs(a.canopySSS - 0.3) < 1e-6
+      ? true : `compiled ${c}, uFoliageSSS ${b.canopySSS} -> ${a.canopySSS}`);
+  await hotCase(plain, 'sky value (light.sky day 0xc1b4a4 -> 0x80b4a4)', 'atlas/light.ts', 'day: 0xc1b4a4', 'day: 0x80b4a4', (b, a, c, s) =>
+    s.includes('light.sky (1 rebuilt)') && c === 0 && b.sky === 'c1b4a4' && a.sky === '80b4a4' ? true : `compiled ${c}, sky ${b.sky} -> ${a.sky}`);
+  await hotCase(plain, 'shared moss (moss.color red 0.16 -> 0.1)', 'atlas/surface.ts', "'moss.color': [0.16, 0.24, 0.05]", "'moss.color': [0.1, 0.24, 0.05]", (b, a, c, s) =>
+    /moss\.color \(\d+ rebuilt\)/.test(s) && b.stones.length > 0 && b.stones.every((x, i) => Math.abs(a.stones[i].mossR / x.mossR - 0.1 / 0.16) < 1e-5)
+      ? true : `compiled ${c}, uMossCol.x ${b.stones.map((x) => x.mossR)} -> ${a.stones.map((x) => x.mossR)}`);
   await plain.context().close();
 
   // Step 5b, in the train scene: a Lambert wood value (trestle struts and the fence share one

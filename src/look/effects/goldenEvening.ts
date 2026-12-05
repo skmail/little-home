@@ -16,9 +16,6 @@ const hemi = { sky: 0x8590c4, ground: 0x2a1c10, intensity: 0.24 };
 const fill = { color: 0x7c8ac6, intensity: 0.3 };
 const rig = { key: sun, hemi, fill };
 
-// Damp moss: darker and deeper green than the dry default; every moss-bearing material names it.
-const moss = { triplanar: { mossColor: [0.085, 0.165, 0.03] as V3 } };
-
 export default {
   'light.classic': { ...rig, bounce: { color: 0xffb27a, intensity: 0.36 } },
   'light.modern': rig,
@@ -44,27 +41,8 @@ export default {
 
   'surface.rock': { dampWeight: 0.6 },
   'surface.masonry': { dampWeight: 0.6 },
-  'stone.wetDark': moss,
-  'stone.mossyGrey': moss,
-  'stone.fieldstoneWall': moss,
-  'stone.mossyFieldstone': moss,
-  'stone.tintedFieldstone': moss,
-  'stone.wetAshlar': moss,
-  'stone.wetAshlarFine': moss,
-  'stone.warmAshlar': moss,
-  'stone.ochreAshlar': moss,
-  'stone.buffAshlar': moss,
-  'stone.dressedLimestone': moss,
-  'stone.limestoneSlab': moss,
-  'stone.dampBoulder': moss,
-  'stone.flatFieldRock': moss,
-  'stone.buriedFieldRock': moss,
-  'stone.brownFieldRock': moss,
-  'stone.greyFieldRock': moss,
-  'stone.coolGranite': moss,
-  'stone.charcoalGranite': moss,
-  'stone.tintedCrag': moss,
-  'roof.mossySlab': { triplanar: { mossColor: [0.075, 0.13, 0.03] } },
+  // Damp moss: darker and deeper green than the dry default, on every stone and roof.
+  'moss.color': [0.085, 0.165, 0.03],
 
   // Warm wood: the grey weathered timbers take back some of their honey.
   'wood.weatheredOak': { color: 0xd2b896 },

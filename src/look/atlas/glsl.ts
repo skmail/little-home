@@ -39,8 +39,9 @@ export const glslChunks = area<string>()({
   'glsl.lighting.direct': '',
   // Every foliage material (src/scene/wind.ts: leaves, needles, grass, ferns, flowers, ivy, and the
   // swaying trunks and branches), right after three multiplies in the map and vertex colours.
-  // In scope: `diffuseColor` (rgb, a), `uFoliageSSS` (the material's translucency: 0 on bark,
-  // 0.14-0.28 on leaves). Empty by default, and then nothing is inserted.
+  // In scope: `diffuseColor` (rgb, a), `uFoliageSSS` (the kind's translucency: 0 on bark, 0.2-0.28
+  // on leaves) and `uFoliageTint` (the kind's `tint`, atlas/foliage.ts: vec4, linear rgb and amount;
+  // 0 unless an effect sets it). Empty by default, and then nothing is inserted.
   'glsl.foliage.color': '',
   // Every foliage material, after the lights: sunlight through thin leaves (backlit translucency, a
   // wrap scatter, a cuticle glint). Scales with the material's `uFoliageSSS`.

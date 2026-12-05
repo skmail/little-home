@@ -1948,12 +1948,12 @@ function* buildVegetationSteps(
   const pineGeo = track(createModernPineWhorlGeo());
   const pineMat = applyWindSway(
     track(new THREE.MeshLambertMaterial({
-      color: 0xffffff,
       map: textures.spruceWhorl,
       alphaTest: 0.36,
       side: THREE.FrontSide,
     })),
-    { amplitude: 0.085, flutter: 0.9, canopyMode: true, translucency: 0.28, pushScale: 0.85, crownPivot: 'ring' }
+    'foliage.spruceNeedles',
+    { amplitude: 0.085, flutter: 0.9, canopyMode: true, pushScale: 0.85, crownPivot: 'ring' }
   );
 
 
@@ -1961,10 +1961,10 @@ function* buildVegetationSteps(
   const trunkMat = applyWindSway(
     track(
       new THREE.MeshLambertMaterial({
-        color: 0x6f553f,
         map: textures.woodColor,
       })
     ),
+    'foliage.spruceBark',
     { amplitude: 0.048, flutter: 0.55, anchorY: 0.0, heightSpan: 1.0, pushScale: 0.0 }
   );
 
@@ -2094,13 +2094,13 @@ function* buildVegetationSteps(
   const leafSprigGeo = track(createBotanicalLeafClusterGeo(0.50));
   const leafSprigMat = applyWindSway(
     track(new THREE.MeshLambertMaterial({
-      color: 0xffffff,
       vertexColors: true,
       map: textures.foliage3DAtlas,
       alphaTest: 0.34,
       side: THREE.DoubleSide,
     })),
-    { amplitude: 0.068, flutter: 1.35, canopyMode: true, translucency: 0.24, crownPivot: 'ground' }
+    'foliage.leafSprig',
+    { amplitude: 0.068, flutter: 1.35, canopyMode: true, crownPivot: 'ground' }
   );
 
   // Dedicated AAA Broadleaf Tree Canopy Bough Clouds (fine 3.5-5.5cm serrated oak/beech leaves on 3D domed curved boughs!)
@@ -2108,13 +2108,13 @@ function* buildVegetationSteps(
   const treeCanopyGeo = track(createBroadleafCanopyBoughGeo(0.56));
   const treeCanopyMat = applyWindSway(
     track(new THREE.MeshLambertMaterial({
-      color: 0xe6dad0,
       vertexColors: true,
       map: textures.leafCluster,
       alphaTest: 0.36,
       side: THREE.DoubleSide,
     })),
-    { amplitude: 0.072, flutter: 1.18, canopyMode: true, translucency: 0.22, crownPivot: 'ground' }
+    'foliage.broadleafCanopy',
+    { amplitude: 0.072, flutter: 1.18, canopyMode: true, crownPivot: 'ground' }
   );
 
   // Deeply-furrowed weathered mossy oak/beech bark material + 2 distinct gnarled 3-order species skeletons!
@@ -2123,7 +2123,6 @@ function* buildVegetationSteps(
   track(oakBarkTex.bump);
   const decTreeMat = applyWindSway(
     track(new THREE.MeshStandardMaterial({
-      color: 0xd8cec0,
       vertexColors: true,
       map: oakBarkTex.map,
       bumpMap: oakBarkTex.bump,
@@ -2131,6 +2130,7 @@ function* buildVegetationSteps(
       roughness: 0.94,
       metalness: 0.0,
     })),
+    'foliage.oakBark',
     { amplitude: 0.044, flutter: 0.50, anchorY: 0.0, heightSpan: 1.0, pushScale: 0.0 }
   );
   const oakSkel = createSculptedBroadleafSkeleton('oak');
@@ -2507,12 +2507,12 @@ function* buildVegetationSteps(
   const grassGeo = track(createGrassTuftGeo());
   const grassMat = applyWindSway(
     track(new THREE.MeshLambertMaterial({
-      color: 0xffffff,
       map: textures.bladeDetail,
       vertexColors: true,
       side: THREE.DoubleSide,
     })),
-    { amplitude: 0.052, flutter: 1.55, anchorY: 0.0, heightSpan: 0.22, translucency: 0.22, pushScale: 1.08 }
+    'foliage.grassBlade',
+    { amplitude: 0.052, flutter: 1.55, anchorY: 0.0, heightSpan: 0.22, pushScale: 1.08 }
   );
   const grassList: Array<{ mat: THREE.Matrix4; col: THREE.Color }> = [];
   for (let i = 0; i < 950; i++) {
@@ -2566,13 +2566,13 @@ function* buildVegetationSteps(
   const fernGeo = track(createFernRosetteGeo());
   const fernMat = applyWindSway(
     track(new THREE.MeshLambertMaterial({
-      color: 0xffffff,
       map: textures.foliage3DAtlas,
       vertexColors: true,
       alphaTest: 0.32,
       side: THREE.DoubleSide,
     })),
-    { amplitude: 0.048, flutter: 1.15, anchorY: 0.0, heightSpan: 0.28, translucency: 0.24, pushScale: 1.15, radialPush: true }
+    'foliage.fernFrond',
+    { amplitude: 0.048, flutter: 1.15, anchorY: 0.0, heightSpan: 0.28, pushScale: 1.15, radialPush: true }
   );
   const fernList: Array<{ mat: THREE.Matrix4; col: THREE.Color }> = [];
   const heroFerns: Array<[number, number, number, number]> = [
@@ -2645,13 +2645,13 @@ function* buildVegetationSteps(
   const hostaGeo = track(createWoodlandHostaGeo());
   const hostaMat = applyWindSway(
     track(new THREE.MeshLambertMaterial({
-      color: 0xffffff,
       map: textures.foliage3DAtlas,
       vertexColors: true,
       alphaTest: 0.32,
       side: THREE.DoubleSide,
     })),
-    { amplitude: 0.036, flutter: 0.95, anchorY: 0.0, heightSpan: 0.16, translucency: 0.22, pushScale: 1.08, radialPush: true }
+    'foliage.hostaLeaf',
+    { amplitude: 0.036, flutter: 0.95, anchorY: 0.0, heightSpan: 0.16, pushScale: 1.08, radialPush: true }
   );
   const hostaList: Array<{ mat: THREE.Matrix4; col: THREE.Color }> = [];
   const hostaRng = mulberry32(73915);
@@ -2698,33 +2698,33 @@ function* buildVegetationSteps(
 
   const flowerStemMat = applyWindSway(
     track(new THREE.MeshLambertMaterial({
-      color: 0xffffff,
       map: textures.bladeDetail,
       vertexColors: true,
       side: THREE.DoubleSide,
     })),
+    'foliage.flowerStem',
     { amplitude: 0.046, flutter: 1.45, anchorY: 0.0, heightSpan: 0.26, pushScale: 1.15 }
   );
 
   const flowerCenterMat = applyWindSway(
     track(new THREE.MeshLambertMaterial({
-      color: 0xffffff,
       map: textures.flowerPetal,
       vertexColors: true,
       side: THREE.DoubleSide,
     })),
+    'foliage.flowerHeart',
     { amplitude: 0.046, flutter: 1.45, anchorY: 0.0, heightSpan: 0.26, pushScale: 1.15 }
   );
 
   const flowerPetalMat = applyWindSway(
     track(new THREE.MeshLambertMaterial({
-      color: 0xffffff,
       map: textures.flowerPetal,
       vertexColors: true,
       alphaTest: 0.30,
       side: THREE.DoubleSide,
     })),
-    { amplitude: 0.046, flutter: 1.45, anchorY: 0.0, heightSpan: 0.26, translucency: 0.24, pushScale: 1.15 }
+    'foliage.petal',
+    { amplitude: 0.046, flutter: 1.45, anchorY: 0.0, heightSpan: 0.26, pushScale: 1.15 }
   );
 
   const flowerList: Array<{ mat: THREE.Matrix4; col: THREE.Color }> = [];
@@ -2811,22 +2811,22 @@ function* buildVegetationSteps(
   track(spireFloretGeo);
   const spireStemMat = applyWindSway(
     track(new THREE.MeshLambertMaterial({
-      color: 0xffffff,
       map: textures.bladeDetail,
       vertexColors: true,
       side: THREE.DoubleSide,
     })),
+    'foliage.spireStem',
     { amplitude: 0.056, flutter: 1.4, anchorY: 0.0, heightSpan: 0.34, pushScale: 1.18 }
   );
   const spireFloretMat = applyWindSway(
     track(new THREE.MeshLambertMaterial({
-      color: 0xffffff,
       map: textures.flowerPetal,
       vertexColors: true,
       alphaTest: 0.30,
       side: THREE.DoubleSide,
     })),
-    { amplitude: 0.056, flutter: 1.4, anchorY: 0.0, heightSpan: 0.34, translucency: 0.24, pushScale: 1.18 }
+    'foliage.spireFloret',
+    { amplitude: 0.056, flutter: 1.4, anchorY: 0.0, heightSpan: 0.34, pushScale: 1.18 }
   );
   const spireList: Array<{ mat: THREE.Matrix4; col: THREE.Color }> = [];
   const spireZones: Array<[number, number, number, number, number[]]> = [
@@ -2878,12 +2878,12 @@ function* buildVegetationSteps(
   const reedGeo = track(createRiverReedGeo());
   const reedMat = applyWindSway(
     track(new THREE.MeshLambertMaterial({
-      color: 0xffffff,
       map: textures.bladeDetail,
       vertexColors: true,
       side: THREE.FrontSide,
     })),
-    { amplitude: 0.064, flutter: 1.35, anchorY: 0.0, heightSpan: 0.45, translucency: 0.20, pushScale: 1.24 }
+    'foliage.reed',
+    { amplitude: 0.064, flutter: 1.35, anchorY: 0.0, heightSpan: 0.45, pushScale: 1.24 }
   );
   const reedList: Array<{ mat: THREE.Matrix4; col: THREE.Color }> = [];
   for (let i = 0; i < 420 && reedList.length < 92; i++) {

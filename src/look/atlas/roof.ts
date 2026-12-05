@@ -10,7 +10,7 @@ export const roof = area<TriplanarMaterial>()({
     surface: 'surface.roof',
     triplanar: {
       scale: 1.75, topScaleRatio: 1.0, bumpStrength: 0.96, pbrNormalScale: 1.15, pbrGain: 0.58,
-      topMoss: 0.06, mossSlope: 0.52, microGrain: 0.26, mossColor: [0.11, 0.15, 0.04],
+      topMoss: 0.06, mossSlope: 0.52, microGrain: 0.26, mossTint: [0.6875, 0.625, 0.8],
     },
     texture: 'mossyRoof',
   },
@@ -18,7 +18,7 @@ export const roof = area<TriplanarMaterial>()({
   'roof.paleSlab': {
     extends: 'roof.mossySlab',
     standard: { color: 0xe6e3da, roughness: 0.93 },
-    triplanar: { pbrGain: 0.92, topMoss: 0.08, mossColor: [0.14, 0.20, 0.04] },
+    triplanar: { pbrGain: 0.92, topMoss: 0.08, mossTint: [0.875, 0.833333, 0.8] },
   },
 });
 
