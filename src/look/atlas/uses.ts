@@ -44,6 +44,7 @@ export const standardUses = area<Use<WoodId | MetalId>>()({
   'house.timber': { material: 'wood.weatheredOak' }, // bargeboards, ridge beams, flume, barrels, wheel rims
   'house.frameTimber': { material: 'wood.weatheredOak' }, // lintels, sills, doors, shutters, fence, spokes
   'castle.beam': { material: 'wood.darkAgedBeam' }, // castle timber
+  'castle.hatchWood': { material: 'wood.bleachedPlank' }, // the keep's roof hatch planks
   'village.iron': { material: 'metal.blackIron' }, // rods, hoops, straps
   'sheep.bell': { material: 'metal.bellBronze' }, // collar bells
   'sheep.clapper': { material: 'metal.darkIron' }, // bell clappers
@@ -81,6 +82,7 @@ export const lambertUses = area<Use<LambertWoodId | LambertMetalId | MatteId>>()
   'modern.roofGarden': { material: 'matte.sedum' }, // the modern house's green-roof tufts
   'hayBale.twine': { material: 'matte.twine' }, // the loops round the trackside hay bales
   'train.roof': { material: 'matte.tarCanvas' }, // cab, coach and boxcar roofs
+  'castle.hatchIron': { material: 'metal.rustedStrap' }, // the roof hatch's straps, nails and ring
 });
 
 export type LambertUseId = keyof typeof lambertUses;

@@ -24,6 +24,7 @@ import {
   createShingledMossRoofSlab,
 } from './masonrySculpt';
 import { buildCastleBotanicalIvy } from './botanicalIvy';
+import { createNailHeadGeo, createRustedRingGeo, createRustedStrapGeo, createWornPlankGeo } from './hatchSculpt';
 import { buildModernBuilding } from './modernBuilding';
 import { buildRocketTower } from './rocketTower';
 import { buildTrainTrack } from './trainTrack';
@@ -34,7 +35,7 @@ import { buildSteamTrain } from './steamTrain';
 import type { ProceduralTextureSet } from './textures';
 import { getControlMode, type SceneVariant } from './params';
 import { mergeIndexed, mergePart } from './mergeParts';
-import { standardMaterial, triplanarMaterial } from '../look/material';
+import { lambertMaterial, standardMaterial, triplanarMaterial } from '../look/material';
 import { look } from '../look/layer';
 
 export interface SmokePlumeConfig {
@@ -2127,8 +2128,19 @@ export function* buildArchitectureSection(
   const addSculptedWall = (
     cx: number, cy: number, cz: number,
     w: number, h: number, d: number,
-    opts: { ruinTop?: boolean; courseH?: number; mossTop?: number; relief?: number } = {}
+    opts: {
+      ruinTop?: boolean; courseH?: number; mossTop?: number; relief?: number;
+      // A course frame shared with neighbours, so the sculpted courses run on across the pieces
+      // (parapet belt into merlons). The texture already does: the castle merge puts every piece in castle space.
+      frame?: { origin: THREE.Vector3; seed: number }; flatBottom?: boolean;
+      // Footprints [x0, z0, x1, z1] in the castle frame of pieces standing on this one.
+      crispTop?: ReadonlyArray<readonly [number, number, number, number]>;
+      footTuck?: readonly [number, number];
+      stepDens?: number;
+    } = {}
   ) => {
+    const f = opts.frame;
+    const off = f ? [cx - f.origin.x, cy - f.origin.y, cz - f.origin.z] as const : undefined;
     const geo = track(createSculptedMasonryBox(w, h, d, {
       courseH: opts.courseH ?? 0.095,
       stoneW: 0.165,
@@ -2136,7 +2148,12 @@ export function* buildArchitectureSection(
       ruinTop: opts.ruinTop ?? false,
       mossTop: opts.mossTop ?? 0.50,
       seed: wallSeed++,
-      stepDens: 0.044,
+      stepDens: opts.stepDens ?? 0.044,
+      frame: off,
+      courseSeed: f?.seed,
+      flatBottom: opts.flatBottom,
+      footTuck: opts.footTuck,
+      crispTop: opts.crispTop?.map(([ax, az, bx, bz]) => [ax - cx, az - cz, bx - cx, bz - cz] as const),
     }));
     const mesh = new THREE.Mesh(geo, sculptedMasonryMat);
     mesh.position.set(cx, cy, cz);
@@ -2192,15 +2209,60 @@ export function* buildArchitectureSection(
   keepInteriorDark.position.set(keepX, 0.41, keepZ - 0.04);
   castle.add(keepInteriorDark);
 
-  // === CONTINUOUS OVERHANGING STONE PARAPET CORNICE BELT (matches reference keep overhang casting deep shadow band!) ===
   const ov = 0.068; // parapet steps outward 6.8cm past the lower keep shaft on all 4 sides!
+
+  // === STEPPED L-SHAPED MEDIEVAL KEEP BATTLEMENTS (aligned flush with overhanging parapet belt, matching reference!) ===
+  // Uses rough sculpted weathered stone courses (NO flat smooth green lids!), with corner merlons stepping down cleanly!
+  const pX = keepW * 0.5 + ov - 0.13;
+  const pZ = keepD * 0.5 + ov - 0.13;
+  const keepMerlons: Array<[number, number, number, number, number, boolean]> = [
+    // Front-left corner (stepped high outer tooth + lower inner shoulder)
+    [-pX,        0.30,  pZ,        0.26, 0.24, false],
+    [-pX + 0.18, 0.17,  pZ,        0.18, 0.22, false],
+    // Front-right L-corner merlon (prominent stepped twin corner matching reference!)
+    [ pX,        0.34,  pZ,        0.27, 0.25, false],
+    [ pX - 0.18, 0.20,  pZ,        0.18, 0.23, false],
+    [ pX,        0.22,  pZ - 0.18, 0.23, 0.18, false],
+    // Back-left crumbled high corner + decaying inner tail (draped in ivy!)
+    [-pX,        0.38, -pZ,        0.28, 0.25, false],
+    [-pX + 0.20, 0.22, -pZ,        0.20, 0.22, false],
+    // Back-center merlon
+    [ 0.04,      0.24, -pZ,        0.25, 0.22, false],
+    // Back-right tall corner merlon + stepped inner wing
+    [ pX,        0.36, -pZ,        0.28, 0.25, false],
+    [ pX,        0.20, -pZ + 0.20, 0.24, 0.18, false],
+    // Mid-left & mid-right parapet teeth
+    [-pX,        0.24,  0.02,      0.23, 0.24, false],
+    [ pX,        0.22,  0.02,      0.23, 0.22, false],
+  ];
+  // An outer merlon face within 2.5 cm of the belt's face is set 2 mm proud of it, so the wall face runs
+  // up from the belt into the merlon (no ledge of belt top in front, no lip hanging past it).
+  const beltOutX = keepW * 0.5 + ov, beltOutZ = keepD * 0.5 + ov;
+  const toBeltFace = (lo: number, hi: number, plane: number): [number, number] => [
+    Math.abs(lo + plane) < 0.025 ? -plane - 0.002 : lo,
+    Math.abs(hi - plane) < 0.025 ? plane + 0.002 : hi,
+  ];
+  // Merlon boxes in the castle frame.
+  const merlonBoxes = keepMerlons.map(([mx, mh, mz, mw, md]) => {
+    const [x0, x1] = toBeltFace(mx - mw * 0.5, mx + mw * 0.5, beltOutX);
+    const [z0, z1] = toBeltFace(mz - md * 0.5, mz + md * 0.5, beltOutZ);
+    return { x0: keepX + x0, x1: keepX + x1, z0: keepZ + z0, z1: keepZ + z1, h: mh };
+  });
+  const merlonFeet = merlonBoxes.map((m) => [m.x0, m.z0, m.x1, m.z1] as const);
+
+  // === CONTINUOUS OVERHANGING STONE PARAPET CORNICE BELT (matches reference keep overhang casting deep shadow band!) ===
   const beltH = 0.16;
   const beltY = keepH - beltH * 0.5 + 0.02;
   const beltT = kt + ov;
-  addSculptedWall(keepX, beltY, keepZ + keepD * 0.5 + ov - beltT * 0.5, keepW + ov * 2, beltH, beltT, { courseH: 0.064, mossTop: 0.22, relief: 0.016 });
-  addSculptedWall(keepX, beltY, keepZ - keepD * 0.5 - ov + beltT * 0.5, keepW + ov * 2, beltH, beltT, { courseH: 0.064, mossTop: 0.22, relief: 0.016 });
-  addSculptedWall(keepX - keepW * 0.5 - ov + beltT * 0.5, beltY, keepZ, beltT, beltH, keepD - kt * 1.7, { courseH: 0.064, mossTop: 0.22, relief: 0.016 });
-  addSculptedWall(keepX + keepW * 0.5 + ov - beltT * 0.5, beltY, keepZ, beltT, beltH, keepD - kt * 1.7, { courseH: 0.064, mossTop: 0.22, relief: 0.016 });
+  // The belt and the merlons share one course frame (origin on the keep top), so courses and joints run
+  // from the belt up into each merlon instead of restarting at every merlon's base.
+  // A finer mesh than other walls (2.2 cm): both pieces sample the course field closely enough to
+  // meet at the merlon foot instead of each smoothing it its own way.
+  const parapetCourses = { courseH: 0.064, stepDens: 0.022, frame: { origin: new THREE.Vector3(keepX, keepH, keepZ), seed: 877 } };
+  addSculptedWall(keepX, beltY, keepZ + keepD * 0.5 + ov - beltT * 0.5, keepW + ov * 2, beltH, beltT, { ...parapetCourses, mossTop: 0.22, relief: 0.016, crispTop: merlonFeet });
+  addSculptedWall(keepX, beltY, keepZ - keepD * 0.5 - ov + beltT * 0.5, keepW + ov * 2, beltH, beltT, { ...parapetCourses, mossTop: 0.22, relief: 0.016, crispTop: merlonFeet });
+  addSculptedWall(keepX - keepW * 0.5 - ov + beltT * 0.5, beltY, keepZ, beltT, beltH, keepD - kt * 1.7, { ...parapetCourses, mossTop: 0.22, relief: 0.016, crispTop: merlonFeet });
+  addSculptedWall(keepX + keepW * 0.5 + ov - beltT * 0.5, beltY, keepZ, beltT, beltH, keepD - kt * 1.7, { ...parapetCourses, mossTop: 0.22, relief: 0.016, crispTop: merlonFeet });
 
   // Repaint points in the castle: one ~83 ms task before (measured 2026-12-04).
   yield;
@@ -2230,32 +2292,12 @@ export function* buildArchitectureSection(
     castle.add(cap);
   };
 
-  // === STEPPED L-SHAPED MEDIEVAL KEEP BATTLEMENTS (aligned flush with overhanging parapet belt, matching reference!) ===
-  // Uses rough sculpted weathered stone courses (NO flat smooth green lids!), with corner merlons stepping down cleanly!
-  const pX = keepW * 0.5 + ov - 0.13;
-  const pZ = keepD * 0.5 + ov - 0.13;
-  const keepMerlons: Array<[number, number, number, number, number, boolean]> = [
-    // Front-left corner (stepped high outer tooth + lower inner shoulder)
-    [-pX,        0.30,  pZ,        0.26, 0.24, false],
-    [-pX + 0.18, 0.17,  pZ,        0.18, 0.22, false],
-    // Front-right L-corner merlon (prominent stepped twin corner matching reference!)
-    [ pX,        0.34,  pZ,        0.27, 0.25, false],
-    [ pX - 0.18, 0.20,  pZ,        0.18, 0.23, false],
-    [ pX,        0.22,  pZ - 0.18, 0.23, 0.18, false],
-    // Back-left crumbled high corner + decaying inner tail (draped in ivy!)
-    [-pX,        0.38, -pZ,        0.28, 0.25, false],
-    [-pX + 0.20, 0.22, -pZ,        0.20, 0.22, false],
-    // Back-center merlon
-    [ 0.04,      0.24, -pZ,        0.25, 0.22, false],
-    // Back-right tall corner merlon + stepped inner wing
-    [ pX,        0.36, -pZ,        0.28, 0.25, false],
-    [ pX,        0.20, -pZ + 0.20, 0.24, 0.18, false],
-    // Mid-left & mid-right parapet teeth
-    [-pX,        0.24,  0.02,      0.23, 0.24, false],
-    [ pX,        0.22,  0.02,      0.23, 0.22, false],
-  ];
-  for (const [mx, mh, mz, mw, md] of keepMerlons) {
-    addSculptedWall(keepX + mx, keepH + mh * 0.5, keepZ + mz, mw, mh, md, { courseH: 0.062, ruinTop: true, mossTop: 0.22, relief: 0.015 });
+  for (const m of merlonBoxes) {
+    addSculptedWall((m.x0 + m.x1) * 0.5, keepH + m.h * 0.5, (m.z0 + m.z1) * 0.5, m.x1 - m.x0, m.h, m.z1 - m.z0, {
+      // The foot tucks 5 mm behind the belt face over its lowest 1.4 cm (all inside the belt), so no
+      // bottom edge shows: the merlon face comes out of the belt face.
+      ...parapetCourses, ruinTop: true, mossTop: 0.22, relief: 0.015, flatBottom: true, footTuck: [0.005, 0.014],
+    });
   }
   // Subtle weathered coping capstones seated cleanly above the 2 intact back merlon crowns (zero top-face overlap!)
   addCopingCap(keepX + pX,   keepH + 0.378, keepZ - pZ, 0.29, 0.036, 0.26, -0.02, 0.02);
@@ -2276,22 +2318,101 @@ export function* buildArchitectureSection(
     bumpMap: textures.beamWoodBump,
   }));
   const curbTopY = roofY + curbH - 0.012;
+  // The hatch: four weathered planks (bleached on top, damp at the edges, one split end), rusted straps
+  // nailed through each plank, moss in the gaps and round the curb, a few dead leaves blown against it.
+  // Its own rng, so nothing else on the castle draws different numbers.
+  const hRng = mulberry32(6203);
+  const hatchWoodMat = track(standardMaterial('castle.hatchWood', { map: textures.beamWoodColor, bumpMap: textures.beamWoodBump }));
+  const hatchIronMat = track(lambertMaterial('castle.hatchIron'));
+  const strapXs = [-0.082, 0.082];
+  // Quantised jitter: each plank sits a step high or low and leans a step, never a smooth random.
+  const q = (steps: number) => Math.floor(hRng() * (steps * 2 + 1)) - steps;
+  const plankTops: number[] = [];
   for (let p = 0; p < 4; p++) {
-    const plank = new THREE.Mesh(track(new THREE.BoxGeometry(0.245, 0.022, 0.046)), darkAgedWoodMat);
-    plank.position.set(hatchX, curbTopY + 0.007, hatchZ + (p - 1.5) * 0.050);
+    const geo = track(createWornPlankGeo(0.245, 0.022, 0.044, {
+      seed: 31 + p * 17,
+      splitAt: p === 3 ? 0.4 : undefined,
+      rustAt: strapXs,
+    }));
+    const plank = new THREE.Mesh(geo, hatchWoodMat);
+    const lift = q(1) * 0.0012;
+    plank.position.set(hatchX, curbTopY + 0.007 + lift, hatchZ + (p - 1.5) * 0.050 + q(1) * 0.0008);
+    plank.rotation.set(q(1) * 0.022, q(1) * 0.008, q(1) * 0.006);
     plank.castShadow = true;
     plank.receiveShadow = true;
     castle.add(plank);
+    plankTops.push(curbTopY + 0.018 + lift);
   }
-  for (const bx of [-0.082, 0.082]) {
-    const strap = new THREE.Mesh(track(new THREE.BoxGeometry(0.016, 0.012, 0.20)), ironMat);
-    strap.position.set(hatchX + bx, curbTopY + 0.018, hatchZ);
+  strapXs.forEach((bx, k) => {
+    const strap = new THREE.Mesh(track(createRustedStrapGeo(0.016, 0.010, 0.20, 71 + k)), hatchIronMat);
+    strap.position.set(hatchX + bx, curbTopY + 0.019, hatchZ);
+    strap.castShadow = true;
+    strap.receiveShadow = true;
     castle.add(strap);
-  }
-  const hatchRing = new THREE.Mesh(track(new THREE.TorusGeometry(0.018, 0.004, 6, 12)), ironMat);
-  hatchRing.rotation.x = Math.PI / 2;
-  hatchRing.position.set(hatchX, curbTopY + 0.022, hatchZ + 0.065);
+    // A nail through the strap into each plank.
+    for (let p = 0; p < 4; p++) {
+      const nail = new THREE.Mesh(track(createNailHeadGeo(0.0042, 90 + k * 4 + p)), hatchIronMat);
+      nail.position.set(hatchX + bx + (hRng() - 0.5) * 0.002, curbTopY + 0.0235, hatchZ + (p - 1.5) * 0.050);
+      // Same shadow flags as the straps: the castle merge then draws all the hatch iron in one call.
+      nail.castShadow = true;
+      nail.receiveShadow = true;
+      castle.add(nail);
+    }
+  });
+  const hatchRing = new THREE.Mesh(track(createRustedRingGeo(0.018, 0.004, 77)), hatchIronMat);
+  hatchRing.position.set(hatchX, Math.max(plankTops[3], plankTops[2]) + 0.003, hatchZ + 0.065);
+  hatchRing.rotation.set(0.05, 0.4, 0.03);
+  hatchRing.castShadow = true;
+  hatchRing.receiveShadow = true;
   castle.add(hatchRing);
+
+  // Moss in the plank gaps and round the curb foot (thicker on the side against the back parapet),
+  // and dead leaves caught in the corner by the curb: one instanced draw.
+  const hatchFlock: Array<{ m: THREE.Matrix4; c: THREE.Color }> = [];
+  const addFlock = (x: number, y: number, z: number, sc: number, flat: number, c: THREE.Color) => {
+    dummy.position.set(x, y, z);
+    dummy.rotation.set((hRng() - 0.5) * 0.3, hRng() * Math.PI * 2, (hRng() - 0.5) * 0.3);
+    dummy.scale.set(sc, sc * flat, sc);
+    dummy.updateMatrix();
+    hatchFlock.push({ m: dummy.matrix.clone(), c });
+  };
+  const mossCol = () => new THREE.Color().setHSL(0.21 + hRng() * 0.05, 0.42 + hRng() * 0.12, 0.13 + hRng() * 0.08);
+  for (let g = 0; g < 3; g++) {
+    const gz = hatchZ + (g - 1) * 0.050;
+    // Moss holds in stretches of a gap, not all along it.
+    const n = 3 + Math.floor(hRng() * 3);
+    for (let i = 0; i < n; i++) {
+      addFlock(hatchX + (hRng() - 0.5) * 0.22, curbTopY + 0.012, gz + (hRng() - 0.5) * 0.003, 0.26 + hRng() * 0.16, 0.5, mossCol());
+    }
+  }
+  const curbHalfX = 0.14, curbHalfZ = 0.12;
+  // Round the curb foot: a band along the back (-z) and left (-x) sides, where the parapet keeps the
+  // stone damp, and a few tufts on the open sides.
+  for (let i = 0; i < 44; i++) {
+    const side = i < 18 ? 0 : i < 32 ? 2 : i < 38 ? 1 : 3;
+    const u = hRng() * 2 - 1;
+    const [ox, oz] = side === 0 ? [u * curbHalfX, -curbHalfZ] : side === 1 ? [u * curbHalfX, curbHalfZ] : side === 2 ? [-curbHalfX, u * curbHalfZ] : [curbHalfX, u * curbHalfZ];
+    const out = -0.004 + hRng() * 0.014;
+    const nx = side === 2 ? -1 : side === 3 ? 1 : 0, nz = side === 0 ? -1 : side === 1 ? 1 : 0;
+    addFlock(hatchX + ox + nx * out, roofY + 0.008, hatchZ + oz + nz * out, 0.36 + hRng() * 0.32, 0.38, mossCol());
+  }
+  // Dead leaves caught against the curb's front-left corner: browns and dull ochre, lying flat.
+  for (let i = 0; i < 10; i++) {
+    const a = hRng() * Math.PI * 0.5;
+    const r = 0.008 + hRng() * 0.045;
+    const leaf = new THREE.Color().setHSL(0.07 + hRng() * 0.04, 0.36 + hRng() * 0.16, 0.24 + hRng() * 0.12);
+    addFlock(hatchX - curbHalfX - Math.cos(a) * r + 0.012, roofY + 0.009, hatchZ + curbHalfZ + Math.sin(a) * r - 0.012, 0.28 + hRng() * 0.16, 0.14, leaf);
+  }
+  const hatchFlockInst = new THREE.InstancedMesh(roofFlockGeo, roofFlockMat, hatchFlock.length);
+  hatchFlockInst.name = 'castleHatchMoss';
+  hatchFlockInst.receiveShadow = true;
+  hatchFlock.forEach((f, i) => {
+    hatchFlockInst.setMatrixAt(i, f.m);
+    hatchFlockInst.setColorAt(i, f.c);
+  });
+  hatchFlockInst.instanceMatrix.needsUpdate = true;
+  if (hatchFlockInst.instanceColor) hatchFlockInst.instanceColor.needsUpdate = true;
+  castle.add(hatchFlockInst);
 
   // Subtle wrought-iron signal brazier (dark charred wood + faint deep coal ash, tucked unobtrusively on roof!)
   const brazX = keepX + 0.18, brazZ = keepZ + 0.12;

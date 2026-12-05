@@ -11,7 +11,7 @@ function hash2(x: number, y: number): number {
  * so computeVertexNormals() wraps smoothly across beveled stone edges instead of creating
  * razor-sharp 90° flat-shaded normal cuts!
  */
-function weldSmoothGeometry(geo: THREE.BufferGeometry, tol = 2e-4): THREE.BufferGeometry {
+export function weldSmoothGeometry(geo: THREE.BufferGeometry, tol = 2e-4): THREE.BufferGeometry {
   const pos = geo.attributes.position;
   const col = geo.attributes.color;
   const srcIdx = geo.index;
@@ -135,6 +135,26 @@ export interface MasonryBoxOptions {
   seed?: number;
   mossTop?: number;
   stepDens?: number;
+  /**
+   * The box centre in a frame shared with its neighbours. Set, the stone courses, their relief and
+   * the stone shade follow that frame (rows from the frame's height, joints from its x and z), so
+   * a merlon's courses run on from the belt under it. Unset, each box starts its courses at its base.
+   */
+  frame?: readonly [number, number, number];
+  /** Seed of the course field when `frame` is set, the same for all boxes that share the frame. */
+  courseSeed?: number;
+  /** No rounding and full relief on the bottom edges: the box rises out of the stone it stands in. */
+  flatBottom?: boolean;
+  /**
+   * [depth, height]: the side faces' lowest `height` tuck in by up to `depth`, so a box sunk into the
+   * stone below crosses that stone's face inside it and shows no bottom edge.
+   */
+  footTuck?: readonly [number, number];
+  /**
+   * Footprints [x0, z0, x1, z1] (box-local) of what stands on this box's top: there the top edge keeps
+   * full relief and no rounding, so the face runs on into the piece above with no rolled crease.
+   */
+  crispTop?: ReadonlyArray<readonly [number, number, number, number]>;
 }
 
 /**
@@ -156,6 +176,24 @@ export function createSculptedMasonryBox(
   const seed = opts.seed ?? 101;
   const mossTop = opts.mossTop ?? 0.48;
   const step = opts.stepDens ?? 0.042;
+  const frame = opts.frame;
+  const [fx, fy, fz] = frame ?? [0, h * 0.5, 0];
+  const cSeed = frame ? (opts.courseSeed ?? seed) : seed;
+  // The shade field keeps its old local origin for boxes without a frame.
+  const [sx, sy, sz] = frame ?? [0, 0, 0];
+  const flatBottom = opts.flatBottom ?? false;
+  const [tuckD, tuckH] = opts.footTuck ?? [0, 1];
+  const crispTop = opts.crispTop ?? [];
+  // 1 inside a footprint, easing to 0 over 2 cm outside it.
+  const crispAt = (x: number, z: number): number => {
+    let m = 0;
+    for (const [ax, az, bx, bz] of crispTop) {
+      const dx = Math.max(ax - x, 0, x - bx), dz = Math.max(az - z, 0, z - bz);
+      const t = Math.min(1, Math.hypot(dx, dz) / 0.02);
+      m = Math.max(m, 1 - t * t * (3 - 2 * t));
+    }
+    return m;
+  };
 
   const segX = Math.max(3, Math.min(48, Math.round(w / step)));
   const segY = Math.max(3, Math.min(48, Math.round(h / step)));
@@ -189,24 +227,32 @@ export function createSculptedMasonryBox(
     const onZ = Math.abs(Math.abs(z0) - d * 0.5) < 1e-4 ? Math.sign(z0) : 0;
 
     // Continuous 3D stone-course displacement evaluated identically on shared edges (zero split-vertex cracks!)
-    const scX = evalStoneCourse(z0 + (onX > 0 ? 0.37 : 1.13), y0 + h * 0.5, courseH, stoneW, seed);
-    const scZ = evalStoneCourse(x0 + (onZ > 0 ? 0.0 : 0.71), y0 + h * 0.5, courseH, stoneW, seed);
-    const scY = evalStoneCourse(x0 + 0.5 * z0, z0 + 0.3 * x0, stoneW * 0.9, stoneW, seed);
+    const scX = evalStoneCourse(z0 + fz + (onX > 0 ? 0.37 : 1.13), y0 + fy, courseH, stoneW, cSeed);
+    const scZ = evalStoneCourse(x0 + fx + (onZ > 0 ? 0.0 : 0.71), y0 + fy, courseH, stoneW, cSeed);
+    const scY = evalStoneCourse(x0 + fx + 0.5 * (z0 + fz), z0 + fz + 0.3 * (x0 + fx), stoneW * 0.9, stoneW, cSeed);
 
     // Taper normal displacement smoothly to 0 along the 12 edges so shared seams stay 100% locked together,
     // while keeping crisp 3D relief across every wall & top face!
     const inX = Math.min(1, Math.abs(Math.abs(x0) - w * 0.5) / 0.032);
-    const inY = Math.min(1, Math.abs(Math.abs(y0) - h * 0.5) / 0.032);
+    const bottom = flatBottom && y0 < 0;
+    const crisp = crispTop.length > 0 && y0 > 0 ? crispAt(x0, z0) : 0;
+    const inY0 = bottom ? 1 : Math.min(1, Math.abs(Math.abs(y0) - h * 0.5) / 0.032);
+    const inY = inY0 + (1 - inY0) * crisp;
     const inZ = Math.min(1, Math.abs(Math.abs(z0) - d * 0.5) / 0.032);
 
     if (onX !== 0) x += onX * (scX.height - 0.35) * relief * inY * inZ;
-    if (onY !== 0) y += onY * (scY.height - 0.35) * relief * 0.85 * inX * inZ;
+    if (onY !== 0 && !(bottom && onY < 0)) y += onY * (scY.height - 0.35) * relief * 0.85 * inX * inZ;
     if (onZ !== 0) z += onZ * (scZ.height - 0.35) * relief * inX * inY;
+    if (tuckD > 0 && y0 < -h * 0.5 + tuckH) {
+      const t = 1 - (y0 + h * 0.5) / tuckH;
+      x -= onX * tuckD * t * t;
+      z -= onZ * tuckD * t * t;
+    }
 
     // 3. True 3D weathered chamfer & chipped stone bevel along all 12 edges & 8 corners (pure position-only -> 100% watertight!)
     const bevR = Math.min(0.028, Math.min(w, h, d) * 0.16);
     const ex = Math.max(0, 1 - (w * 0.5 - Math.abs(x0)) / bevR);
-    const ey = Math.max(0, 1 - (h * 0.5 - Math.abs(y0)) / bevR);
+    const ey = bottom ? 0 : Math.max(0, 1 - (h * 0.5 - Math.abs(y0)) / bevR) * (1 - crisp);
     const ez = Math.max(0, 1 - (d * 0.5 - Math.abs(z0)) / bevR);
     const edgeWear = 0.65 + 0.70 * fbm2D(x0 * 7.5 + y0 * 4.3 + seed * 0.3, z0 * 7.5 - y0 * 5.1, 2, seed + 131);
     const pullX = (ex * ex) * Math.max(ey, ez) * bevR * 0.38 * edgeWear;
@@ -220,8 +266,9 @@ export function createSculptedMasonryBox(
 
     // Pure continuous 3D position-based weathering tint (ZERO binary ny > 0.5 green paint cap cut!)
     // Rich stone blocks & fibrous moss are rendered seamlessly by the triplanar shader across welded beveled edges.
-    const stoneVar = 0.84 + 0.16 * fbm2D(x * 3.2 + z * 2.4 + seed, y * 3.6 - seed * 0.7, 2, seed + 41);
-    const warmShift = (fbm2D(x * 2.1 - z * 1.9, y * 2.5 + seed, 2, seed + 67) - 0.48) * 0.06;
+    const xs = x + sx, ys = y + sy, zs = z + sz;
+    const stoneVar = 0.84 + 0.16 * fbm2D(xs * 3.2 + zs * 2.4 + cSeed, ys * 3.6 - cSeed * 0.7, 2, cSeed + 41);
+    const warmShift = (fbm2D(xs * 2.1 - zs * 1.9, ys * 2.5 + cSeed, 2, cSeed + 67) - 0.48) * 0.06;
     let r = stoneVar + warmShift;
     let g = stoneVar + warmShift * 0.45;
     let b = stoneVar - warmShift * 0.55 - 0.015;

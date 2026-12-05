@@ -48,6 +48,8 @@ export const lambertMetal = area<LambertMaterial>()({
   'metal.girderSteel': { color: 0x6a655c },
   // Weathered rusty iron, lighter than the girder iron so small parts read as metal, not holes.
   'metal.rustyIron': { color: 0x5a4636 },
+  // White base for iron whose vertex colours paint it (dark iron mottled with rust): hand-forged straps.
+  'metal.rustedStrap': { color: 0xffffff, vertexColors: true },
   // White base for pressed steel whose shader paints the steel and stains; instance colours shade each piece.
   'metal.pressedSteel': { color: 0xffffff },
 });

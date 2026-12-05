@@ -8,6 +8,8 @@ export const wood = area<StandardMaterial>()({
   'wood.weatheredOak': { color: 0xc8bca8, roughness: 1.0, metalness: 0.02, envMapIntensity: 0.30, normalScale: 1.12 },
   // Dark aged beam wood with a shallow bump.
   'wood.darkAgedBeam': { color: 0x5c5346, roughness: 0.92, metalness: 0.0, bumpScale: 0.07 },
+  // The same beam wood left out in the weather: the vertex colours paint it (bleached grey, damp edges, rust).
+  'wood.bleachedPlank': { extends: 'wood.darkAgedBeam', color: 0xffffff, vertexColors: true, roughness: 0.95 },
   // Honey-toned waxed wood, a soft sheen.
   'wood.honeyWax': { color: 0xb88958, roughness: 0.58, metalness: 0.03, bumpScale: 0.045 },
   // Dark walnut, flat matte.
