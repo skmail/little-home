@@ -57,6 +57,13 @@ export function buildDebugInfo(src: DebugInfoSource): string {
     hit ? `distance: ${hit.distance.toFixed(2)}` : 'distance: none (sky)',
   ];
   if (name) lines.push(`object: ${name}`);
+  if (hit) {
+    const mats = Array.isArray((hit.object as THREE.Mesh).material)
+      ? ((hit.object as THREE.Mesh).material as THREE.Material[])
+      : [(hit.object as THREE.Mesh).material as THREE.Material];
+    const ids = [...new Set(mats.map((m) => (m?.userData?.foliageKind || m?.userData?.lookUse || '') as string).filter(Boolean))];
+    if (ids.length) lines.push(`look: ${ids.join(', ')}`);
+  }
   lines.push(
     `fov: ${cam.fov.toFixed(1)}`,
     `night: ${src.getNight().toFixed(2)}`,
