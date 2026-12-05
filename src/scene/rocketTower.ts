@@ -2086,7 +2086,8 @@ export function* buildRocketTower(
   const bollardSpots: Array<[number, number]> = [
     [4.65, 2.38],
     [5.35, 3.68],
-    [7.25, 4.92],
+    // On the path's edge, ~0.4 inside the island rim: at 7.25, 4.92 it stood past the rim, over the plate.
+    [6.70, 4.75],
     [-0.52, 2.15],
   ];
   const bollardLights: Array<(e: number) => void> = [];
