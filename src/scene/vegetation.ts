@@ -5,6 +5,7 @@ import { takePaint } from './paintBake';
 import { HEADRACE, LAYOUT, MILL_POND, MODERN_BROOK, TAILRACE, insideFootprint } from './layout';
 import { createSoilMaterial, getIslandRadiusAtAngle, getPathMask, getRiverSample, getSoilWallPoint, getTerrainHeight, getTurfLipPoint } from './terrain';
 import { applyWindSway } from './wind';
+import { PlantColors } from './plantColors';
 import { isInsideTrainMountain2D, isNearTrainTrack2D } from './trainTrack';
 import type { ProceduralTextureSet } from './textures';
 import type { SceneVariant } from './params';
@@ -1969,6 +1970,7 @@ function* buildVegetationSteps(
   );
 
   const pineList: Array<{ mat: THREE.Matrix4; col: THREE.Color }> = [];
+  const pineColors = new PlantColors('foliage.spruceNeedles');
   const trunkList: Array<THREE.Matrix4> = [];
 
   {
@@ -1987,8 +1989,7 @@ function* buildVegetationSteps(
 
       // Dense, organic volumetric spruce boughs — zero primitive filler cone!
       const isBlueSpruce = hueShift >= 0.045;
-      const baseHue = isBlueSpruce ? 0.34 : 0.255 + hueShift * 0.45;
-      const baseSat = isBlueSpruce ? 0.27 : 0.34;
+      const tree = pineColors.plant();
       const tiers = Math.max(22, Math.round(h * 10.6));
 
       for (let t = 0; t < tiers; t++) {
@@ -2014,11 +2015,17 @@ function* buildVegetationSteps(
         dummy.scale.set(tierR * 1.56, tierH, tierR * 1.56);
         dummy.updateMatrix();
 
-        const col = new THREE.Color().setHSL(
-          baseHue - f * 0.022 + (mRng() - 0.5) * 0.018,
-          baseSat + mRng() * 0.09,
-          light * (0.42 + f * f * 0.62) + (mRng() - 0.5) * 0.028
-        );
+        const rH = mRng();
+        const rS = mRng();
+        const rL = mRng();
+        const col = pineColors.add((p, c) => {
+          const base = isBlueSpruce ? p.blue : p.green;
+          c.setHSL(
+            (isBlueSpruce ? base.hue : base.hue + hueShift * 0.45) - f * 0.022 + (rH - 0.5) * p.jitter.hue,
+            base.sat + rS * p.jitter.sat,
+            light * (0.42 + f * f * 0.62) + (rL - 0.5) * p.jitter.light
+          );
+        }, tree);
         pineList.push({ mat: dummy.matrix.clone(), col });
       }
 
@@ -2036,11 +2043,15 @@ function* buildVegetationSteps(
         );
         dummy.scale.set(tipR * 1.48, tipH, tipR * 1.48);
         dummy.updateMatrix();
-        const col = new THREE.Color().setHSL(
-          baseHue - 0.02 + (mRng() - 0.5) * 0.015,
-          baseSat + 0.05,
-          light * (0.86 + sf * 0.18)
-        );
+        const rH = mRng();
+        const col = pineColors.add((p, c) => {
+          const base = isBlueSpruce ? p.blue : p.green;
+          c.setHSL(
+            (isBlueSpruce ? base.hue : base.hue + hueShift * 0.45) + p.tip.hue + (rH - 0.5) * p.tip.hueJitter,
+            base.sat + p.tip.sat,
+            light * (0.86 + sf * 0.18)
+          );
+        }, tree);
         pineList.push({ mat: dummy.matrix.clone(), col });
       }
     }
@@ -2140,14 +2151,17 @@ function* buildVegetationSteps(
   const oakTreeList: Array<THREE.Matrix4> = [];
   const beechTreeList: Array<THREE.Matrix4> = [];
   const treeCanopyList: Array<{ mat: THREE.Matrix4; col: THREE.Color }> = [];
+  const canopyColors = new PlantColors('foliage.broadleafCanopy');
 
   const foliageSprigs: Array<{ mat: THREE.Matrix4; col: THREE.Color }> = [];
+  const sprigColors = new PlantColors('foliage.leafSprig');
 
   for (let dIdx = 0; dIdx < decSpecs.length; dIdx++) {
     const [tx, tz, trunkH, crownR, crownH, hue, light, airy, baseYOverride] = decSpecs[dIdx];
     const ty = baseYOverride !== undefined ? baseYOverride : (getTerrainHeight(tx, tz) - 0.08);
     const useBeech = airy || (dIdx % 2 === 1);
     const skel = useBeech ? beechSkel : oakSkel;
+    const tree = canopyColors.plant();
     const treeYaw = rng() * Math.PI * 2;
     const treeTotalH = trunkH + crownH * 0.84;
     const limbScaleXZ = Math.max(0.68, crownR * (useBeech ? 1.12 : 1.24));
@@ -2199,12 +2213,14 @@ function* buildVegetationSteps(
         const tierAO = anc.tier === 'core' ? 0.56 : anc.tier === 'skirt' ? 0.80 : anc.tier === 'crown' ? 1.04 : 0.92;
         const ao = (0.30 + Math.pow(heightShade, 1.25) * 0.44 + Math.pow(sunSide, 1.25) * 0.26) * tierAO;
         // Per-tree natural woodland variety (dusty sage beech vs slightly warmer golden-olive oak)
-        const speciesHue = useBeech ? 0.16 : 0.11;
-        const col = new THREE.Color().setHSL(
-          speciesHue + (hue - 0.24) * 0.35 - sunSide * 0.018 + (rng() - 0.5) * 0.025,
-          0.10 + sunSide * 0.06 + rng() * 0.05,
-          Math.min(0.56, light * ao * 1.26 + (rng() - 0.5) * 0.022)
-        );
+        const rH = rng();
+        const rS = rng();
+        const rL = rng();
+        const col = canopyColors.add((p, c) => c.setHSL(
+          (useBeech ? p.hue.beech : p.hue.oak) + (hue - 0.24) * 0.35 - sunSide * 0.018 + (rH - 0.5) * p.hueJitter,
+          p.sat[0] + sunSide * 0.06 + rS * p.sat[1],
+          Math.min(p.maxLight, light * ao * 1.26 + (rL - 0.5) * p.lightJitter)
+        ), tree);
         treeCanopyList.push({ mat: dummy.matrix.clone(), col });
       }
     }
@@ -2271,11 +2287,14 @@ function* buildVegetationSteps(
     const isForestShade = x < -2.0 && z < 1.2 ? 1 : 0;
     const isCastleHill = x > 4.2 && z < 0.8 ? 1 : 0;
     const patchAO = 0.50 + 0.50 * Math.sin(x * 1.15 + z * 0.85) * Math.cos(x * 0.75 - z * 1.25);
-    const col = new THREE.Color().setHSL(
-      0.195 + rng() * 0.058 - isFront * 0.012,
-      0.46 + rng() * 0.16,
-      (0.095 + rng() * 0.115 + isFront * 0.028) * (0.64 + patchAO * 0.52) * (isForestShade ? 0.64 : isCastleHill ? 0.64 : isFrontLeft ? 0.88 : 1.0)
-    );
+    const rH = rng();
+    const rS = rng();
+    const rL = rng();
+    const col = sprigColors.add(({ meadow: m }, c) => c.setHSL(
+      m.hue[0] + rH * m.hue[1] - isFront * 0.012,
+      m.sat[0] + rS * m.sat[1],
+      (m.light[0] + rL * m.light[1] + isFront * 0.028) * (0.64 + patchAO * 0.52) * (isForestShade ? 0.64 : isCastleHill ? 0.64 : isFrontLeft ? 0.88 : 1.0)
+    ));
     foliageSprigs.push({ mat: dummy.matrix.clone(), col });
   }
 
@@ -2296,7 +2315,10 @@ function* buildVegetationSteps(
     dummy.rotation.set((rng() - 0.5) * 0.4, rng() * Math.PI * 2, (rng() - 0.5) * 0.4);
     dummy.scale.set(sc * 1.1, sc * 0.65, sc * 1.1);
     dummy.updateMatrix();
-    const col = new THREE.Color().setHSL(0.215 + rng() * 0.055, 0.48 + rng() * 0.18, 0.12 + rng() * 0.12);
+    const rH = rng();
+    const rS = rng();
+    const rL = rng();
+    const col = sprigColors.add(({ moss: m }, c) => c.setHSL(m.hue[0] + rH * m.hue[1], m.sat[0] + rS * m.sat[1], m.light[0] + rL * m.light[1]));
     foliageSprigs.push({ mat: dummy.matrix.clone(), col });
   }
 
@@ -2331,6 +2353,7 @@ function* buildVegetationSteps(
     shrubCenters.push([x, z, 0.42 + rng() * 0.36, 0.22 + rng() * 0.10]);
   }
   for (const [bx, bz, bRad, bLight] of shrubCenters) {
+    const bush = sprigColors.plant();
     const by = getTerrainHeight(bx, bz);
     const puffsPerBush = 5;
     for (let k = 0; k < puffsPerBush; k++) {
@@ -2378,11 +2401,11 @@ function* buildVegetationSteps(
       dummy.updateMatrix();
       const topSun = k === 0 ? 1.26 : (0.64 + (Math.cos(ka) * 0.5 + 0.5) * 0.48);
       const isRightSun = bx > 1.2 && bz > 1.5 ? 1.12 : (bx < -0.5 && bz > 1.2 ? 0.82 : 1.0);
-      const col = new THREE.Color().setHSL(
-        0.178 + rHue * 0.055,
-        0.48 + rSat * 0.16,
-        bLight * topSun * isRightSun * (0.76 + rVal * 0.30)
-      );
+      const col = sprigColors.add(({ bush: b }, c) => c.setHSL(
+        b.hue[0] + rHue * b.hue[1],
+        b.sat[0] + rSat * b.sat[1],
+        bLight * topSun * isRightSun * (b.light[0] + rVal * b.light[1])
+      ), bush);
       foliageSprigs.push({ mat: dummy.matrix.clone(), col });
     }
   }
@@ -2425,11 +2448,11 @@ function* buildVegetationSteps(
     dummy.updateMatrix();
     const isFrontRight = lipPt.x > 0.6 && lipPt.z > 2.2;
     // The hanging clumps are in the shade of the lip: darker than the turf on top.
-    const col = new THREE.Color().setHSL(
-      (isFrontRight ? 0.185 : 0.2) + hue * 0.055,
-      0.46 + hue * 0.18,
-      ((isFrontRight ? 0.2 : 0.16) + light * 0.16) * (1 - 0.3 * hang)
-    );
+    const col = sprigColors.add(({ lip: l }, c) => c.setHSL(
+      (isFrontRight ? l.frontRight.hue : l.hue[0]) + hue * l.hue[1],
+      l.sat[0] + hue * l.sat[1],
+      ((isFrontRight ? l.frontRight.light : l.light[0]) + light * l.light[1]) * (1 - 0.3 * hang)
+    ));
     foliageSprigs.push({ mat: dummy.matrix.clone(), col });
   }
   dummy.rotation.set(0, 0, 0);
@@ -2472,6 +2495,7 @@ function* buildVegetationSteps(
     });
     treeCanopyInst.instanceMatrix.needsUpdate = true;
     if (treeCanopyInst.instanceColor) treeCanopyInst.instanceColor.needsUpdate = true;
+    if (import.meta.hot) canopyColors.watch(treeCanopyInst);
     scene.add(treeCanopyInst);
   }
 
@@ -2485,6 +2509,7 @@ function* buildVegetationSteps(
   });
   pineInst.instanceMatrix.needsUpdate = true;
   if (pineInst.instanceColor) pineInst.instanceColor.needsUpdate = true;
+  if (import.meta.hot) pineColors.watch(pineInst);
   scene.add(pineInst);
 
   const foliageInst = new THREE.InstancedMesh(leafSprigGeo, leafSprigMat, foliageSprigs.length);
@@ -2497,6 +2522,7 @@ function* buildVegetationSteps(
   });
   foliageInst.instanceMatrix.needsUpdate = true;
   if (foliageInst.instanceColor) foliageInst.instanceColor.needsUpdate = true;
+  if (import.meta.hot) sprigColors.watch(foliageInst);
   scene.add(foliageInst);
 
   yield;
@@ -2515,6 +2541,7 @@ function* buildVegetationSteps(
     { amplitude: 0.052, flutter: 1.55, anchorY: 0.0, heightSpan: 0.22, pushScale: 1.08 }
   );
   const grassList: Array<{ mat: THREE.Matrix4; col: THREE.Color }> = [];
+  const grassColors = new PlantColors('foliage.grassBlade');
   for (let i = 0; i < 950; i++) {
     const a = rng() * Math.PI * 2;
     const r = Math.sqrt(rng()) * 8.15;
@@ -2528,9 +2555,12 @@ function* buildVegetationSteps(
     dummy.rotation.set(0, rng() * Math.PI * 2, 0);
     dummy.scale.set(sc, sc, sc);
     dummy.updateMatrix();
+    const rH = rng();
+    const rS = rng();
+    const rL = rng();
     grassList.push({
       mat: dummy.matrix.clone(),
-      col: new THREE.Color().setHSL(0.215 + rng() * 0.055, 0.50 + rng() * 0.18, 0.13 + rng() * 0.13),
+      col: grassColors.add(({ meadow: m }, c) => c.setHSL(m.hue[0] + rH * m.hue[1], m.sat[0] + rS * m.sat[1], m.light[0] + rL * m.light[1])),
     });
   }
   // Extra dense fine grass cushions framing the rocky eddy cove bank!
@@ -2547,9 +2577,12 @@ function* buildVegetationSteps(
     dummy.rotation.set(0, rng() * Math.PI * 2, 0);
     dummy.scale.set(sc, sc, sc);
     dummy.updateMatrix();
+    const rH = rng();
+    const rS = rng();
+    const rL = rng();
     grassList.push({
       mat: dummy.matrix.clone(),
-      col: new THREE.Color().setHSL(0.21 + rng() * 0.05, 0.48 + rng() * 0.16, 0.17 + rng() * 0.15),
+      col: grassColors.add(({ cove: m }, c) => c.setHSL(m.hue[0] + rH * m.hue[1], m.sat[0] + rS * m.sat[1], m.light[0] + rL * m.light[1])),
     });
   }
   const grassInst = new THREE.InstancedMesh(grassGeo, grassMat, grassList.length);
@@ -2560,6 +2593,7 @@ function* buildVegetationSteps(
   });
   grassInst.instanceMatrix.needsUpdate = true;
   if (grassInst.instanceColor) grassInst.instanceColor.needsUpdate = true;
+  if (import.meta.hot) grassColors.watch(grassInst);
   scene.add(grassInst);
 
   // 100% TRUE 3D SCULPTED BIPINNATE WOODLAND FERNS (3D arched stems + 14 pairs of 3D angled feathered pinnae!)
@@ -2575,6 +2609,7 @@ function* buildVegetationSteps(
     { amplitude: 0.048, flutter: 1.15, anchorY: 0.0, heightSpan: 0.28, pushScale: 1.15, radialPush: true }
   );
   const fernList: Array<{ mat: THREE.Matrix4; col: THREE.Color }> = [];
+  const fernColors = new PlantColors('foliage.fernFrond');
   const heroFerns: Array<[number, number, number, number]> = [
     // Natural lush foreground-right fern rosettes (balanced scale & rich olive-emerald green!)
     [1.35, 6.75, 1.18, 0.27],
@@ -2605,9 +2640,11 @@ function* buildVegetationSteps(
     dummy.rotation.set(0, rng() * Math.PI * 2, 0);
     dummy.scale.set(sc, sc * 0.92, sc);
     dummy.updateMatrix();
+    const rH = rng();
+    const rL = rng();
     fernList.push({
       mat: dummy.matrix.clone(),
-      col: new THREE.Color().setHSL(0.22 + rng() * 0.035, 0.48, lum + rng() * 0.05),
+      col: fernColors.add(({ hero: h }, c) => c.setHSL(h.hue[0] + rH * h.hue[1], h.sat, lum + rL * h.lightSpread)),
     });
   }
   for (let i = 0; i < 240; i++) {
@@ -2624,9 +2661,16 @@ function* buildVegetationSteps(
     dummy.scale.set(sc, sc * 0.88, sc);
     dummy.updateMatrix();
     const isFrontSun = z > 2.2;
+    const rH = rng();
+    const rS = rng();
+    const rL = rng();
     fernList.push({
       mat: dummy.matrix.clone(),
-      col: new THREE.Color().setHSL(0.22 + rng() * 0.045, 0.48 + rng() * 0.14, (isFrontSun ? 0.25 : 0.21) + rng() * 0.08),
+      col: fernColors.add(({ meadow: m }, c) => c.setHSL(
+        m.hue[0] + rH * m.hue[1],
+        m.sat[0] + rS * m.sat[1],
+        (isFrontSun ? m.sunnyLight : m.light[0]) + rL * m.light[1]
+      )),
     });
   }
   const fernInst = new THREE.InstancedMesh(fernGeo, fernMat, fernList.length);
@@ -2639,6 +2683,7 @@ function* buildVegetationSteps(
   });
   fernInst.instanceMatrix.needsUpdate = true;
   if (fernInst.instanceColor) fernInst.instanceColor.needsUpdate = true;
+  if (import.meta.hot) fernColors.watch(fernInst);
   scene.add(fernInst);
 
   // 100% TRUE 3D RIBBED BROADLEAF WOODLAND HOSTA / STREAMSIDE PLANT ROSETTES (1 draw call, rich deep woodland green!)
@@ -2654,6 +2699,7 @@ function* buildVegetationSteps(
     { amplitude: 0.036, flutter: 0.95, anchorY: 0.0, heightSpan: 0.16, pushScale: 1.08, radialPush: true }
   );
   const hostaList: Array<{ mat: THREE.Matrix4; col: THREE.Color }> = [];
+  const hostaColors = new PlantColors('foliage.hostaLeaf');
   const hostaRng = mulberry32(73915);
   for (let i = 0; i < 420 && hostaList.length < 78; i++) {
     const a = hostaRng() * Math.PI * 2;
@@ -2673,9 +2719,12 @@ function* buildVegetationSteps(
     dummy.rotation.set((hostaRng() - 0.5) * 0.14, hostaRng() * Math.PI * 2, (hostaRng() - 0.5) * 0.14);
     dummy.scale.set(sc, sc * (0.88 + hostaRng() * 0.26), sc);
     dummy.updateMatrix();
+    const rH = hostaRng();
+    const rS = hostaRng();
+    const rL = hostaRng();
     hostaList.push({
       mat: dummy.matrix.clone(),
-      col: new THREE.Color().setHSL(0.25 + hostaRng() * 0.045, 0.42 + hostaRng() * 0.14, 0.18 + hostaRng() * 0.10),
+      col: hostaColors.add((p, c) => c.setHSL(p.hue[0] + rH * p.hue[1], p.sat[0] + rS * p.sat[1], p.light[0] + rL * p.light[1])),
     });
   }
   const hostaInst = new THREE.InstancedMesh(hostaGeo, hostaMat, hostaList.length);
@@ -2688,6 +2737,7 @@ function* buildVegetationSteps(
   });
   hostaInst.instanceMatrix.needsUpdate = true;
   if (hostaInst.instanceColor) hostaInst.instanceColor.needsUpdate = true;
+  if (import.meta.hot) hostaColors.watch(hostaInst);
   scene.add(hostaInst);
 
   // Photorealistic 3D multi-species wildflower sprays (veined stems/calyxes + pure golden pollen anthers + silk-veined ruffled petals!)
@@ -2728,25 +2778,27 @@ function* buildVegetationSteps(
   );
 
   const flowerList: Array<{ mat: THREE.Matrix4; col: THREE.Color }> = [];
+  const flowerColors = new PlantColors('foliage.petal');
 
-  // [cx, cz, radius, sprayClusterCount, palette] — rich vivid miniature wildflower colors!
-  const flowerZones: Array<[number, number, number, number, Array<number>]> = [
-    [3.35, 5.75, 1.85, 62, [0xffc412, 0xe89b08, 0xffe033, 0xf8f4e2]],
-    [2.25, 6.20, 0.98, 22, [0x7644d8, 0xf8f5eb, 0xffc010, 0x9b66e8]],
-    [4.85, 4.95, 1.45, 32, [0xfcb810, 0xe89c0c, 0xf8f2dc]],
-    [3.85, 3.65, 1.35, 20, [0xf6b412, 0xf6f0dc, 0x7c48d4]],
-    // Rich vivid white, golden-yellow & deep violet wildflower bank above the rocky eddy cove!
-    [-2.35, 2.55, 1.25, 40, [0xffffff, 0xffc214, 0x7b46da, 0xffd828]],
-    [-3.42, 3.65, 1.15, 34, [0xffffff, 0xffbe12, 0x723ed0, 0xf6f0de]],
+  // [cx, cz, radius, sprayClusterCount]; bed i takes colour list i of foliage.petal.
+  const flowerZones: Array<[number, number, number, number]> = [
+    [3.35, 5.75, 1.85, 62],
+    [2.25, 6.20, 0.98, 22],
+    [4.85, 4.95, 1.45, 32],
+    [3.85, 3.65, 1.35, 20],
+    // White, golden-yellow & deep violet wildflower bank above the rocky eddy cove
+    [-2.35, 2.55, 1.25, 40],
+    [-3.42, 3.65, 1.15, 34],
     // Foreground-left & bridge-bank wildflowers
-    [-3.6, 4.6, 2.0, 26, [0x7c62b2, 0xe8e4d8, 0xe2b61e]],
-    [-5.8, 3.2, 1.4, 16, [0x785eac, 0xe0b21e, 0xe6e2d2]],
-    [-1.6, 1.4, 1.5, 22, [0xe8e4d4, 0xe4b820, 0x8268b6]],
-    [4.6, -2.5, 1.4, 18, [0xe4b81e, 0xd29c14]],
-    [4.3, 0.2, 1.2, 12, [0x7c62b0, 0xe8e4d4]],
+    [-3.6, 4.6, 2.0, 26],
+    [-5.8, 3.2, 1.4, 16],
+    [-1.6, 1.4, 1.5, 22],
+    [4.6, -2.5, 1.4, 18],
+    [4.3, 0.2, 1.2, 12],
   ];
 
-  for (const [cx, cz, rad, clusters, palette] of flowerZones) {
+  for (let bed = 0; bed < flowerZones.length; bed++) {
+    const [cx, cz, rad, clusters] = flowerZones[bed];
     for (let b = 0; b < clusters; b++) {
       const a = rng() * Math.PI * 2;
       const d = Math.sqrt(rng()) * rad;
@@ -2754,8 +2806,8 @@ function* buildVegetationSteps(
       const bz = cz + Math.sin(a) * d;
       if (!isClearGround(bx, bz, true)) continue;
       if (getPathMask(bx, bz) > 0.62) continue;
-      const hex = palette[Math.floor(rng() * palette.length)];
-      const baseCol = new THREE.Color(hex);
+      const rPick = rng();
+      const cluster = flowerColors.plant();
       const spraysInCluster = 2 + Math.floor(rng() * 2);
 
       for (let f = 0; f < spraysInCluster; f++) {
@@ -2769,7 +2821,12 @@ function* buildVegetationSteps(
         dummy.rotation.set((rng() - 0.5) * 0.24, rng() * Math.PI * 2, (rng() - 0.5) * 0.24);
         dummy.scale.set(sc, sc * (0.9 + rng() * 0.35), sc);
         dummy.updateMatrix();
-        const c = baseCol.clone().offsetHSL((rng() - 0.5) * 0.015, 0, (rng() - 0.5) * 0.06);
+        const rH = rng();
+        const rL = rng();
+        const c = flowerColors.add((p, out) => {
+          const list = p.beds[bed % p.beds.length];
+          out.setHex(list[Math.floor(rPick * list.length)]).offsetHSL((rH - 0.5) * p.jitter.hue, 0, (rL - 0.5) * p.jitter.light);
+        }, cluster);
         flowerList.push({ mat: dummy.matrix.clone(), col: c });
       }
     }
@@ -2796,6 +2853,7 @@ function* buildVegetationSteps(
   centerInst.instanceMatrix.needsUpdate = true;
   flowerInst.instanceMatrix.needsUpdate = true;
   if (flowerInst.instanceColor) flowerInst.instanceColor.needsUpdate = true;
+  if (import.meta.hot) flowerColors.watch(flowerInst);
   scene.add(stemInst, centerInst, flowerInst);
 
   yield;
@@ -2829,16 +2887,19 @@ function* buildVegetationSteps(
     { amplitude: 0.056, flutter: 1.4, anchorY: 0.0, heightSpan: 0.34, pushScale: 1.18 }
   );
   const spireList: Array<{ mat: THREE.Matrix4; col: THREE.Color }> = [];
-  const spireZones: Array<[number, number, number, number, number[]]> = [
-    [3.2, 5.4, 1.85, 34, [0x8e5ce6, 0x7346d4, 0xd86b9c, 0xf2c029]],
-    [4.9, 4.5, 1.55, 22, [0x8654e0, 0xf0be26, 0xd46292]],
-    [-2.5, 2.7, 1.45, 28, [0x8b58e2, 0xdc72a4, 0xf6c938, 0x6280e8]],
-    [-3.7, 4.3, 1.85, 26, [0x8454dc, 0x677ee2, 0xd86c9a]],
-    [-1.4, 1.35, 1.35, 18, [0x9260ea, 0xdc72a2, 0xf2c436]],
-    [4.5, 1.4, 1.35, 16, [0x8656de, 0xf0c02c]],
-    [4.4, -2.4, 1.25, 14, [0x8858de, 0xe8b824]],
+  const spireColors = new PlantColors('foliage.spireFloret');
+  // [cx, cz, radius, count]; bed i takes colour list i of foliage.spireFloret.
+  const spireZones: Array<[number, number, number, number]> = [
+    [3.2, 5.4, 1.85, 34],
+    [4.9, 4.5, 1.55, 22],
+    [-2.5, 2.7, 1.45, 28],
+    [-3.7, 4.3, 1.85, 26],
+    [-1.4, 1.35, 1.35, 18],
+    [4.5, 1.4, 1.35, 16],
+    [4.4, -2.4, 1.25, 14],
   ];
-  for (const [cx, cz, rad, cnt, pal] of spireZones) {
+  for (let bed = 0; bed < spireZones.length; bed++) {
+    const [cx, cz, rad, cnt] = spireZones[bed];
     for (let i = 0; i < cnt; i++) {
       const a = botRng() * Math.PI * 2;
       const d = Math.sqrt(botRng()) * rad;
@@ -2852,7 +2913,13 @@ function* buildVegetationSteps(
       dummy.rotation.set((botRng() - 0.5) * 0.20, botRng() * Math.PI * 2, (botRng() - 0.5) * 0.20);
       dummy.scale.set(sc, sc * (0.88 + botRng() * 0.36), sc);
       dummy.updateMatrix();
-      const col = new THREE.Color(pal[Math.floor(botRng() * pal.length)]).offsetHSL((botRng() - 0.5) * 0.02, 0, (botRng() - 0.5) * 0.06);
+      const rPick = botRng();
+      const rH = botRng();
+      const rL = botRng();
+      const col = spireColors.add((p, c) => {
+        const list = p.beds[bed % p.beds.length];
+        c.setHex(list[Math.floor(rPick * list.length)]).offsetHSL((rH - 0.5) * p.jitter.hue, 0, (rL - 0.5) * p.jitter.light);
+      });
       spireList.push({ mat: dummy.matrix.clone(), col });
     }
   }
@@ -2872,6 +2939,7 @@ function* buildVegetationSteps(
   spireStemInst.instanceMatrix.needsUpdate = true;
   spireInst.instanceMatrix.needsUpdate = true;
   if (spireInst.instanceColor) spireInst.instanceColor.needsUpdate = true;
+  if (import.meta.hot) spireColors.watch(spireInst);
   scene.add(spireStemInst, spireInst);
 
   // B) Riverbank Sedge Reeds & Velvet Cattails hugging the river edges, eddy cove & tailrace!
@@ -2886,6 +2954,7 @@ function* buildVegetationSteps(
     { amplitude: 0.064, flutter: 1.35, anchorY: 0.0, heightSpan: 0.45, pushScale: 1.24 }
   );
   const reedList: Array<{ mat: THREE.Matrix4; col: THREE.Color }> = [];
+  const reedColors = new PlantColors('foliage.reed');
   for (let i = 0; i < 420 && reedList.length < 92; i++) {
     const a = botRng() * Math.PI * 2;
     const r = Math.sqrt(botRng()) * 8.25;
@@ -2921,8 +2990,12 @@ function* buildVegetationSteps(
     dummy.scale.set(sc, sc * (0.85 + botRng() * 0.38), sc);
     dummy.updateMatrix();
     // Neutral subtle tint multiplier preserves both emerald sedge blades and chestnut cattail heads!
-    const v = 0.84 + botRng() * 0.30;
-    reedList.push({ mat: dummy.matrix.clone(), col: new THREE.Color(v * 0.96, v, v * 0.92) });
+    const rV = botRng();
+    const col = reedColors.add(({ value, tint }, c) => {
+      const v = value[0] + rV * value[1];
+      c.setRGB(v * tint[0], v * tint[1], v * tint[2]);
+    });
+    reedList.push({ mat: dummy.matrix.clone(), col });
   }
   const reedInst = new THREE.InstancedMesh(reedGeo, reedMat, reedList.length);
   reedInst.name = 'riverbankReedsAndCattails';
@@ -2934,6 +3007,7 @@ function* buildVegetationSteps(
   });
   reedInst.instanceMatrix.needsUpdate = true;
   if (reedInst.instanceColor) reedInst.instanceColor.needsUpdate = true;
+  if (import.meta.hot) reedColors.watch(reedInst);
   scene.add(reedInst);
 
   // C) Woodland Mushrooms / Toadstools tucked into shady mossy forest roots & damp stones!

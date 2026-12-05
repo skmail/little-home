@@ -13,6 +13,7 @@ import { buildHouseRaven, type RavenPerch } from './raven';
 import { type PaintCanvas, toHtmlCanvas } from './paintCanvas';
 import { takePaint } from './paintBake';
 import { mergeIndexed, mergePart } from './mergeParts';
+import { PlantColors } from './plantColors';
 import { lambertMaterial, standardMaterial, triplanarMaterial } from '../look/material';
 
 export interface ModernBuildingHandle {
@@ -1705,6 +1706,7 @@ export function* buildModernBuilding(
 
   const tuftMatrices: THREE.Matrix4[] = [];
   const tuftColors: THREE.Color[] = [];
+  const sedumColors = new PlantColors('foliage.sedumTuft');
   const dummy = new THREE.Object3D();
 
   // Dense fine low-pile sedum, moss & meadow herbs strictly bounded inside every curved organic green-roof parapet!
@@ -1725,11 +1727,15 @@ export function* buildModernBuilding(
       dummy.updateMatrix();
       tuftMatrices.push(dummy.matrix.clone());
 
-      // Natural architectural sedum green-roof palette (#57642c olive-sage + subtle herbal highlights)
-      const h = 0.20 + rng() * 0.058;
-      const s = 0.34 + rng() * 0.18;
-      const l = (isAccent ? 0.24 : 0.185) + rng() * 0.11;
-      tuftColors.push(new THREE.Color().setHSL(h, s, l));
+      // Sedum green-roof palette (olive-sage, the accents lighter): foliage.sedumTuft
+      const rH = rng();
+      const rS = rng();
+      const rL = rng();
+      tuftColors.push(sedumColors.add(({ bed: b }, c) => c.setHSL(
+        b.hue[0] + rH * b.hue[1],
+        b.sat[0] + rS * b.sat[1],
+        (isAccent ? b.accentLight : b.light[0]) + rL * b.light[1]
+      )));
     }
   }
   // Small moss/grass tufts tucked organically along the sides of the floating concrete garden steps
@@ -1741,7 +1747,9 @@ export function* buildModernBuilding(
       dummy.scale.set(sc, sc * 0.68, sc);
       dummy.updateMatrix();
       tuftMatrices.push(dummy.matrix.clone());
-      tuftColors.push(new THREE.Color().setHSL(0.22 + rng() * 0.04, 0.42, 0.20 + rng() * 0.07));
+      const rH = rng();
+      const rL = rng();
+      tuftColors.push(sedumColors.add(({ step: t }, c) => c.setHSL(t.hue[0] + rH * t.hue[1], t.sat, t.light[0] + rL * t.light[1])));
     }
   }
 
@@ -1755,6 +1763,7 @@ export function* buildModernBuilding(
   }
   greenRoofInst.instanceMatrix.needsUpdate = true;
   if (greenRoofInst.instanceColor) greenRoofInst.instanceColor.needsUpdate = true;
+  if (import.meta.hot) sedumColors.watch(greenRoofInst);
   group.add(greenRoofInst);
 
   // REAL 3D sculpted veined botanical ivy cascades spilling over the concrete parapets & planter box!

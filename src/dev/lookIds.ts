@@ -17,5 +17,7 @@ export function lookIdsOf(mat: THREE.Material): string {
   const entry = look(id) as { surface?: string; texture?: string; topTexture?: string };
   const more = [entry.surface, entry.texture && `pbr.${entry.texture}`, entry.topTexture && `pbr.${entry.topTexture}`].filter(Boolean);
   if (entry.surface) more.push('moss.color');
+  // Instance colours from a palette entry (src/scene/plantColors.ts), when it is not the kind.
+  if (mat.userData.plantPalette) more.push(mat.userData.plantPalette as string);
   return `${use} → ${id}${more.length ? ` (${more.join(', ')})` : ''}`;
 }

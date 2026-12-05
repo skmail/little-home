@@ -129,6 +129,11 @@ function merge(base: unknown, over: unknown): unknown {
   return out;
 }
 
+/** `over` merged onto `base` by the layer rules, for an entry that holds its own partial values (foliage `variants`). */
+export function mergeLook<T>(base: T, over: DeepPartial<T>): T {
+  return merge(base, over) as T;
+}
+
 function extendsOf(v: unknown): Id | undefined {
   return isPlain(v) && typeof v.extends === 'string' ? (v.extends as Id) : undefined;
 }
