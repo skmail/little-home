@@ -5,7 +5,7 @@ import { SHEEP_SCULPT } from '../sculptJobs';
 import type { ProceduralTextureSet } from '../textures';
 import type { WalkGrid } from '../walkGrid';
 import type { SceneVariant } from '../params';
-import { type Sculpt, type Track, detRand } from './shared';
+import { type Sculpt, type Spring, type Track, detRand, springStep } from './shared';
 
 /**
  * Handcrafted stitched leather collar + forged cast-bronze alpine sheep bell!
@@ -239,10 +239,8 @@ export function buildSheepFlock(
     seed: number;
     bodyId: number;
     // Smoothly blended pose channels (zero snapping between grazing, looking up & walking!)
-    curDip: number;
-    dipVel: number;
-    curTurn: number;
-    turnVel: number;
+    dip: Spring;
+    turn: Spring;
     curWalkW: number;
     /** Ground covered (sculpt units) and body turn (rad) per leg cycle, smoothed: the stance hooves
      *  move back and turn back by them (shader), so they stay planted. */
@@ -251,8 +249,7 @@ export function buildSheepFlock(
     curRx: number;
     curRz: number;
     curBob: number;
-    curBell: number;
-    bellVel: number;
+    bell: Spring;
   }
 
   // Body radius against scenery and other animals, before scale: covers nose to rump (0.44 long).
@@ -332,18 +329,15 @@ export function buildSheepFlock(
       phase: i * 1.7,
       seed: 17 + i * 31,
       bodyId: -1,
-      curDip: initDip,
-      dipVel: 0,
-      curTurn: 0,
-      turnVel: 0,
+      dip: { x: initDip, v: 0 },
+      turn: { x: 0, v: 0 },
       curWalkW: initState === 1 ? 1.0 : 0.0,
       stepFwd: SHEEP_STRIDE,
       stepTurn: 0,
       curRx: 0,
       curRz: initRz,
       curBob: 0,
-      curBell: initBell,
-      bellVel: 0,
+      bell: { x: initBell, v: 0 },
     });
   });
 
@@ -485,7 +479,7 @@ export function buildSheepFlock(
         targetBell = Math.sin(a.phase * 1.15) * 0.34;
       } else if (a.state === 0) {
         // Only nibble once the head has smoothly lowered down into the grass!
-        const grazeReady = Math.max(0, Math.min(1, (a.curDip - 0.14) / 0.18));
+        const grazeReady = Math.max(0, Math.min(1, (a.dip.x - 0.14) / 0.18));
         const chew = (Math.sin(time * 4.2 + a.phase) * 0.07 + Math.sin(time * 1.1 + a.phase) * 0.10) * grazeReady;
         targetDip = 0.32 + chew;
         targetTurn = Math.sin(time * 1.6 + a.phase) * 0.08;
@@ -506,34 +500,9 @@ export function buildSheepFlock(
 
       // Critically-damped C1 spring for head dip, head turn & bell swing -> organic ease-in/ease-out, zero snap!
       const h = Math.min(dt, 0.05);
-      {
-        const wD = 4.2;
-        const fD = 1 + 2 * h * wD;
-        const hooD = h * wD * wD;
-        const hhooD = h * hooD;
-        const invD = 1 / (fD + hhooD);
-        const nextDip = (fD * a.curDip + h * a.dipVel + hhooD * targetDip) * invD;
-        a.dipVel = (a.dipVel + hooD * (targetDip - a.curDip)) * invD;
-        a.curDip = nextDip;
-
-        const wT = 3.8;
-        const fT = 1 + 2 * h * wT;
-        const hooT = h * wT * wT;
-        const hhooT = h * hooT;
-        const invT = 1 / (fT + hhooT);
-        const nextTurn = (fT * a.curTurn + h * a.turnVel + hhooT * targetTurn) * invT;
-        a.turnVel = (a.turnVel + hooT * (targetTurn - a.curTurn)) * invT;
-        a.curTurn = nextTurn;
-
-        const wB = 5.4;
-        const fB = 1 + 2 * h * wB;
-        const hooB = h * wB * wB;
-        const hhooB = h * hooB;
-        const invB = 1 / (fB + hhooB);
-        const nextBell = (fB * a.curBell + h * a.bellVel + hhooB * targetBell) * invB;
-        a.bellVel = (a.bellVel + hooB * (targetBell - a.curBell)) * invB;
-        a.curBell = nextBell;
-      }
+      springStep(a.dip, targetDip, 4.2, h);
+      springStep(a.turn, targetTurn, 3.8, h);
+      springStep(a.bell, targetBell, 5.4, h);
 
       // Exponential smoothing for body pitch/roll/bob & leg stride weight (keeps continuous phase -> zero leg pop!)
       const bodyK = 1 - Math.exp(-h * 4.5);
@@ -544,10 +513,10 @@ export function buildSheepFlock(
       a.curBob += (targetBob - a.curBob) * walkK;
 
       const y = getTerrainHeight(a.x, a.z) + 0.004 + a.curBob;
-      writeSheepInstance(i, a.x, y, a.z, a.curRx, a.yaw, a.curRz, a.scale, a.bellIdx, a.curBell);
+      writeSheepInstance(i, a.x, y, a.z, a.curRx, a.yaw, a.curRz, a.scale, a.bellIdx, a.bell.x);
       // The head nods with each fore step (twice a cycle), as a walking sheep does.
-      sheepAnimData[off] = a.curDip + Math.sin(a.phase * 2 + 0.6) * 0.035 * a.curWalkW;
-      sheepAnimData[off + 1] = a.curTurn;
+      sheepAnimData[off] = a.dip.x + Math.sin(a.phase * 2 + 0.6) * 0.035 * a.curWalkW;
+      sheepAnimData[off + 1] = a.turn.x;
       sheepAnimData[off + 2] = a.phase;
       sheepAnimData[off + 3] = a.curWalkW;
       sheepStepData[i * 2] = a.stepFwd;
