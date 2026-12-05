@@ -194,6 +194,17 @@ function hydratePBRSet(raw: RawPBRMaterialData, maxAniso = 8): PBRMaterialSet {
   };
 }
 
+/** Dev only (look hot swap): new bytes into a live set, so every material that samples it updates. */
+export function refillPBRSet(set: PBRMaterialSet, raw: RawPBRMaterialData): void {
+  const maps: [THREE.DataTexture, Uint8Array][] = [[set.albedo, raw.albedo], [set.normal, raw.normal], [set.pack, raw.pack]];
+  for (const [tex, data] of maps) {
+    // GPU storage is sized once; a new size needs new storage.
+    if (tex.image.width !== raw.size) tex.dispose();
+    tex.image = { data, width: raw.size, height: raw.size };
+    tex.needsUpdate = true;
+  }
+}
+
 /**
  * Draws seamlessly-wrapped branching rock fracture cracks directly into a Float32 heightfield
  * (and darkens/roughens a crack mask array) so individual stones carry authentic weathered fractures!

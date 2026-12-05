@@ -26,7 +26,11 @@ flowchart LR
 - [x] 1. Core: `look`, `glsl` includes, layer stack from `?effect=a,b`, the effect dropdown from the files.
   Atlas areas: `post.grade` (split into 11 stage chunks), `pbr.naturalStone`, the river stones (`stone.*`, `river.*Rock`).
   Example effect `granite` (wraps a texture, changes a material, replaces a grade stage and adds a uniform).
-- [ ] 2. Hot-swap in place (dev only): a Vite plugin re-imports a changed atlas, effect or `.glsl` file. Only the slots that changed rebuild. Shader text: one program. Values: set on the object.
+- [x] 2. Hot-swap in place (dev only): a Vite plugin re-imports a changed atlas, effect or `.glsl` file. Only the slots that changed rebuild. Shader text: one program. Values: set on the object.
+  The `look-hot` plugin (`vite.config.ts`, serve only) makes each atlas area accept its own update, and `layer.ts` accept its effects.
+  `watchLook(read, apply)` records the ids that `read` looks up. After an update, `layer.ts` compares each id's default and layer values, before and after, and runs `apply` again only where an id changed.
+  Watchers: the grade pass (uniform values; new text = one program), stone materials (values on the material), PBR sets (the generator runs again on the main thread, bytes into the live textures).
+  A changed id that was read but has no watcher reloads the page. Proof: `node scratch/look/hot.mjs` (8 cases, real app on its own dev server).
 - [ ] 3. Dev panel: generated from the params of the active entries (numbers → sliders, colours → pickers). "Save as effect" writes the file. You open it; no key is chosen by me.
 - [ ] 4. The other 13 stone uses (architecture, rocketTower, trainMountain, modernBuilding, terrain) move to `use` lines. Near-duplicate stones are merged only after a side-by-side and your choice.
 - [ ] 5. `extends` for entries, then the triplanar `procMode` chains (`triplanarPBR.ts:178`) become `surface.*` entries.
@@ -41,3 +45,4 @@ flowchart LR
 |---|---|---|---|---|
 | baseline (6983fc2) | 1,671,849 B | 42,453 B | — | — |
 | 1 | 1,676,672 B (+4.8 kB, +0.29 %), no extra chunk | 45,083 B (+2.6 kB) | programs identical (72 / 76 / 91, source hashes); pixel diff only on moving objects (wheel, train, water) | identical (28 / 28) |
+| 2 | 1,676,699 B (+27 B vs 1), no hot-swap code in the build | 45,083 B (same bytes) | programs identical (72 / 76 / 91) | not run: worker chunk same bytes |

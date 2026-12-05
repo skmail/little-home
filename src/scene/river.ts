@@ -3,7 +3,6 @@ import { getIslandRadiusAtAngle, getRiverSample, getTerrainHeight, RIVER_CENTERL
 import { plateTopHeightAt } from './plateAndTable';
 import { clamp, distanceToPolyline, fbm2D, mulberry32, smoothstep } from './noise';
 import { createFracturedRockGeo } from './triplanarPBR';
-import { look } from '../look/layer';
 import { stoneMaterial } from '../look/stone';
 import type { ProceduralTextureSet } from './textures';
 import { HEADRACE, HEADRACE_HALF_WIDTH, LAYOUT } from './layout';
@@ -1047,8 +1046,8 @@ function* buildRiverSteps(
   const rockBaseGeo = track(createFracturedRockGeo(0.28, 777, 3, 0.72));
 
   // Materials come from the look atlas (src/look/atlas/stone.ts); effects can replace them per place.
-  const wetRockMat = track(stoneMaterial(look('river.fallRock').material, textures));
-  const bankRockMat = track(stoneMaterial(look('river.bankRock').material, textures));
+  const wetRockMat = track(stoneMaterial('river.fallRock', textures));
+  const bankRockMat = track(stoneMaterial('river.bankRock', textures));
 
   const wetRocks: Array<{ pos: THREE.Vector3; rot: THREE.Euler; scl: THREE.Vector3; col: THREE.Color }> = [];
   const bankRocks: Array<{ pos: THREE.Vector3; rot: THREE.Euler; scl: THREE.Vector3; col: THREE.Color }> = [];

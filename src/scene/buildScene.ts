@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { SCENE_PARAMS, type SceneVariant } from './params';
 import { createProceduralTextures, type ProceduralTextureSet } from './textures';
 import { createProceduralTexturesAsync } from './textureLoader';
+import { watchPbrTextures } from '../look/hot';
 import { sculptJobsForVariant } from './sculptJobs';
 import { sculptsReady, startSculptBake, takeSculpt } from './sculptBake';
 import { paintJobsForVariant } from './paintJobs';
@@ -194,6 +195,7 @@ export async function buildSceneAsync(
   const textures = await createProceduralTexturesAsync((workerPct, label) => {
     onProgress?.(Math.round(3 + workerPct * 51), label);
   }, maxAnisotropy);
+  if (import.meta.hot) watchPbrTextures(textures.pbr);
 
   onProgress?.(56, 'Lighting stoneware studio…');
   await maybeYield();

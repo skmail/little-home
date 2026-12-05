@@ -28,11 +28,17 @@ export type Layer = { [K in Id]?: DeepPartial<Atlas[K]> };
 
 const registry = new Map<string, unknown>();
 
+/** Dev only: open while a hot update re-runs atlas and effect modules (see beginLookSwap). */
+let swap: { registry: Map<string, unknown>; stack: Layer[]; defined: Set<string> } | null = null;
+
 /** Registers an atlas area. Values are typed V; the keys stay literal, so they become ids. */
 export function area<V>() {
   return <K extends string>(entries: Record<K, V>): Record<K, V> => {
     for (const k in entries) {
-      if (registry.has(k)) throw new Error(`look: atlas id "${k}" is defined twice`);
+      // A hot update re-runs the area's module, which defines its ids again, once each.
+      const again = import.meta.env.DEV && swap !== null && !swap.defined.has(k);
+      if (registry.has(k) && !again) throw new Error(`look: atlas id "${k}" is defined twice`);
+      if (import.meta.env.DEV) swap?.defined.add(k);
       registry.set(k, entries[k]);
     }
     return entries;
@@ -54,6 +60,7 @@ export function effectNamesFromQuery(search: string): string[] {
 }
 
 let stack: Layer[] = [];
+let stackNames: string[] = [];
 const resolved = new Map<string, unknown>();
 
 /**
@@ -71,6 +78,7 @@ export async function loadLayers(names: string[], checkIds = true): Promise<void
       return (await load()).default;
     })
   );
+  stackNames = names;
   resolved.clear();
   if (checkIds) {
     stack.forEach((l, i) => {
@@ -109,6 +117,10 @@ function merge(base: unknown, over: unknown): unknown {
 
 /** The entry for `id`: the atlas default with every layer merged over it, in order. */
 export function look<K extends Id>(id: K): Atlas[K] {
+  if (import.meta.env.DEV) {
+    everRead.add(id);
+    reading?.add(id);
+  }
   const base = registry.get(id);
   if (base === undefined) throw new Error(`look: unknown atlas id "${id}" (is its area imported here?)`);
   if (stack.length === 0) return base as Atlas[K];
@@ -138,4 +150,95 @@ export function glsl(source: string): string {
     if (typeof chunk !== 'string') throw new Error(`glsl: atlas id "${id}" is not GLSL text`);
     return glsl(chunk);
   });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Hot swap (dev only). The look-hot plugin (vite.config.ts) makes each atlas area accept its own
+// update and this file accept its effects; hot.ts brackets the update with beginLookSwap /
+// endLookSwap. A build drops all of this: the callers sit inside `if (import.meta.hot)`.
+
+interface Watcher {
+  read: () => unknown;
+  apply: (value: unknown) => void;
+  /** The atlas ids the last read() looked up. */
+  ids: Set<string>;
+}
+
+const watchers: Watcher[] = [];
+/** Every id this thread has looked up. A changed id outside it affects nothing yet. */
+const everRead = new Set<string>();
+/** The ids the running read() looks up, or null outside a read. */
+let reading: Set<string> | null = null;
+
+function track(w: Watcher): unknown {
+  const outer = reading;
+  reading = w.ids = new Set();
+  try {
+    return w.read();
+  } finally {
+    reading = outer;
+  }
+}
+
+/**
+ * Dev only. `read` builds a value from atlas entries; `apply` puts a new value on the live
+ * objects. After a hot update, `apply(read())` runs again only when an entry that `read` looked
+ * up has changed. Call it inside `if (import.meta.hot)`, so a build drops it with its closures.
+ */
+export function watchLook<T>(read: () => T, apply: (value: T) => void): void {
+  const w: Watcher = { read, apply: apply as (value: unknown) => void, ids: new Set() };
+  track(w);
+  watchers.push(w);
+}
+
+/** Dev only: before a hot update re-runs atlas or effect modules. */
+export function beginLookSwap(): void {
+  swap ??= { registry: new Map(registry), stack: [...stack], defined: new Set() };
+}
+
+/** Dev only: the new layer of a loaded effect whose file changed (the look-hot plugin's accept() calls it). */
+export function swapLayer(name: string, layer: Layer): void {
+  stackNames.forEach((n, i) => {
+    if (n === name) stack[i] = layer;
+  });
+}
+
+/**
+ * Atlas values are equal when their data is. A function is the same while its source text is
+ * (a re-run module makes new function objects); a change only to a module constant that a
+ * function reads is not seen, so save the function too.
+ */
+function same(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a === 'function' && typeof b === 'function') return a.toString() === b.toString();
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
+  const x = a as Record<string, unknown>;
+  const y = b as Record<string, unknown>;
+  const keys = Object.keys(x);
+  return keys.length === Object.keys(y).length && keys.every((k) => same(x[k], y[k]));
+}
+
+/**
+ * Dev only: after the update. Finds the ids whose default or layer value changed and runs again
+ * only the watchers that read one. Returns the changed ids that were read, but by no watcher:
+ * the caller reloads the page for those, as nothing else can apply them.
+ */
+export function endLookSwap(): string[] {
+  if (swap === null) return [];
+  const before = swap;
+  swap = null;
+  const changed = [...registry.keys()].filter(
+    (id) =>
+      !same(before.registry.get(id), registry.get(id)) ||
+      stack.some((l, i) => !same(before.stack[i][id as Id], l[id as Id]))
+  );
+  if (changed.length === 0) return [];
+  resolved.clear();
+  const hit = watchers.filter((w) => changed.some((id) => w.ids.has(id)));
+  const unwatched = changed.filter((id) => everRead.has(id) && !hit.some((w) => w.ids.has(id)));
+  if (unwatched.length > 0) return unwatched;
+  for (const w of hit) w.apply(track(w));
+  console.info(`[look] hot swap: ${changed.join(', ')} (${hit.length} rebuilt)`);
+  return [];
 }

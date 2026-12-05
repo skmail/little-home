@@ -22,11 +22,13 @@ import { createFirstPersonController, type FirstPersonHandle } from './firstPers
 import { installDebugCopy } from './debugInfo';
 import { updateProceduralFavicon } from './favicon';
 import './look/atlas';
-import { EFFECT_NAMES, effectNamesFromQuery, glsl, loadLayers, look } from './look/layer';
+import { EFFECT_NAMES, effectNamesFromQuery, glsl, loadLayers, look, watchLook } from './look/layer';
+import { installLookHotSwap } from './look/hot';
 
 // Effect layers resolve before anything is built; with no ?effect this fetches nothing.
 const effectNames = effectNamesFromQuery(window.location.search);
 await loadLayers(effectNames);
+if (import.meta.hot) installLookHotSwap(import.meta.hot);
 
 // Install our custom 1-tap early-out Contact-Hardening PCSS shadow shader chunk BEFORE materials compile!
 installHybridPCSSShadowChunk();
@@ -256,6 +258,26 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
   vertexShader: LENS_VERT,
   fragmentShader: glsl(gradeLook.fragmentShader),
 });
+if (import.meta.hot) {
+  // Hot swap: new uniform values go on the live uniforms; new text recompiles this one program.
+  const readGrade = () => {
+    const g = look('post.grade');
+    return { uniforms: g.uniforms, fragmentShader: glsl(g.fragmentShader) };
+  };
+  watchLook(readGrade, ({ uniforms, fragmentShader }) => {
+    for (const [name, u] of Object.entries(uniforms)) {
+      const live = CinematicGradeShader.uniforms[name];
+      if (live) live.value = u.value;
+      else CinematicGradeShader.uniforms[name] = { value: u.value };
+    }
+    if (fragmentShader !== CinematicGradeShader.fragmentShader) {
+      // three keeps every program a material has used; dropping them keeps one grade program per edit.
+      CinematicGradeShader.dispose();
+      CinematicGradeShader.fragmentShader = fragmentShader;
+      CinematicGradeShader.needsUpdate = true;
+    }
+  });
+}
 const gradePass = new ShaderPass(CinematicGradeShader);
 composer.addPass(gradePass);
 

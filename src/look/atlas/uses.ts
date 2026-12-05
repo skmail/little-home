@@ -11,3 +11,5 @@ export const stoneUses = area<StoneUse>()({
   'river.fallRock': { material: 'stone.wetDark' }, // boulders in the falls and splash zone
   'river.bankRock': { material: 'stone.mossyGrey' }, // boulders along the banks
 });
+
+export type StoneUseId = keyof typeof stoneUses;
