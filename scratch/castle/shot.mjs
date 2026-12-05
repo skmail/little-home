@@ -18,6 +18,12 @@ const VIEWS = {
   merlonBack: { local: [-0.15, 2.55, 0.10, 0.48, 2.20, -0.70, 34] },
   hatch: { local: [0.10, 2.62, 0.20, -0.12, 2.12, -0.52, 30] },
   hatchClose: { local: [0.10, 2.62, 0.20, -0.13, 2.13, -0.53, 9] },
+  // The user's top-down brazier report (2026-12-05_20-37-43-437).
+  brazierTop: { world: [6.958, 6.383, -0.868, 6.576, 4.309, -1.334, 23] },
+  brazierClose: { local: [0.50, 2.66, 0.06, 0.22, 2.17, -0.26, 20] },
+  brazierLow: { local: [-0.30, 2.42, 0.10, 0.20, 2.15, -0.24, 18] },
+  // The front-left intact merlon crown, close.
+  crownClose: { local: [-0.88, 2.78, 0.62, -0.44, 2.43, 0.08, 22] },
 };
 const { browser } = await launch();
 const ctx = await browser.newContext({ viewport: { width: 838, height: 644 }, deviceScaleFactor: 2 });
@@ -34,6 +40,8 @@ await page.goto('http://scene.local/?probe=1&effect=goldenEvening', { waitUntil:
 await page.waitForFunction(() => window.__SCENE_READY__ === true, { timeout: 300000, polling: 200 });
 await page.waitForTimeout(1500);
 await page.evaluate(() => { window.requestAnimationFrame = () => 0; });
+// SHOT_EVAL: a function body run in the page before the views (debug overrides).
+if (process.env.SHOT_EVAL) await page.evaluate((src) => new Function(src)(), process.env.SHOT_EVAL);
 for (const [name, v] of Object.entries(VIEWS)) {
   if (only && !only.split(',').includes(name)) continue;
   await page.evaluate((v) => {

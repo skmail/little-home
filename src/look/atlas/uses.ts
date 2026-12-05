@@ -43,7 +43,6 @@ export type TriplanarUseId = keyof typeof triplanarUses;
 export const standardUses = area<Use<WoodId | MetalId>>()({
   'house.timber': { material: 'wood.weatheredOak' }, // bargeboards, ridge beams, flume, barrels, wheel rims
   'house.frameTimber': { material: 'wood.weatheredOak' }, // lintels, sills, doors, shutters, fence, spokes
-  'castle.beam': { material: 'wood.darkAgedBeam' }, // castle timber
   'castle.hatchWood': { material: 'wood.bleachedPlank' }, // the keep's roof hatch planks
   'village.iron': { material: 'metal.blackIron' }, // rods, hoops, straps
   'sheep.bell': { material: 'metal.bellBronze' }, // collar bells
@@ -83,6 +82,9 @@ export const lambertUses = area<Use<LambertWoodId | LambertMetalId | MatteId>>()
   'hayBale.twine': { material: 'matte.twine' }, // the loops round the trackside hay bales
   'train.roof': { material: 'matte.tarCanvas' }, // cab, coach and boxcar roofs
   'castle.hatchIron': { material: 'metal.rustedStrap' }, // the roof hatch's straps, nails and ring
+  'castle.brazierIron': { material: 'metal.rustedStrap' }, // the roof brazier's hammered bowl, legs and rivets
+  'castle.brazierAsh': { material: 'matte.tinted' }, // the brazier's ash bed, charred logs and coals
+  'castle.brazierSoot': { material: 'matte.tinted' }, // soot and spilt ash on the flagstones round the brazier
 });
 
 export type LambertUseId = keyof typeof lambertUses;

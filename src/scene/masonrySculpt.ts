@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { fbm2D, ridged2D } from './noise';
 
 function hash2(x: number, y: number): number {
@@ -155,7 +156,16 @@ export interface MasonryBoxOptions {
    * full relief and no rounding, so the face runs on into the piece above with no rolled crease.
    */
   crispTop?: ReadonlyArray<readonly [number, number, number, number]>;
+  /**
+   * A dressed capstone crown (needs `frame`): the top course becomes one full course of dressed caps
+   * (flat faces, tight joints, one cap joint across the top on a wide box), the top face is flat and
+   * its arris has a 6 mm radius. Everything below the cap course builds as without it.
+   */
+  crown?: boolean;
 }
+
+/** Radius of a crown's top arris: an extra grid line sits this far from each top edge. */
+const CROWN_R = 0.006;
 
 /**
  * Builds a watertight, high-subdivision continuous 3D sculpted stone masonry volume
@@ -199,16 +209,56 @@ export function createSculptedMasonryBox(
   const segY = Math.max(3, Math.min(48, Math.round(h / step)));
   const segZ = Math.max(3, Math.min(48, Math.round(d / step)));
 
-  const geo = new THREE.BoxGeometry(w, h, d, segX, segY, segZ);
+  const crown = (opts.crown ?? false) && !ruinTop;
+  // A crown keeps every grid line of the plain box and adds one CROWN_R inside each top edge (and
+  // inside the vertical edges, which the top edges end on), so the arris can be tight.
+  const geo = crown
+    ? new THREE.BoxGeometry(w, h, d, segX + 2, segY + 1, segZ + 2)
+    : new THREE.BoxGeometry(w, h, d, segX, segY, segZ);
+  const lineX = (v: number, len: number, seg: number): number => {
+    const j = Math.round((v + len * 0.5) / (len / (seg + 2)));
+    if (j === 0 || j === seg + 2) return v;
+    if (j === 1) return -len * 0.5 + CROWN_R;
+    if (j === seg + 1) return len * 0.5 - CROWN_R;
+    return -len * 0.5 + (j - 1) * (len / seg);
+  };
+  const lineY = (v: number): number => {
+    const j = Math.round((v + h * 0.5) / (h / (segY + 1)));
+    if (j === segY + 1) return v;
+    if (j === segY) return h * 0.5 - CROWN_R;
+    return -h * 0.5 + j * (h / segY);
+  };
+  // The cap course: from the last course joint at least half a course below the top, to the top.
+  const capTop = h * 0.5 + fy;
+  const capJoint = Math.floor((capTop - courseH * 0.5) / courseH) * courseH;
+  const capBed = capJoint - fy;
+  // A box wider than 20 cm has two caps: one joint across its long axis, off centre.
+  const capAlongX = w >= d;
+  const capLen = capAlongX ? w : d;
+  const capSplit = capLen > 0.2 ? (hash2(capTop * 13.1 + cSeed, capLen * 7.7) - 0.5) * 0.3 * capLen : null;
+  // Dressed cap face: tight joints, a near-flat face, a small tooled grain; each cap its own height.
+  const capCourse = (x: number, y: number, z: number, faceU: boolean, top: boolean): number => {
+    const along = capAlongX ? x : z;
+    const distV = top ? Infinity : (y - capBed) / courseH;
+    const crossesJoint = top || faceU;
+    const distU = capSplit !== null && crossesJoint ? Math.abs(along - capSplit) / courseH : Infinity;
+    const edge = Math.min(distV, distU);
+    const t = Math.max(0, Math.min(1, (edge - 0.03) / 0.09));
+    const bev = t * t * (3 - 2 * t);
+    const cap = capSplit !== null && along > capSplit ? 1 : 0;
+    const hc = hash2(cap + cSeed * 0.7, capTop * 5.3);
+    const tool = (fbm2D(x * 38 + z * 21 + cSeed, y * 38 - z * 17, 2, cSeed + 7) - 0.5) * 0.10;
+    return bev * (0.74 + 0.10 * hc + tool);
+  };
   const pos = geo.attributes.position;
   const colors = new Float32Array(pos.count * 3);
 
   // Pure position-only 3D displacement helper: ALL split vertices sharing a box edge or corner
   // receive the EXACT IDENTICAL (dx, dy, dz) offset -> 100% mathematically watertight seams!
   for (let i = 0; i < pos.count; i++) {
-    const x0 = pos.getX(i);
-    const y0 = pos.getY(i);
-    const z0 = pos.getZ(i);
+    const x0 = crown ? lineX(pos.getX(i), w, segX) : pos.getX(i);
+    const y0 = crown ? lineY(pos.getY(i)) : pos.getY(i);
+    const z0 = crown ? lineX(pos.getZ(i), d, segZ) : pos.getZ(i);
 
     let x = x0;
     let y = y0;
@@ -230,19 +280,28 @@ export function createSculptedMasonryBox(
     const scX = evalStoneCourse(z0 + fz + (onX > 0 ? 0.37 : 1.13), y0 + fy, courseH, stoneW, cSeed);
     const scZ = evalStoneCourse(x0 + fx + (onZ > 0 ? 0.0 : 0.71), y0 + fy, courseH, stoneW, cSeed);
     const scY = evalStoneCourse(x0 + fx + 0.5 * (z0 + fz), z0 + fz + 0.3 * (x0 + fx), stoneW * 0.9, stoneW, cSeed);
+    // In the cap course the dressed caps replace the coursed field (faces across the cap joint: ±z when the caps run along x).
+    const inCap = crown && y0 > capBed;
+    const hX = inCap ? capCourse(x0, y0, z0, !capAlongX, false) : scX.height;
+    const hZ = inCap ? capCourse(x0, y0, z0, capAlongX, false) : scZ.height;
+    const hY = crown ? capCourse(x0, y0, z0, false, true) : scY.height;
 
     // Taper normal displacement smoothly to 0 along the 12 edges so shared seams stay 100% locked together,
     // while keeping crisp 3D relief across every wall & top face!
-    const inX = Math.min(1, Math.abs(Math.abs(x0) - w * 0.5) / 0.032);
+    // The dressed caps keep their face out to a tighter vertical arris than the coursed stone below.
+    const taper = inCap ? 0.012 : 0.032;
+    const inX = Math.min(1, Math.abs(Math.abs(x0) - w * 0.5) / taper);
     const bottom = flatBottom && y0 < 0;
     const crisp = crispTop.length > 0 && y0 > 0 ? crispAt(x0, z0) : 0;
-    const inY0 = bottom ? 1 : Math.min(1, Math.abs(Math.abs(y0) - h * 0.5) / 0.032);
+    const inY0 = bottom || (crown && y0 > 0) ? 1 : Math.min(1, Math.abs(Math.abs(y0) - h * 0.5) / 0.032);
     const inY = inY0 + (1 - inY0) * crisp;
-    const inZ = Math.min(1, Math.abs(Math.abs(z0) - d * 0.5) / 0.032);
+    const inZ = Math.min(1, Math.abs(Math.abs(z0) - d * 0.5) / taper);
+    // A crown's top face is flat out to the arris: no taper toward its edges.
+    const topIn = crown && onY > 0 ? 1 : inX * inZ;
 
-    if (onX !== 0) x += onX * (scX.height - 0.35) * relief * inY * inZ;
-    if (onY !== 0 && !(bottom && onY < 0)) y += onY * (scY.height - 0.35) * relief * 0.85 * inX * inZ;
-    if (onZ !== 0) z += onZ * (scZ.height - 0.35) * relief * inX * inY;
+    if (onX !== 0) x += onX * (hX - 0.35) * relief * inY * inZ;
+    if (onY !== 0 && !(bottom && onY < 0)) y += onY * (hY - 0.35) * relief * 0.85 * topIn;
+    if (onZ !== 0) z += onZ * (hZ - 0.35) * relief * inX * inY;
     if (tuckD > 0 && y0 < -h * 0.5 + tuckH) {
       const t = 1 - (y0 + h * 0.5) / tuckH;
       x -= onX * tuckD * t * t;
@@ -255,9 +314,21 @@ export function createSculptedMasonryBox(
     const ey = bottom ? 0 : Math.max(0, 1 - (h * 0.5 - Math.abs(y0)) / bevR) * (1 - crisp);
     const ez = Math.max(0, 1 - (d * 0.5 - Math.abs(z0)) / bevR);
     const edgeWear = 0.65 + 0.70 * fbm2D(x0 * 7.5 + y0 * 4.3 + seed * 0.3, z0 * 7.5 - y0 * 5.1, 2, seed + 131);
-    const pullX = (ex * ex) * Math.max(ey, ez) * bevR * 0.38 * edgeWear;
-    const pullY = (ey * ey) * Math.max(ex, ez) * bevR * 0.38 * edgeWear;
-    const pullZ = (ez * ez) * Math.max(ex, ey) * bevR * 0.38 * edgeWear;
+    let pullX = (ex * ex) * Math.max(ey, ez) * bevR * 0.38 * edgeWear;
+    let pullY = (ey * ey) * Math.max(ex, ez) * bevR * 0.38 * edgeWear;
+    let pullZ = (ez * ez) * Math.max(ex, ey) * bevR * 0.38 * edgeWear;
+    if (crown && y0 > 0) {
+      // The top arris rounds over CROWN_R only (the vertical arrises keep bevR), with a few small chips.
+      const near = (v: number, half: number) => Math.max(0, 1 - (half - Math.abs(v)) / CROWN_R);
+      const cx = near(x0, w * 0.5), cy = near(y0, h * 0.5), cz = near(z0, d * 0.5);
+      const chip = 0.7 + 1.1 * Math.max(0, fbm2D(x0 * 31 + z0 * 17 + seed, y0 * 29 - x0 * 13, 2, seed + 151) - 0.42) * 3;
+      const rr = CROWN_R * 0.45 * chip;
+      const rV = inCap ? Math.min(bevR, 0.012) : bevR;
+      const vx = Math.max(0, 1 - (w * 0.5 - Math.abs(x0)) / rV), vz = Math.max(0, 1 - (d * 0.5 - Math.abs(z0)) / rV);
+      pullX = (vx * vx) * Math.max(vz * rV * 0.38 * edgeWear, cy * rr);
+      pullZ = (vz * vz) * Math.max(vx * rV * 0.38 * edgeWear, cy * rr);
+      pullY = (cy * cy) * Math.max(cx, cz) * rr;
+    }
     x -= Math.sign(x0) * pullX;
     y -= Math.sign(y0) * pullY;
     z -= Math.sign(z0) * pullZ;
@@ -892,4 +963,41 @@ export function createShingledMossRoofSlab(
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geo.computeVertexNormals();
   return geo;
+}
+
+/**
+ * A broken stone fragment, about w x h x d, centred on the origin: a box cut by six fracture planes
+ * into flat angular faces and five shallow ones that chip edges and corners, a little rough relief on
+ * each face, crisp edges between the faces (normals creased at 20 degrees). Keeps the box uv, like the other stone
+ * pieces that share its material.
+ */
+export function createStoneFragmentGeo(w: number, h: number, d: number, seed: number): THREE.BufferGeometry {
+  const g = new THREE.BoxGeometry(w, h, d, 4, 3, 4);
+  const p = g.attributes.position;
+  const planes: Array<[THREE.Vector3, number]> = [];
+  for (let k = 0; k < 11; k++) {
+    const a = hash2(seed + k * 3.1, k * 1.7) * Math.PI * 2;
+    const ny = hash2(k * 2.3, seed * 0.37) * 1.3 - 0.3;
+    const s = Math.sqrt(Math.max(0, 1 - ny * ny));
+    const n = new THREE.Vector3(Math.cos(a) * s, ny, Math.sin(a) * s).normalize();
+    const support = Math.abs(n.x) * w * 0.5 + Math.abs(n.y) * h * 0.5 + Math.abs(n.z) * d * 0.5;
+    // Big fracture faces first, then small chips knocked off edges and corners.
+    planes.push([n, support * (k < 6 ? 0.5 + 0.24 * hash2(seed + k, 9.1) : 0.74 + 0.14 * hash2(seed + k, 9.1))]);
+  }
+  const v = new THREE.Vector3();
+  const m = Math.min(w, h, d);
+  for (let i = 0; i < p.count; i++) {
+    v.fromBufferAttribute(p, i);
+    for (const [n, dist] of planes) {
+      const over = v.dot(n) - dist;
+      if (over > 0) v.addScaledVector(n, -over);
+    }
+    // Rough fracture relief, a function of position only, so the box's split face vertices stay closed.
+    const r = (fbm2D(v.x * 90 + v.y * 40 + seed, v.z * 90 - v.y * 50, 2, seed + 3) - 0.5) * m * 0.04;
+    v.multiplyScalar(1 + r / Math.max(1e-6, v.length()));
+    p.setXYZ(i, v.x, v.y, v.z);
+  }
+  const out = toCreasedNormals(g, Math.PI / 9);
+  g.dispose();
+  return out;
 }

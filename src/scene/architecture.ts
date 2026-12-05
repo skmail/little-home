@@ -22,7 +22,12 @@ import {
   createSculptedArchWall,
   createSculptedMasonryBox,
   createShingledMossRoofSlab,
+  createStoneFragmentGeo,
 } from './masonrySculpt';
+import {
+  createAshBedGeo, createCharcoalGeo, createCharredLogGeo, createFireBasketGeo, createForgedLegGeo,
+  createSootDecalGeo, topSurfaceSampler, ASH_Y, type DarkSpot,
+} from './brazierSculpt';
 import { buildCastleBotanicalIvy } from './botanicalIvy';
 import { createNailHeadGeo, createRustedRingGeo, createRustedStrapGeo, createWornPlankGeo } from './hatchSculpt';
 import { buildModernBuilding } from './modernBuilding';
@@ -2137,6 +2142,7 @@ export function* buildArchitectureSection(
       crispTop?: ReadonlyArray<readonly [number, number, number, number]>;
       footTuck?: readonly [number, number];
       stepDens?: number;
+      crown?: boolean;
     } = {}
   ) => {
     const f = opts.frame;
@@ -2154,6 +2160,7 @@ export function* buildArchitectureSection(
       flatBottom: opts.flatBottom,
       footTuck: opts.footTuck,
       crispTop: opts.crispTop?.map(([ax, az, bx, bz]) => [ax - cx, az - cz, bx - cx, bz - cz] as const),
+      crown: opts.crown,
     }));
     const mesh = new THREE.Mesh(geo, sculptedMasonryMat);
     mesh.position.set(cx, cy, cz);
@@ -2200,7 +2207,7 @@ export function* buildArchitectureSection(
   addSculptedWall(keepX, 1.20, keepZ, keepW - kt * 1.92, 0.10, keepD - kt * 1.92, { courseH: 0.072, mossTop: 0.0, relief: 0.010 });
 
   // Recessed paved flat stone keep roof terrace (matching reference where flat stone roof sits just inside battlements!)
-  addSculptedWall(keepX, keepH - 0.14, keepZ, keepW - kt * 1.82, 0.16, keepD - kt * 1.82, { courseH: 0.072, mossTop: 0.18, relief: 0.012 });
+  const keepRoof = addSculptedWall(keepX, keepH - 0.14, keepZ, keepW - kt * 1.82, 0.16, keepD - kt * 1.82, { courseH: 0.072, mossTop: 0.18, relief: 0.012 });
   // Dark shadowed lower keep chamber ONLY behind the lower arched doorway (leaves upper window chamber 100% hollow & sunlit!)
   const keepInteriorDark = new THREE.Mesh(
     track(new THREE.BoxGeometry(keepW - kt * 2.08, 0.82, keepD - kt * 2.08)),
@@ -2297,7 +2304,8 @@ export function* buildArchitectureSection(
     addSculptedWall((m.x0 + m.x1) * 0.5, keepH + m.h * 0.5, (m.z0 + m.z1) * 0.5, m.x1 - m.x0, m.h, m.z1 - m.z0, {
       // The foot tucks 5 mm behind the belt face over its lowest 1.4 cm (all inside the belt), so no
       // bottom edge shows: the merlon face comes out of the belt face.
-      ...parapetCourses, ruinTop: m.ruin, mossTop: 0.22, relief: 0.015, flatBottom: true, footTuck: [0.005, 0.014],
+      // Intact merlons end in a course of dressed caps with a flat top and a tight arris.
+      ...parapetCourses, ruinTop: m.ruin, crown: !m.ruin, mossTop: 0.22, relief: 0.015, flatBottom: true, footTuck: [0.005, 0.014],
     });
   }
   // Subtle weathered coping capstones seated cleanly above the 2 intact back merlon crowns (zero top-face overlap!)
@@ -2314,10 +2322,6 @@ export function* buildArchitectureSection(
   curbMesh.castShadow = true;
   curbMesh.receiveShadow = true;
   castle.add(curbMesh);
-  const darkAgedWoodMat = track(standardMaterial('castle.beam', {
-    map: textures.beamWoodColor,
-    bumpMap: textures.beamWoodBump,
-  }));
   const curbTopY = roofY + curbH - 0.012;
   // The hatch: four weathered planks (bleached on top, damp at the edges, one split end), rusted straps
   // nailed through each plank, moss in the gaps and round the curb, a few dead leaves blown against it.
@@ -2415,35 +2419,79 @@ export function* buildArchitectureSection(
   if (hatchFlockInst.instanceColor) hatchFlockInst.instanceColor.needsUpdate = true;
   castle.add(hatchFlockInst);
 
-  // Subtle wrought-iron signal brazier (dark charred wood + faint deep coal ash, tucked unobtrusively on roof!)
+  // The signal brazier: a used iron fire basket on three forged legs, charred logs and coals in a bed
+  // of ash, soot and blown ash on the flagstones round it. Its own rng; nothing glows by day.
   const brazX = keepX + 0.18, brazZ = keepZ + 0.12;
+  const bRng = mulberry32(7411);
+  keepRoof.updateMatrix();
+  const roofSurface = topSurfaceSampler(keepRoof.geometry, keepRoof.matrix);
+  const floorY = (x: number, z: number) => {
+    const y = roofSurface(x, z);
+    return Number.isNaN(y) ? roofY : y;
+  };
+  const brazIronMat = track(lambertMaterial('castle.brazierIron'));
+  const brazAshMat = track(lambertMaterial('castle.brazierAsh'));
+  const addBrazierPart = (geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z: number) => {
+    const mesh = new THREE.Mesh(track(geo), mat);
+    mesh.position.set(brazX + x, roofY + y, brazZ + z);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    castle.add(mesh);
+    return mesh;
+  };
+  addBrazierPart(createFireBasketGeo(), brazIronMat, 0, 0, 0);
   for (let leg = 0; leg < 3; leg++) {
     const a = (leg / 3) * Math.PI * 2 + 0.4;
-    const legMesh = new THREE.Mesh(track(new THREE.CylinderGeometry(0.006, 0.008, 0.135, 6)), ironMat);
-    legMesh.position.set(brazX + Math.cos(a) * 0.036, roofY + 0.056, brazZ + Math.sin(a) * 0.036);
-    legMesh.rotation.set(Math.sin(a) * 0.26, 0, -Math.cos(a) * 0.26);
-    legMesh.castShadow = true;
-    castle.add(legMesh);
+    const footY = floorY(brazX + Math.sin(a) * 0.08, brazZ + Math.cos(a) * 0.08) - roofY;
+    addBrazierPart(createForgedLegGeo(a, footY, 300 + leg), brazIronMat, 0, 0, 0);
   }
-  const bowlMesh = new THREE.Mesh(track(new THREE.CylinderGeometry(0.076, 0.048, 0.062, 8)), ironMat);
-  bowlMesh.position.set(brazX, roofY + 0.122, brazZ);
-  bowlMesh.castShadow = true;
-  bowlMesh.receiveShadow = true;
-  castle.add(bowlMesh);
-  const rimRing = new THREE.Mesh(track(new THREE.TorusGeometry(0.077, 0.007, 6, 14)), ironMat);
-  rimRing.rotation.x = Math.PI / 2;
-  rimRing.position.set(brazX, roofY + 0.152, brazZ);
-  castle.add(rimRing);
-  const ashMound = new THREE.Mesh(track(new THREE.DodecahedronGeometry(0.052, 1)), darkRecessMat);
-  ashMound.scale.set(1.0, 0.42, 1.0);
-  ashMound.position.set(brazX, roofY + 0.136, brazZ);
-  castle.add(ashMound);
-  for (let lg = 0; lg < 3; lg++) {
-    const a = lg * 1.05 + 0.3;
-    const billet = new THREE.Mesh(track(new THREE.CylinderGeometry(0.009, 0.011, 0.105, 6)), darkAgedWoodMat);
-    billet.position.set(brazX + Math.cos(a) * 0.014, roofY + 0.150, brazZ + Math.sin(a) * 0.014);
-    billet.rotation.set(0.36 * Math.cos(a), a, Math.PI / 2 + 0.25 * Math.sin(a));
-    castle.add(billet);
+  // Logs: one long one across the ash, one burnt through into two pieces beside it, a short piece
+  // resting across both. [len, radius, yaw, x, z, y, pitch]
+  const logs: Array<[number, number, number, number, number, number, number]> = [
+    [0.106, 0.0105, 0.25, -0.0059, 0.0233, 0.146, 0.0],
+    [0.05, 0.0095, 0.70, -0.006, -0.0364, 0.1455, 0.04],
+    [0.04, 0.009, 0.70, 0.0383, 0.0016, 0.145, -0.05],
+    [0.068, 0.0085, 1.65, -0.006, -0.0065, 0.163, 0.03],
+  ];
+  const darkSpots: DarkSpot[] = [];
+  logs.forEach(([len, rad, yaw, lx, lz, ly, pitch], k) => {
+    const log = addBrazierPart(createCharredLogGeo(len, rad, 401 + k * 11), brazAshMat, lx, ly, lz);
+    log.rotation.set(bRng() * Math.PI * 2, -yaw, pitch, 'YZX');
+    for (let t = -0.5; t <= 0.5; t += 0.25) darkSpots.push([lx + Math.cos(yaw) * len * t, lz + Math.sin(yaw) * len * t, rad * 1.2]);
+  });
+  // Coals: a few in the gap the middle log burnt through, the rest scattered on the ash.
+  const coals: Array<[number, number, number]> = [[0.017, -0.019, 0.0075], [0.022, -0.012, 0.006]];
+  for (let i = 0; i < 7; i++) {
+    const a = bRng() * Math.PI * 2, r = 0.02 + bRng() * 0.035;
+    coals.push([Math.sin(a) * r, Math.cos(a) * r, 0.004 + bRng() * 0.004]);
+  }
+  for (const [cx, cz, sz] of coals) darkSpots.push([cx, cz, sz * 1.4]);
+  addBrazierPart(createAshBedGeo(darkSpots), brazAshMat, 0, 0, 0);
+  coals.forEach(([cx, cz, sz], i) => {
+    const y = ASH_Y + 0.004 * (1 - Math.min(1, Math.hypot(cx, cz) / 0.07) ** 2) + sz * 0.25;
+    const coal = addBrazierPart(createCharcoalGeo(sz, 431 + i), brazAshMat, cx, y, cz);
+    coal.rotation.set(bRng() * 0.6, bRng() * 6.3, bRng() * 0.6);
+  });
+  // Soot under the bowl and ash blown out toward the middle of the roof, with three coals that fell.
+  const spillA = -2.2;
+  const soot = new THREE.Mesh(track(createSootDecalGeo(floorY, brazX, brazZ, spillA)), (() => {
+    const m = track(lambertMaterial('castle.brazierSoot'));
+    // Laid on the flagstones and blended over them. It writes depth (1 mm above the stone): the water
+    // pass takes every transparent material without depth writes for a water overlay.
+    m.transparent = true;
+    m.polygonOffset = true;
+    m.polygonOffsetFactor = -2;
+    m.polygonOffsetUnits = -2;
+    return m;
+  })());
+  soot.position.set(brazX, 0, brazZ);
+  soot.receiveShadow = true;
+  castle.add(soot);
+  for (let i = 0; i < 3; i++) {
+    const a = spillA + (bRng() - 0.5) * 1.2, r = 0.085 + bRng() * 0.035;
+    const x = Math.sin(a) * r, z = Math.cos(a) * r, sz = 0.0035 + bRng() * 0.0025;
+    const coal = addBrazierPart(createCharcoalGeo(sz, 451 + i), brazAshMat, x, floorY(brazX + x, brazZ + z) - roofY + sz * 0.2, z);
+    coal.rotation.set(bRng() * 0.4, bRng() * 6.3, bRng() * 0.4);
   }
 
   // Carved limestone rainwater drainage spouts projecting under the overhanging parapet cornice!
@@ -2463,23 +2511,56 @@ export function* buildArchitectureSection(
     castle.add(spout);
   });
 
-  // Fallen weathered masonry rubble chunks resting in the shadowed keep roof corners!
-  const roofRubbleGeo = track(createFracturedRockGeo(0.048, 977, 2, 0.62));
-  const roofRubbleSpots: Array<[number, number, number, number]> = [
-    [keepX + 0.24, roofY + 0.016, keepZ - 0.24, 1.05],
-    [keepX + 0.16, roofY + 0.014, keepZ - 0.28, 0.78],
-    [keepX - 0.04, roofY + 0.014, keepZ + 0.25, 0.86],
-    [keepX - 0.26, roofY + 0.016, keepZ - 0.25, 0.92],
+  // Broken stone off the parapet lying in the roof corners: angular fragments of the castle stone, each
+  // leaning on one edge sunk into the flagstones, grit and a tuft of moss round its foot.
+  const roofRubbleSpots: Array<[number, number, number]> = [
+    [keepX + 0.24, keepZ - 0.24, 1.05],
+    [keepX + 0.16, keepZ - 0.28, 0.78],
+    [keepX - 0.04, keepZ + 0.25, 0.86],
+    [keepX - 0.26, keepZ - 0.25, 0.92],
   ];
-  for (const [rx, ry, rz, sc] of roofRubbleSpots) {
-    const chunk = new THREE.Mesh(roofRubbleGeo, copingStoneMat);
-    chunk.position.set(rx, ry, rz);
-    chunk.rotation.set(cRng() * 2, cRng() * 6, cRng() * 2);
-    chunk.scale.set(sc * 1.15, sc * 0.72, sc);
+  const gRng = mulberry32(5521);
+  const gritGeos = [0, 1].map((k) => track(createStoneFragmentGeo(0.011, 0.007, 0.009, 991 + k)));
+  const rubbleMoss: Array<{ m: THREE.Matrix4; c: THREE.Color }> = [];
+  const lowest = new THREE.Vector3();
+  roofRubbleSpots.forEach(([rx, rz, sc], k) => {
+    // The pebbles these replace drew three numbers each from the castle stream: draw them still, so
+    // everything after keeps its numbers.
+    const [r1, r2, r3] = [cRng(), cRng(), cRng()];
+    const geo = track(createStoneFragmentGeo(0.095 * sc, 0.052 * sc, 0.076 * sc, 977 + k * 13));
+    const chunk = new THREE.Mesh(geo, copingStoneMat);
+    chunk.rotation.set((r1 - 0.5) * 0.4, r2 * 6, 0.22 + r3 * 0.18);
+    chunk.updateMatrix();
+    // Sink the lowest point 4 mm below the floor under it.
+    const p = geo.attributes.position;
+    let minY = Infinity;
+    for (let i = 0; i < p.count; i++) minY = Math.min(minY, lowest.fromBufferAttribute(p, i).applyMatrix4(chunk.matrix).y);
+    chunk.position.set(rx, floorY(rx, rz) - minY - 0.004 * sc, rz);
     chunk.castShadow = true;
     chunk.receiveShadow = true;
     castle.add(chunk);
-  }
+    for (let i = 0; i < 4; i++) {
+      const a = gRng() * Math.PI * 2, r = 0.042 * sc + gRng() * 0.014;
+      const gx = rx + Math.sin(a) * r, gz = rz + Math.cos(a) * r;
+      const grit = new THREE.Mesh(gritGeos[i % 2], copingStoneMat);
+      const s = 0.5 + gRng() * 0.6;
+      grit.scale.setScalar(s);
+      grit.rotation.set(gRng() * 0.5, gRng() * 6.3, gRng() * 0.5);
+      grit.position.set(gx, floorY(gx, gz) + 0.0015 * s, gz);
+      grit.receiveShadow = true;
+      castle.add(grit);
+    }
+    for (let i = 0; i < 2; i++) {
+      const a = gRng() * Math.PI * 2, r = 0.038 * sc;
+      const mx = rx + Math.sin(a) * r, mz = rz + Math.cos(a) * r;
+      dummy.position.set(mx, floorY(mx, mz) + 0.004, mz);
+      dummy.rotation.set((gRng() - 0.5) * 0.2, gRng() * Math.PI * 2, (gRng() - 0.5) * 0.2);
+      const ms = 0.45 + gRng() * 0.25;
+      dummy.scale.set(ms, ms * 0.5, ms);
+      dummy.updateMatrix();
+      rubbleMoss.push({ m: dummy.matrix.clone(), c: new THREE.Color().setHSL(0.22 + gRng() * 0.04, 0.42, 0.13 + gRng() * 0.07) });
+    }
+  });
 
   // Velvety parapet-corner moss clusters rooted organically along damp inner stone crevices!
   const roofMossPts: Array<[number, number, number, number]> = [
@@ -2489,7 +2570,7 @@ export function* buildArchitectureSection(
     [keepX - 0.28, roofY + 0.012, keepZ + 0.26, 0.92],
     [keepX - 0.06, roofY + 0.012, keepZ + 0.27, 0.78],
   ];
-  const roofMossInst = new THREE.InstancedMesh(roofFlockGeo, roofFlockMat, roofMossPts.length);
+  const roofMossInst = new THREE.InstancedMesh(roofFlockGeo, roofFlockMat, roofMossPts.length + rubbleMoss.length);
   roofMossInst.name = 'castleRoofMoss';
   roofMossInst.receiveShadow = true;
   roofMossPts.forEach(([mx, my, mz, sc], i) => {
@@ -2499,6 +2580,10 @@ export function* buildArchitectureSection(
     dummy.updateMatrix();
     roofMossInst.setMatrixAt(i, dummy.matrix);
     roofMossInst.setColorAt(i, new THREE.Color().setHSL(0.215 + cRng() * 0.04, 0.46, 0.14 + cRng() * 0.08));
+  });
+  rubbleMoss.forEach(({ m, c }, i) => {
+    roofMossInst.setMatrixAt(roofMossPts.length + i, m);
+    roofMossInst.setColorAt(roofMossPts.length + i, c);
   });
   roofMossInst.instanceMatrix.needsUpdate = true;
   if (roofMossInst.instanceColor) roofMossInst.instanceColor.needsUpdate = true;
