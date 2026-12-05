@@ -29,13 +29,22 @@ export function makeMountainRockFields(trackSys: MountainTunnel) {
     const lz = dx * pOut.x + dz * pOut.z;
     const alx = Math.abs(lx);
 
-    // Tight portal front-face, parapet & track approach clearance: |lx| <= 0.98, dy in [-1.46, +1.76], lz in [-0.04, +2.68]
+    // Portal front-face, parapet & track approach clearance: |lx| <= 1.10, dy in [-1.46, +1.76], lz in [-0.04, +2.68].
+    // The buttresses, drip caps and quoins reach |lx| 1.06 (trainMountain.ts), so a narrower box let the rock cut into them.
     const rad = 0.06;
-    const qx1 = alx - 0.98 + rad;
+    const qx1 = alx - 1.10 + rad;
     const qy1 = Math.abs(dy - 0.15) - 1.61 + rad;
     const qz1 = Math.abs(lz - 1.32) - 1.36 + rad;
     const ox1 = Math.max(qx1, 0), oy1 = Math.max(qy1, 0), oz1 = Math.max(qz1, 0);
-    return Math.sqrt(ox1 * ox1 + oy1 * oy1 + oz1 * oz1) + Math.min(Math.max(qx1, Math.max(qy1, qz1)), 0) - rad;
+    const dFace = Math.sqrt(ox1 * ox1 + oy1 * oy1 + oz1 * oz1) + Math.min(Math.max(qx1, Math.max(qy1, qz1)), 0) - rad;
+
+    // Beside each buttress, back to the masonry's rear face (lz -0.41): no rock, so it cannot bulge over the
+    // buttress side and swallow the drip cap; the hillside meets the pillar behind it. |lx| 0.75..1.30 keeps the rock behind the headwall.
+    const qx2 = Math.abs(alx - 1.025) - 0.275 + rad;
+    const qz2 = Math.abs(lz + 0.245) - 0.205 + rad;
+    const ox2 = Math.max(qx2, 0), oz2 = Math.max(qz2, 0);
+    const dSide = Math.sqrt(ox2 * ox2 + oy1 * oy1 + oz2 * oz2) + Math.min(Math.max(qx2, Math.max(qy1, qz2)), 0) - rad;
+    return Math.min(dFace, dSide);
   };
 
   // =========================================================================
