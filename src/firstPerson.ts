@@ -106,16 +106,20 @@ const PLAYER_RADIUS = 0.14;
 const PLAYER_HEIGHT = 0.60;
 const EYE_HEIGHT_STAND = 0.50;
 const EYE_HEIGHT_CROUCH = 0.30;
-const STEP_HEIGHT = 0.22;
+const STEP_HEIGHT = 0.24;
+// Extra step clearance when climbing out of riverbeds/ponds onto banks and wet stones.
+const WATER_STEP_HEIGHT = 0.38;
 // Dev: the main-thread time a slice of a staged collider build may take before it lets a frame draw.
 const STAGE_SLICE_MS = 8;
-const WALK_SPEED = 1.45;
+const WALK_SPEED = 1.48;
 // Walked distance behind the walker over which pushed foliage stays parted (was ~v / 3.2 s at walk speed).
 const FOLIAGE_WAKE_LENGTH = 0.45;
-const SPRINT_SPEED = 2.45;
-const CROUCH_SPEED = 0.78;
-const JUMP_SPEED = 2.65;
+const SPRINT_SPEED = 2.50;
+const CROUCH_SPEED = 0.80;
+const JUMP_SPEED = 2.75;
 const GRAVITY = 9.2;
+const COYOTE_TIME = 0.12;
+const JUMP_BUFFER_TIME = 0.12;
 const ISLAND_WALK_RADIUS = SCENE_PARAMS.island.radius - 0.26;
 // A moving train car eases the walker aside within a band of its body (TRAIN_PUSH_BAND, wider by
 // TRAIN_PUSH_REACH s of the car's speed): off the line at up to TRAIN_PUSH_SPEED, and ahead of a
@@ -321,7 +325,7 @@ class ColliderWorld {
   private readonly cyls: CylCollider[] = [];
   private readonly cylGrid = new Map<number, number[]>();
   private readonly movers: MoverCollider[] = [];
-  private readonly queryMark = new Int32Array(262144);
+  private queryMark = new Int32Array(262144);
   private markGen = 1;
 
   /**
@@ -413,10 +417,8 @@ class ColliderWorld {
       const triCount = idxAttr ? Math.floor(idxAttr.count / 3) : Math.floor(pos.count / 3);
       if (triCount === 0) return;
 
-      // Skip giant smooth terrain mesh (we query exact analytic getTerrainHeight() + architectural meshes)
-      if (triCount > 45000 && !inModernBuilding && !isInsideNamedSubtree(obj, 'rocketTower')) {
-        return;
-      }
+      // Skip smooth terrain surface (we query exact analytic getTerrainHeight()) — never skip merged architecture like castle_merged!
+      if (obj.name === 'terrainTop') return;
 
       const e = obj.matrixWorld.elements;
       const tx = (x: number, y: number, z: number): [number, number, number] => [
@@ -433,6 +435,12 @@ class ColliderWorld {
         const [bx, by, bz] = tx(pos.getX(i1), pos.getY(i1), pos.getZ(i1));
         const [cx, cy, cz] = tx(pos.getX(i2), pos.getY(i2), pos.getZ(i2));
         this.addTri(ax, ay, az, bx, by, bz, cx, cy, cz);
+      }
+      if (this.tris.length > this.queryMark.length) {
+        let nextLen = this.queryMark.length;
+        while (nextLen < this.tris.length) nextLen *= 2;
+        this.queryMark = new Int32Array(nextLen);
+        this.markGen = 1;
       }
     };
 
@@ -677,22 +685,31 @@ class ColliderWorld {
     return ceilingY;
   }
 
+  // Reusable scratch buffers (zero per-frame/per-substep allocations in resolveHorizontal)
+  private readonly tmpClosest = new THREE.Vector3();
+  private readonly sampleYs: [number, number, number] = [0, 0, 0];
+  private cylMark = new Uint32Array(0);
+  private cylMarkGen = 0;
+
   /**
    * Resolves horizontal capsule penetration against all steep triangles + solid instanced cylinders + island rim.
    * Mutates `pos` (feet position) in-place and returns true if any wall contact occurred.
    */
-  resolveHorizontal(pos: THREE.Vector3, radius: number, height: number): boolean {
-    const tmpClosest = new THREE.Vector3();
+  resolveHorizontal(pos: THREE.Vector3, radius: number, height: number, stepHeight = STEP_HEIGHT): boolean {
+    const tmpClosest = this.tmpClosest;
+    const sampleYs = this.sampleYs;
     let hitAny = false;
     this.placeMovers();
-    const capBot = pos.y + STEP_HEIGHT;
+    const capBot = pos.y + stepHeight;
     const capTop = pos.y + height - 0.04;
     // Sample 3 vertical spheres along the player's torso capsule for crisp wall/railing/door-frame blocking
-    const sampleYs = [
-      capBot + 0.02,
-      (capBot + capTop) * 0.5,
-      Math.max(capBot + 0.04, capTop - 0.02),
-    ];
+    sampleYs[0] = capBot + 0.02;
+    sampleYs[1] = (capBot + capTop) * 0.5;
+    sampleYs[2] = Math.max(capBot + 0.04, capTop - 0.02);
+
+    if (this.cylMark.length < this.cyls.length) {
+      this.cylMark = new Uint32Array(this.cyls.length);
+    }
 
     for (let iter = 0; iter < 4; iter++) {
       let iterHit = false;
@@ -701,6 +718,12 @@ class ColliderWorld {
       const iz0 = Math.floor((pos.z - radius - 0.06) / this.cellSize);
       const iz1 = Math.floor((pos.z + radius + 0.06) / this.cellSize);
       const mark = this.nextMark();
+      this.cylMarkGen = (this.cylMarkGen + 1) >>> 0;
+      if (this.cylMarkGen === 0) {
+        this.cylMark.fill(0);
+        this.cylMarkGen = 1;
+      }
+      const cMark = this.cylMarkGen;
 
       // 1) Solid mesh triangles (walls, glass, balustrades, bridge parapets, rocket hull, columns, boulders)
       for (let ix = ix0; ix <= ix1; ix++) {
@@ -731,15 +754,14 @@ class ColliderWorld {
       }
 
       // 2) Solid instanced cylinder colliders (tree trunks, river boulders, barrels, rubble)
-      const visitedCyls = new Set<number>();
       for (let ix = ix0; ix <= ix1; ix++) {
         for (let iz = iz0; iz <= iz1; iz++) {
           const bucket = this.cylGrid.get(this.cellKey(ix, iz));
           if (!bucket) continue;
           for (let bi = 0; bi < bucket.length; bi++) {
             const cIdx = bucket[bi];
-            if (visitedCyls.has(cIdx)) continue;
-            visitedCyls.add(cIdx);
+            if (this.cylMark[cIdx] === cMark) continue;
+            this.cylMark[cIdx] = cMark;
             const cyl = this.cyls[cIdx];
             if (cyl.yMax < capBot || cyl.yMin > capTop) continue;
             const dx = pos.x - cyl.x;
@@ -1174,17 +1196,26 @@ export function createFirstPersonController(
     posY: 0,
     posZ: 0,
   };
+  let velX = 0;
+  let velZ = 0;
   let velY = 0;
+  let coyoteTimer = 0;
+  let jumpBufferTimer = 0;
+  let prevJumpDown = false;
   // Eased push from a moving train car (world velocity) toward the target its contact last set.
   const trainPush = { x: 0, z: 0, w: 0 };
   let trainPushVx = 0;
   let trainPushVz = 0;
   let yaw = spawn.yaw;
   let pitch = spawn.pitch;
+  let targetYaw = spawn.yaw;
+  let targetPitch = spawn.pitch;
   let grounded = true;
   let prevGrounded = true;
   let wasInWater = false;
   let smoothEyeY = 0;
+  let waterDip = 0;
+  let waterDipVel = 0;
   let bobPhase = 0;
   let bobAmount = 0;
   let smoothWadeAmt = 0;
@@ -1234,12 +1265,21 @@ export function createFirstPersonController(
     const startGround = colliders.sampleFloorY(spawn.x, spawn.z, spawn.y, 0.35);
     feetPos.set(spawn.x, startGround, spawn.z);
     colliders.resolveHorizontal(feetPos, PLAYER_RADIUS, PLAYER_HEIGHT);
+    velX = 0;
+    velZ = 0;
     velY = 0;
+    coyoteTimer = 0;
+    jumpBufferTimer = 0;
+    prevJumpDown = false;
     yaw = spawn.yaw;
     pitch = spawn.pitch;
+    targetYaw = spawn.yaw;
+    targetPitch = spawn.pitch;
     grounded = true;
     prevGrounded = true;
     smoothEyeY = feetPos.y + EYE_HEIGHT_STAND;
+    waterDip = 0;
+    waterDipVel = 0;
     bobPhase = 0;
     bobAmount = 0;
     syncFoliageUniformsImmediate();
@@ -1250,7 +1290,7 @@ export function createFirstPersonController(
     const bobAmp = waterState.inWater ? 0.015 : 0.011;
     const bobOffset = Math.sin(bobPhase * 2.0) * bobAmp * bobAmount;
     const wadeRoll = waterState.inWater ? Math.sin(bobPhase) * 0.0085 * bobAmount * smoothWadeAmt : 0;
-    camera.position.set(feetPos.x, smoothEyeY + bobOffset, feetPos.z);
+    camera.position.set(feetPos.x, smoothEyeY + waterDip + bobOffset, feetPos.z);
     camera.rotation.set(pitch, yaw, wadeRoll, 'YXZ');
     camera.updateMatrixWorld(true);
   };
@@ -1301,16 +1341,19 @@ export function createFirstPersonController(
   const onMouseMove = (e: MouseEvent) => {
     if (pointerLocked) {
       const sensitivity = 0.0021;
-      yaw -= e.movementX * sensitivity;
-      pitch = Math.max(-Math.PI * 0.46, Math.min(Math.PI * 0.46, pitch - e.movementY * sensitivity));
+      // Clamp pointer-lock single-frame spikes (known Chromium bug) so the camera never jerks.
+      const mx = Math.max(-120, Math.min(120, e.movementX));
+      const my = Math.max(-120, Math.min(120, e.movementY));
+      targetYaw -= mx * sensitivity;
+      targetPitch = Math.max(-Math.PI * 0.46, Math.min(Math.PI * 0.46, targetPitch - my * sensitivity));
     } else if (isDragging) {
-      const dx = e.clientX - lastDragX;
-      const dy = e.clientY - lastDragY;
+      const dx = Math.max(-120, Math.min(120, e.clientX - lastDragX));
+      const dy = Math.max(-120, Math.min(120, e.clientY - lastDragY));
       lastDragX = e.clientX;
       lastDragY = e.clientY;
       const sensitivity = 0.0036;
-      yaw -= dx * sensitivity;
-      pitch = Math.max(-Math.PI * 0.46, Math.min(Math.PI * 0.46, pitch - dy * sensitivity));
+      targetYaw -= dx * sensitivity;
+      targetPitch = Math.max(-Math.PI * 0.46, Math.min(Math.PI * 0.46, targetPitch - dy * sensitivity));
     }
   };
 
@@ -1415,17 +1458,25 @@ export function createFirstPersonController(
     const safeDt = Math.min(0.05, Math.max(0, dt));
     if (safeDt <= 0) return;
 
-    // Sample water at feet BEFORE motion so wading resistance & gentle river current apply naturally (NO swimming!)
+    // Ultra-low-latency look smoothing: eliminates mouse/trackpad stepping jitter while staying razor-sharp.
+    const lookLerp = 1 - Math.exp(-safeDt * 44.0);
+    yaw += (targetYaw - yaw) * lookLerp;
+    pitch += (targetPitch - pitch) * lookLerp;
+
+    // Sample water at feet BEFORE motion so wading feel & effortless bank climb-out apply naturally.
     getWaterSurfaceAt(feetPos.x, feetPos.z, variant, waterQuery);
     const preWadeDepth = waterQuery.inWater ? Math.max(0, waterQuery.waterY - feetPos.y) : 0;
     const preInWater = preWadeDepth > 0.02;
-    const wadeDrag = preInWater ? 1.0 - Math.min(0.42, preWadeDepth * 0.78) : 1.0;
+    const wadeDrag = preInWater ? 1.0 - Math.min(0.28, preWadeDepth * 0.55) : 1.0;
+    const activeStep = preInWater ? WATER_STEP_HEIGHT : STEP_HEIGHT;
 
     const curHeight = crouch ? 0.42 : PLAYER_HEIGHT;
     const speed = (crouch ? CROUCH_SPEED : sprint ? SPRINT_SPEED : WALK_SPEED) * wadeDrag;
 
-    let moveX = 0;
-    let moveZ = 0;
+    let wishX = 0;
+    let wishZ = 0;
+    let dirX = 0;
+    let dirZ = 0;
     const mag = Math.hypot(forwardIn, rightIn);
     if (mag > 1e-4) {
       const f = forwardIn / Math.max(1, mag);
@@ -1433,14 +1484,33 @@ export function createFirstPersonController(
       const sinY = Math.sin(yaw);
       const cosY = Math.cos(yaw);
       // Forward is (-sin(yaw), -cos(yaw)), Right is (cos(yaw), -sin(yaw))
-      moveX = (-sinY * f + cosY * r) * speed;
-      moveZ = (-cosY * f - sinY * r) * speed;
+      dirX = -sinY * f + cosY * r;
+      dirZ = -cosY * f - sinY * r;
+      wishX = dirX * speed;
+      wishZ = dirZ * speed;
     }
-    // Gentle downstream current tug while wading in flowing river (never pushes player off banks!)
+
+    // Smooth horizontal acceleration & deceleration (crisp on ground, responsive in air).
+    const rate = grounded ? (mag > 1e-4 ? 20.0 : 18.0) : (mag > 1e-4 ? 8.5 : 3.5);
+    const accelLerp = 1 - Math.exp(-safeDt * rate);
+    velX += (wishX - velX) * accelLerp;
+    velZ += (wishZ - velZ) * accelLerp;
+    if (mag <= 1e-4 && Math.hypot(velX, velZ) < 0.01) {
+      velX = 0;
+      velZ = 0;
+    }
+
+    let moveX = velX;
+    let moveZ = velZ;
+
+    // Gentle downstream current tug only when idling or moving with the stream (never fights bank exit!).
     if (preInWater && grounded) {
-      const currentPush = Math.min(0.15, preWadeDepth * 0.30) * (0.5 + 0.5 * waterQuery.turbulence);
-      moveX += waterQuery.flowX * currentPush;
-      moveZ += waterQuery.flowZ * currentPush;
+      const aheadTerrain = mag > 1e-4 ? getTerrainHeight(feetPos.x + dirX * 0.35, feetPos.z + dirZ * 0.35) : feetPos.y;
+      if (aheadTerrain <= feetPos.y + 0.04) {
+        const currentPush = Math.min(0.11, preWadeDepth * 0.22) * (0.5 + 0.5 * waterQuery.turbulence);
+        moveX += waterQuery.flowX * currentPush;
+        moveZ += waterQuery.flowZ * currentPush;
+      }
     }
 
     // A moving car within reach eases the walker off the line (weight from the last contact).
@@ -1450,9 +1520,21 @@ export function createFirstPersonController(
     moveX += trainPushVx;
     moveZ += trainPushVz;
 
-    if (wantJump && grounded) {
-      velY = JUMP_SPEED * (preInWater ? 0.85 : 1.0);
+    // Coyote time + jump buffer: responsive jumping over rocks, stairs, and out of deep water.
+    if (grounded || preInWater) coyoteTimer = COYOTE_TIME;
+    else coyoteTimer = Math.max(0, coyoteTimer - safeDt);
+
+    const jumpPressed = wantJump && !prevJumpDown;
+    prevJumpDown = wantJump;
+    if (jumpPressed || (wantJump && preInWater && velY <= 0.1)) jumpBufferTimer = JUMP_BUFFER_TIME;
+    else jumpBufferTimer = Math.max(0, jumpBufferTimer - safeDt);
+
+    if (jumpBufferTimer > 0 && coyoteTimer > 0) {
+      // Slightly boosted water-exit jump so climbing out of any river or waterfall pool is effortless.
+      velY = JUMP_SPEED * (preInWater ? 1.06 : 1.0);
       grounded = false;
+      coyoteTimer = 0;
+      jumpBufferTimer = 0;
     }
 
     // Sub-step horizontal motion so fast sprints NEVER tunnel through slim glass walls or railings!
@@ -1469,8 +1551,24 @@ export function createFirstPersonController(
       crownStop.limit(startX, startZ, feetPos, feetPos.y + (crouch ? EYE_HEIGHT_CROUCH : EYE_HEIGHT_STAND));
 
       // Resolve walls/railing/trees/boulders/island rim, then the train (last: never left inside it)
-      colliders.resolveHorizontal(feetPos, PLAYER_RADIUS, curHeight);
+      const hitWall = colliders.resolveHorizontal(feetPos, PLAYER_RADIUS, curHeight, activeStep);
       resolveTrain(feetPos, PLAYER_RADIUS, curHeight, trainPush);
+
+      // Bank-mantle assist: if walking in water into a steep riverbank/ledge, smoothly lift onto the bank.
+      if (preInWater && hitWall && mag > 0.1) {
+        const probeX = startX + dirX * 0.30;
+        const probeZ = startZ + dirZ * 0.30;
+        const bankY = colliders.sampleFloorY(probeX, probeZ, feetPos.y, 0.58);
+        if (bankY > feetPos.y + 0.05 && bankY - feetPos.y <= 0.58) {
+          const ceilY = colliders.sampleCeilingY(probeX, probeZ, bankY, curHeight);
+          if (bankY + curHeight < ceilY - 0.02) {
+            feetPos.y = Math.min(bankY, feetPos.y + safeDt * 3.4);
+            feetPos.x = startX + dirX * Math.max(speed * 0.65, 0.9) * subDt;
+            feetPos.z = startZ + dirZ * Math.max(speed * 0.65, 0.9) * subDt;
+            colliders.resolveHorizontal(feetPos, PLAYER_RADIUS, curHeight, Math.max(activeStep, bankY - feetPos.y + 0.04));
+          }
+        }
+      }
 
       // Vertical gravity + ground + smooth stair auto-step
       velY -= GRAVITY * subDt;
@@ -1489,11 +1587,11 @@ export function createFirstPersonController(
         feetPos.y = nextY;
       }
 
-      const floorY = colliders.sampleFloorY(feetPos.x, feetPos.z, feetPos.y, STEP_HEIGHT);
-      const stickTol = grounded && velY <= 0.05 ? 0.09 : 0.015;
+      const floorY = colliders.sampleFloorY(feetPos.x, feetPos.z, feetPos.y, activeStep);
+      const stickTol = grounded && velY <= 0.05 ? 0.10 : 0.02;
       if (feetPos.y <= floorY + stickTol && velY <= 0.05) {
-        // Snap smoothly onto floor / stair tread / bridge arch (including downhill slope hugging)
-        if (floorY - feetPos.y <= STEP_HEIGHT + 0.02) {
+        // Snap smoothly onto floor / stair tread / bridge arch / riverbank (including downhill slope hugging)
+        if (floorY - feetPos.y <= activeStep + 0.02) {
           feetPos.y = floorY;
           velY = 0;
           grounded = true;
@@ -1503,7 +1601,7 @@ export function createFirstPersonController(
       }
 
       // Secondary horizontal pass after vertical step-up in case new elevation touches an overhanging soffit/railing
-      colliders.resolveHorizontal(feetPos, PLAYER_RADIUS, curHeight);
+      colliders.resolveHorizontal(feetPos, PLAYER_RADIUS, curHeight, activeStep);
       resolveTrain(feetPos, PLAYER_RADIUS, curHeight, trainPush);
     }
     TRAIN_WALKER.active = true;
@@ -1550,16 +1648,21 @@ export function createFirstPersonController(
     let freshSplash = 0;
     const justLandedInWater = !prevGrounded && grounded && inWaterNow;
     const justEnteredWater = !wasInWater && inWaterNow;
+    const justExitedWater = wasInWater && !inWaterNow;
     if (justLandedInWater) {
       freshSplash = 1.0;
       splashPulse = 1.0;
+      waterDipVel -= 0.42; // gentle buoyant cushion dip on landing in water
       splashSpray.emit(feetPos.x, waterQuery.waterY, feetPos.z, 18, 1.05, smoothVel.x, smoothVel.z);
       waterState.wetLens = Math.min(1.0, waterState.wetLens + 0.55);
     } else if (justEnteredWater && horizSpeed > 0.25) {
       freshSplash = Math.min(0.85, 0.35 + horizSpeed * 0.32);
       splashPulse = Math.max(splashPulse, freshSplash);
+      waterDipVel -= 0.16; // subtle step-down cushion into the stream
       splashSpray.emit(feetPos.x, waterQuery.waterY, feetPos.z, 10, 0.72, smoothVel.x, smoothVel.z);
       waterState.wetLens = Math.min(1.0, waterState.wetLens + 0.24);
+    } else if (justExitedWater && grounded) {
+      waterDipVel += 0.13; // light buoyant step-up settle onto the bank
     } else if (inWaterNow && grounded && horizSpeed > 0.32) {
       wadeStepAccum += horizSpeed * safeDt;
       if (wadeStepAccum >= 0.34) {
@@ -1572,6 +1675,11 @@ export function createFirstPersonController(
         }
       }
     }
+    // Critically-damped spring for water entry/exit camera cushion (calm, zero bounce/jitter).
+    const dipStiff = 48.0;
+    const dipDamp = 13.8;
+    waterDipVel += (-dipStiff * waterDip - dipDamp * waterDipVel) * safeDt;
+    waterDip = Math.max(-0.075, Math.min(0.03, waterDip + waterDipVel * safeDt));
     prevGrounded = grounded;
     wasInWater = inWaterNow;
 
@@ -1586,7 +1694,7 @@ export function createFirstPersonController(
 
     const targetWadeAmt = inWaterNow ? Math.min(1.0, wadeDepth / 0.14) : 0.0;
     smoothWadeAmt += (targetWadeAmt - smoothWadeAmt) * (1 - Math.exp(-safeDt * 9.0));
-    splashPulse = Math.max(0.0, splashPulse - safeDt * 1.45);
+    splashPulse = Math.max(0.0, splashPulse - safeDt * 0.95);
     splashSpray.step(safeDt, waterQuery.inWater ? waterQuery.waterY : feetPos.y);
 
     waterState.inWater = inWaterNow;
@@ -1720,10 +1828,18 @@ export function createFirstPersonController(
     },
     setPose: (x, y, z, newYaw, newPitch) => {
       feetPos.set(x, y, z);
+      velX = 0;
+      velZ = 0;
       velY = 0;
       grounded = true;
-      if (typeof newYaw === 'number') yaw = newYaw;
-      if (typeof newPitch === 'number') pitch = newPitch;
+      if (typeof newYaw === 'number') {
+        yaw = newYaw;
+        targetYaw = newYaw;
+      }
+      if (typeof newPitch === 'number') {
+        pitch = newPitch;
+        targetPitch = newPitch;
+      }
       getWaterSurfaceAt(x, z, variant, waterQuery);
       const d = waterQuery.inWater ? Math.max(0, waterQuery.waterY - y) : 0;
       smoothEyeY = d > 0.34 ? Math.max(y + EYE_HEIGHT_STAND, waterQuery.waterY + 0.145) : y + EYE_HEIGHT_STAND;

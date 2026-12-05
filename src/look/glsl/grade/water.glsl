@@ -46,9 +46,10 @@
             uCol += vec3(0.15, 0.36, 0.34) * caust * caustFade * 0.56;
           }
 
-          // Subtle luminous sunlit surface scatter when gazing upward from below
+          // Subtle sunlit Snell's window overhead when gazing upward from below
+          float snell = smoothstep(0.28, 0.76, viewRay.y) * (1.0 - uNight * 0.85);
           float upGlow = pow(max(viewRay.y, 0.0), 1.8) * (1.0 - uNight * 0.85);
-          uCol += vec3(0.08, 0.26, 0.28) * upGlow * (0.28 + 0.35 * uFog);
+          uCol += vec3(0.08, 0.26, 0.28) * upGlow * (0.26 + 0.32 * uFog) + vec3(0.10, 0.20, 0.22) * snell * 0.26;
 
           // Gentle underwater edge optical vignette
           float uVig = clamp(1.0 - dot(d, d) * 0.42, 0.72, 1.0);

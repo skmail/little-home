@@ -70,8 +70,8 @@ const isCapture = new URLSearchParams(window.location.search).has('capture');
 // ?probe keeps the live controls and lens, and gives a harness the same hooks as capture mode.
 const isProbe = new URLSearchParams(window.location.search).has('probe');
 const sceneVariant = getSceneVariant();
-const controlMode = getControlMode();
-const isFirstPerson = controlMode === 'first';
+let controlMode = getControlMode();
+let isFirstPerson = controlMode === 'first';
 const isTouchDevice =
   (typeof navigator !== 'undefined' &&
     navigator.maxTouchPoints > 1 &&
@@ -418,6 +418,15 @@ let targetZoomDist: number | null = null;
 let autoOrbit = true;
 let lastInteractTime = performance.now();
 
+const savedOrbit = {
+  pos: built.camera.position.clone(),
+  target: new THREE.Vector3(...SCENE_PARAMS.camera.target),
+  fov: built.camera.fov,
+  near: built.camera.near,
+  far: built.camera.far,
+};
+let savedWalkerPose: { x: number; y: number; z: number; yaw: number; pitch: number } | null = null;
+
 if (isFirstPerson) {
   autoOrbit = false;
   firstPerson = createFirstPersonController(built.scene, built.camera, renderer.domElement, sceneVariant, {
@@ -457,7 +466,8 @@ if (import.meta.hot && !isCapture) {
 }
 
 if (!isCapture) {
-  if (!isFirstPerson) {
+  const ensureOrbitControls = () => {
+    if (controls) return controls;
     controls = new OrbitControls(built.camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.042;
@@ -475,9 +485,9 @@ if (!isCapture) {
     controls.maxDistance = 40.0; // room for preset 3's whole-plate view
     controls.minPolarAngle = 0.14;
     controls.maxPolarAngle = Math.PI * 0.468;
-    controls.autoRotate = true;
+    controls.autoRotate = autoOrbit;
     controls.autoRotateSpeed = 0.10;
-    controls.target.set(...SCENE_PARAMS.camera.target);
+    controls.target.copy(savedOrbit.target);
     controls.update();
     lensPass.setOrbitAnchor(controls.target);
 
@@ -504,6 +514,7 @@ if (!isCapture) {
     renderer.domElement.addEventListener(
       'pointerdown',
       (e: PointerEvent) => {
+        if (isFirstPerson) return;
         stopAutoOrbit();
         lastInteractTime = performance.now();
         if (e.pointerType === 'touch') {
@@ -526,6 +537,7 @@ if (!isCapture) {
     renderer.domElement.addEventListener(
       'pointermove',
       (e: PointerEvent) => {
+        if (isFirstPerson) return;
         if (e.pointerType === 'touch' && activeTouchPointers.size === 1 && !tapMoved) {
           if (Math.hypot(e.clientX - tapDownX, e.clientY - tapDownY) > 16) {
             tapMoved = true;
@@ -540,20 +552,22 @@ if (!isCapture) {
     renderer.domElement.addEventListener(
       'wheel',
       (e: WheelEvent) => {
+        if (isFirstPerson || !controls) return;
         e.preventDefault();
         e.stopPropagation();
         flyT = 1.0; // Cancel any active fly-to gracefully
         stopAutoOrbit();
         lastInteractTime = performance.now();
-        const curDist = targetZoomDist ?? built.camera.position.distanceTo(controls!.target);
+        const curDist = targetZoomDist ?? built.camera.position.distanceTo(controls.target);
         const delta = Math.max(-180, Math.min(180, e.deltaY));
         const factor = Math.exp(delta * 0.00125);
-        targetZoomDist = Math.max(controls!.minDistance, Math.min(controls!.maxDistance, curDist * factor));
+        targetZoomDist = Math.max(controls.minDistance, Math.min(controls.maxDistance, curDist * factor));
       },
       { capture: true, passive: false }
     );
 
     controls.addEventListener('start', () => {
+      if (isFirstPerson) return;
       flyT = 1.0;
       stopAutoOrbit();
       lastInteractTime = performance.now();
@@ -563,7 +577,7 @@ if (!isCapture) {
 
     const flyToPresetLocal = (idx: number) => {
       const p = CAMERA_PRESETS[idx];
-      if (!p || !controls) return;
+      if (!p || !controls || isFirstPerson) return;
       stopAutoOrbit();
       flyStartPos.copy(built.camera.position);
       flyStartTgt.copy(controls.target);
@@ -576,7 +590,7 @@ if (!isCapture) {
 
     // Double-tap anywhere on the canvas on iPad/touch to smoothly fly back to Hero Overview!
     const onTouchPointerEnd = (e: PointerEvent) => {
-      if (e.pointerType !== 'touch') return;
+      if (isFirstPerson || e.pointerType !== 'touch') return;
       const wasSingle = activeTouchPointers.size === 1;
       activeTouchPointers.delete(e.pointerId);
       if (!wasSingle || tapMoved) return;
@@ -596,6 +610,11 @@ if (!isCapture) {
       activeTouchPointers.delete(e.pointerId);
       tapMoved = true;
     }, { passive: true });
+    return controls;
+  };
+
+  if (!isFirstPerson) {
+    controls = ensureOrbitControls();
   }
 
   const flyToPreset = (idx: number) => {
@@ -648,6 +667,14 @@ if (!isCapture) {
   const ICON_MOON =
     '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
     '<path d="M13.2 9.8A5.4 5.4 0 0 1 6.2 2.8a5.6 5.6 0 1 0 7 7z"/></svg>';
+  const ICON_WALK =
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<circle cx="9.2" cy="2.9" r="1.3"/><path d="M6.2 6.8l2-1.4 1.8.8 1.6 1.7"/><path d="M8.4 5.8l-1 3.7 2.4 2 .7 2.8"/><path d="M7.4 9.5L5.2 14"/></svg>';
+  const ICON_ORBIT =
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<circle cx="8" cy="5.4" r="2.3"/>' +
+    '<path d="M12.5 7.4c1.3.5 2 1.2 2 1.9 0 1.5-2.9 2.7-6.5 2.7S1.5 10.8 1.5 9.3c0-.7.7-1.4 2-1.9"/>' +
+    '<path d="M6.8 10.4l2 1.6-2 1.6"/></svg>';
 
   const audioBtn = document.createElement('button');
   audioBtn.type = 'button';
@@ -660,6 +687,10 @@ if (!isCapture) {
   const dayNightBtn = document.createElement('button');
   dayNightBtn.type = 'button';
   dayNightBtn.className = 'scene-icon-btn';
+
+  const controlBtn = document.createElement('button');
+  controlBtn.type = 'button';
+  controlBtn.className = 'scene-icon-btn';
 
   // Icon only: the icon shows the state; aria-label names the action (keys M, N, T still work).
   const setIcon = (btn: HTMLButtonElement, iconSvg: string) => {
@@ -690,12 +721,22 @@ if (!isCapture) {
     updateProceduralFavicon(isNight);
   };
 
+  const refreshControlLabel = () => {
+    setIcon(controlBtn, isFirstPerson ? ICON_ORBIT : ICON_WALK);
+    controlBtn.classList.toggle('is-first-person', isFirstPerson);
+    controlBtn.setAttribute('aria-pressed', String(isFirstPerson));
+    controlBtn.setAttribute('aria-label', isFirstPerson ? 'Switch to Orbit View' : 'Switch to First-Person Walk');
+    controlBtn.title = isFirstPerson ? 'Orbit view' : 'First-person walk';
+  };
+
   refreshAudioLabel();
   refreshMusicLabel();
   refreshDayNightLabel();
+  refreshControlLabel();
   soundBar.appendChild(audioBtn);
   soundBar.appendChild(musicBtn);
   soundBar.appendChild(dayNightBtn);
+  soundBar.appendChild(controlBtn);
 
   // Pickers: native dropdowns (phones get the system picker). Picking reloads the page with the
   // new query parameter; the others, such as ?control=first, are kept. In dev an effect swaps live.
@@ -817,6 +858,72 @@ if (!isCapture) {
     e.stopPropagation();
     handleDayNightToggle();
   });
+  const setControlModeLive = (next: 'orbit' | 'first') => {
+    if (next === controlMode) return;
+    controlMode = next;
+    isFirstPerson = next === 'first';
+    if (isFirstPerson) {
+      if (controls) {
+        savedOrbit.pos.copy(built.camera.position);
+        savedOrbit.target.copy(controls.target);
+        savedOrbit.fov = built.camera.fov;
+        savedOrbit.near = built.camera.near;
+        savedOrbit.far = built.camera.far;
+        controls.enabled = false;
+        controls.autoRotate = false;
+      }
+      autoOrbit = false;
+      flyT = 1.0;
+      targetZoomDist = null;
+      firstPerson = createFirstPersonController(built.scene, built.camera, renderer.domElement, sceneVariant, {
+        isCapture,
+      });
+      if (savedWalkerPose) {
+        firstPerson.setPose(savedWalkerPose.x, savedWalkerPose.y, savedWalkerPose.z, savedWalkerPose.yaw, savedWalkerPose.pitch);
+      }
+      lensPass.uniforms.uDofStrength.value = 0.0;
+      lensPass.setOrbitAnchor(null);
+      gradePass.uniforms.uDofScale.value = 0.0;
+      gradePass.uniforms.uVignette.value = 0.11;
+      if (isProbe) window.__FP__ = firstPerson;
+    } else {
+      if (document.pointerLockElement) document.exitPointerLock();
+      if (firstPerson) {
+        const st = firstPerson.getState();
+        savedWalkerPose = { x: st.x, y: st.y, z: st.z, yaw: st.yaw, pitch: st.pitch };
+        firstPerson.dispose();
+        firstPerson = null;
+        if (isProbe) delete window.__FP__;
+      }
+      gradePass.uniforms.uWaterOptics.value.set(0, 0, 0, 0);
+      built.camera.fov = savedOrbit.fov;
+      built.camera.near = savedOrbit.near;
+      built.camera.far = savedOrbit.far;
+      built.camera.updateProjectionMatrix();
+      built.camera.position.copy(savedOrbit.pos);
+      const oc = ensureOrbitControls();
+      oc.target.copy(savedOrbit.target);
+      oc.enabled = true;
+      oc.enableDamping = false;
+      oc.update();
+      oc.enableDamping = true;
+      lensPass.uniforms.uDofStrength.value = 1.0;
+      lensPass.setOrbitAnchor(oc.target);
+      gradePass.uniforms.uDofScale.value = 1.0;
+      gradePass.uniforms.uVignette.value = 0.17;
+    }
+    const params = new URLSearchParams(window.location.search);
+    if (isFirstPerson) params.set('control', 'first');
+    else params.delete('control');
+    const query = params.toString();
+    window.history.replaceState(null, '', `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash}`);
+    refreshControlLabel();
+  };
+
+  controlBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    setControlModeLive(isFirstPerson ? 'orbit' : 'first');
+  });
   renderer.domElement.addEventListener('pointerdown', ensureAudioStarted, { passive: true });
   renderer.domElement.addEventListener('pointerup', ensureAudioStarted, { passive: true });
   renderer.domElement.addEventListener('touchend', ensureAudioStarted, { passive: true });
@@ -873,7 +980,19 @@ if (!isCapture) {
         },
         // Same flight as the number-key presets; Claude's pushed variants use it to show what they made.
         flyTo: (pos, tgt) => {
-          if (!controls) return false;
+          if (!controls) {
+            if (!firstPerson) return false;
+            const dx = tgt.x - pos.x;
+            const dy = tgt.y - pos.y;
+            const dz = tgt.z - pos.z;
+            const yaw = Math.atan2(-dx, -dz);
+            const pitch = Math.atan2(dy, Math.hypot(dx, dz));
+            firstPerson.setPose(pos.x, pos.y - 0.50, pos.z, yaw, pitch);
+            built.camera.position.copy(pos);
+            built.camera.lookAt(tgt);
+            built.camera.updateMatrixWorld(true);
+            return true;
+          }
           autoOrbit = false;
           controls.autoRotate = false;
           flyStartPos.copy(built.camera.position);

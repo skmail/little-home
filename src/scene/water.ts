@@ -660,9 +660,12 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
             float ringEnv = exp(-distP * 3.1) * smoothstep(0.03, 0.12, distP) * wadeAmt;
             float ripAmp = (0.28 + moveSpd * 0.75 + splashP * 1.1) * ringEnv;
             wAnalyticGrad += dirP * (sin(distP * 40.0 - uTime * 9.5) + 0.5 * sin(distP * 24.0 - uTime * 6.5)) * ripAmp * 1.45;
-            // Delicate lacy leg collar
+            // Delicate lacy leg collar + subtle expanding splash ring on entry/landing
             float legCollar = smoothstep(0.07, 0.14, distP) * (1.0 - smoothstep(0.15, 0.30, distP));
-            foam = max(foam, legCollar * smoothstep(0.30, 0.76, frothMask) * wadeAmt * (0.25 + moveSpd * 0.45));
+            float splashRingR = 0.14 + (1.0 - splashP) * 0.62;
+            float splashRing = exp(-pow((distP - splashRingR) / 0.075, 2.0)) * splashP * smoothstep(0.0, 0.18, splashP);
+            float splashFroth = splashRing * smoothstep(0.24, 0.72, frothMask) * 0.38;
+            foam = max(foam, max(legCollar * smoothstep(0.30, 0.76, frothMask) * wadeAmt * (0.25 + moveSpd * 0.45), splashFroth));
           }
         }
         foam = clamp(foam, 0.0, 1.0);

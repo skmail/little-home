@@ -1306,6 +1306,7 @@ export function buildTerrain(
   };
   topMat.customProgramCacheKey = () => 'terrain_triplanar_pbr_v7';
   const topMesh = new THREE.Mesh(topGeo, topMat);
+  topMesh.name = 'terrainTop';
   topMesh.renderOrder = BACKDROP_RENDER_ORDER;
   topMesh.castShadow = true;
   topMesh.receiveShadow = true;
