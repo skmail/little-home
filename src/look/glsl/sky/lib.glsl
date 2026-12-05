@@ -74,3 +74,8 @@
       float lightShape = skyFbm(p + toLight, fp);
       return vec4(skyCloud(shape, puffs, cover), shape - lightShape, smoothstep(0.0, 0.1, shape - cover), puffs - 0.45);
     }
+
+    // Density only (no light taps), for marching through a slab of loose clouds.
+    float skyDensity(vec2 p, float fp, float cover) {
+      return skyCloud(skyFbm(p, fp), skyPuffs(p, fp), cover);
+    }

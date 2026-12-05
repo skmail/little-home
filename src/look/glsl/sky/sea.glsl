@@ -6,9 +6,6 @@
       // uNear: plane height, cover, scale, reach (distance where they have thinned out).
       vec2 seaPlane = dir.xz / (max(-dir.y, 0.0) + 0.25) * uSea.z;
       float seaFp = length(fwidth(seaPlane));
-      float nearT = (uNear.x - cameraPosition.y) / min(dir.y, -1e-4);
-      vec2 nearPlane = (cameraPosition.xz + dir.xz * nearT) * uNear.z;
-      float nearFp = length(fwidth(nearPlane));
       if (dir.y < 0.0) {
         // From above, the side toward the sun is the lit one; deep parts stand up into the light.
         float seaFade = smoothstep(0.0, uSea.w, -dir.y);
@@ -26,15 +23,32 @@
         float seaHide = seaCover * seaFade;
         col = mix(col, seaCloud, seaHide);
         hide = max(hide, seaHide);
-        // The loose clouds, only where the ray meets their plane in front of the camera, fading
-        // with distance (finer than a pixel there) and right in front of the lens.
-        float nearFade = smoothstep(uNear.w, uNear.w * 0.4, nearT) * smoothstep(1.0, 4.0, nearT) * step(0.0, nearT);
+        // The loose clouds are a slab (uNear.x is its floor, 2.4 thick). The ray marches through it
+        // top to bottom, and a cloud is the part of the slab under its own density, so each one
+        // has a height: a bright top, a shaded base, and a silhouette that shifts as the camera
+        // moves (not a texture on a plane). Fades with distance and right in front of the lens.
+        const float slab = 2.4;
+        float topT = (uNear.x + slab - cameraPosition.y) / min(dir.y, -1e-4);
+        float nearFade = smoothstep(uNear.w, uNear.w * 0.4, topT) * smoothstep(1.0, 4.0, topT) * step(0.0, topT);
         if (nearFade > 0.0) {
-          vec2 np = nearPlane + uNearDrift * uTime * uNear.z;
-          vec4 n = skyLayer(np, nearFp, uNear.y, sunWay * 0.14);
-          float nearCover = smoothstep(0.0, uSea.y + nearFp * 0.5, n.x) * nearFade;
-          float nearLit = smoothstep(0.05, 0.95, 0.5 + n.y * 15.0 + n.w * 1.5);
-          col = mix(col, mix(sky, mix(mix(uCloudShade, uNadir, 0.45), uCloudLit, nearLit), 0.5 + 0.5 * n.z), nearCover);
+          vec3 acc = vec3(0.0);
+          float alpha = 0.0;
+          float stepT = slab / max(-dir.y, 0.15) / 5.0;
+          for (int i = 0; i < 5; i++) {
+            float t = topT + (float(i) + 0.5) * stepT;
+            vec3 q = cameraPosition + dir * t;
+            float ph = clamp((q.y - uNear.x) / slab, 0.0, 1.0);
+            vec2 np = q.xz * uNear.z + uNearDrift * uTime * uNear.z;
+            float d = skyDensity(np, length(fwidth(q.xz * uNear.z)), uNear.y);
+            float k = smoothstep(ph - 0.05, ph + 0.3, d) * 0.6 * (1.0 - alpha);
+            // Top lit by the sun, the base cool; the side toward the sun a little brighter.
+            float lit = smoothstep(0.0, 0.9, ph * 0.9 + 0.25 * d);
+            vec3 c = mix(mix(uCloudShade, uNadir, 0.45), uCloudLit, lit);
+            acc += c * k;
+            alpha += k;
+          }
+          float nearCover = alpha * nearFade;
+          col = mix(col, acc / max(alpha, 1e-3), nearCover);
           hide = max(hide, nearCover);
         }
       }

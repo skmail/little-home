@@ -31,7 +31,7 @@ Measured:
 - Not measured yet: GPU cost before → after (`scratch/perf120.mjs <before> <after> --only=classic-walk,...`; the baseline build is `scratch/out/sky/dist_before`), load and programs after ready (`load_ab.mjs`).
 
 Weak, worst first:
-1. The sea and the near clouds read bright cream and flat. Their tops need lit and shaded form from the sun's side, with more deep blue in the gaps. The near layer reads as a close cloud floor, not a few loose clouds. Shots: `scratch/out/sky/sp2.jpg`.
+1. (2026-12-05: sea lit and shaded; the near clouds are now a 2.4-thick slab marched in 5 steps, so they have height, after the user said they looked like a 2D texture. GPU cost of the 5 steps is not measured yet.) The sea and the near clouds read bright cream and flat. Their tops need lit and shaded form from the sun's side, with more deep blue in the gaps. The near layer reads as a close cloud floor, not a few loose clouds. Shots: `scratch/out/sky/sp2.jpg`.
 2. The clouds above get their light from noise steps. Each cloud should read as a lit top over a soft grey base (form, not noise).
 3. In the walk, the lens blurs the far sky (focus on the near subject), so cloud detail goes soft.
 4. Night is a first cut: the stars are faint, the moon is plain, and nobody has looked at the sea by night. No mid-blend shot has been reviewed.

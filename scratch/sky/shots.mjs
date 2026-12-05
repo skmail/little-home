@@ -43,11 +43,13 @@ try {
           if (view === 'sun') await sunPose(page);
           // The rim on the side away from the sun's azimuth (the far cloud sea is lit toward the sun).
           if (view === 'edge') await page.evaluate(() => { window.__SKY_POSE__ = [-7.9, 3, 2.2, 1.3, -0.55]; });
+          // user: the pose of a player's report (modern, at the plate's rim, looking out and a little down).
+          if (view === 'user') await page.evaluate(() => { window.__SKY_POSE__ = [-8.18, 1.35, 1.73, 2.06, -0.19]; });
           // Every frame: the live loop eases toward day or night, so a mid blend must be held.
           await page.evaluate(({ view, night, LOW }) => {
             for (let k = 0; k < 90; k++) {
               if (night) window.__SET_NIGHT__(night);
-              if (view === 'sun' || view === 'edge') window.__FP__.setPose(...window.__SKY_POSE__);
+              if (view === 'sun' || view === 'edge' || view === 'user') window.__FP__.setPose(...window.__SKY_POSE__);
               else if (view === 'low') window.__SET_CAMERA__(...LOW);
               else window.__SET_CAMERA__(...window.__PROBE_CAM__);
               window.__STEP_FRAME__(10000 + k * (1000 / 60));
