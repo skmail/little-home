@@ -1,10 +1,14 @@
-// Proves two dists give every triplanar material the same values: material parameters and the
-// uniforms the renderer binds (program sources alone do not hold uniform values). Textures are
-// compared by size and content hash. Lists what differs, case by case.
-// Use: node scratch/look/stone_values.mjs <distA> <distB> [case,case]
+// Proves two dists give every material the same values. Triplanar materials (stone, roofs): material
+// parameters and the uniforms the renderer binds (program sources alone do not hold uniform values).
+// Every other MeshStandardMaterial / MeshPhysicalMaterial (wood, metal and the rest): its look
+// parameters and its maps. Textures are compared by size and content hash. Lists what differs.
+// Use: node scratch/look/stone_values.mjs <distA> <distB> [case,case] [--ignore=key,key]
+// --ignore drops keys from the comparison: for a uniform a change removed on purpose (say which).
 import path from 'node:path';
 import { launch, openCase } from '../perf/lib.mjs';
-const [a, b, only] = process.argv.slice(2);
+const args = process.argv.slice(2);
+const ignore = (args.find((x) => x.startsWith('--ignore=')) ?? '--ignore=').slice(9).split(',').filter(Boolean);
+const [a, b, only] = args.filter((x) => !x.startsWith('--'));
 const cases = (only ?? 'classic-orbit,modern-orbit,train-orbit,train-walk').split(',');
 
 const values = async (browser, dist, name) => {
@@ -20,12 +24,23 @@ const values = async (browser, dist, name) => {
       return `${t.image.width}x${t.image.height}:${(x >>> 0).toString(16)}`;
     };
     const val = (v) =>
-      v?.isTexture ? hash(v) : v?.isVector3 || v?.isColor ? v.toArray().map((n) => +n.toFixed(6)) : typeof v === 'number' ? +v.toFixed(6) : v;
+      v?.isTexture ? hash(v) : v?.isVector2 || v?.isVector3 || v?.isColor ? v.toArray().map((n) => +n.toFixed(6)) : typeof v === 'number' ? +v.toFixed(6) : v;
     const mats = new Set();
+    const others = new Set();
     window.__SCENE__.traverse((o) => {
-      for (const m of [o.material].flat()) if (m?.customProgramCacheKey?.().startsWith('triplanar_v6_')) mats.add(m);
+      for (const m of [o.material].flat()) {
+        if (m?.customProgramCacheKey?.().startsWith('triplanar_v6_')) mats.add(m);
+        else if (m?.isMeshStandardMaterial) others.add(m);
+      }
     });
-    return [...mats].map((m) => {
+    const STD = ['type', 'name', 'color', 'roughness', 'metalness', 'envMapIntensity', 'vertexColors', 'flatShading', 'normalScale',
+      'bumpScale', 'emissive', 'emissiveIntensity', 'transparent', 'opacity', 'side', 'alphaTest', 'depthWrite', 'clearcoat',
+      'transmission', 'ior', 'map', 'normalMap', 'roughnessMap', 'metalnessMap', 'bumpMap', 'emissiveMap', 'alphaMap', 'aoMap'];
+    const std = [...others].map((m) =>
+      `standard ${STD.filter((k) => m[k] !== undefined && m[k] !== null).map((k) => `${k}=${JSON.stringify(val(m[k]))}`).join(' ')}` +
+      ` key=${m.customProgramCacheKey()}`.slice(0, 200)
+    );
+    return std.concat([...mats].map((m) => {
       const u = r.properties.get(m).uniforms ?? {};
       const tri = Object.keys(u)
         .filter((k) => /^u(Tri|Top|Moss|Wet|Micro|Stone|Masonry|Ground|Pbr|Joint)/.test(k))
@@ -33,10 +48,10 @@ const values = async (browser, dist, name) => {
         .map((k) => `${k}=${JSON.stringify(val(u[k].value))}`);
       const surf = ['color', 'roughness', 'metalness', 'envMapIntensity', 'vertexColors'].map((k) => `${k}=${JSON.stringify(val(m[k]))}`);
       return `${m.customProgramCacheKey()} ${surf.join(' ')} ${tri.join(' ')}`;
-    }).sort();
+    })).sort();
   });
   await page.context().close();
-  return list;
+  return list.map((l) => l.split(' ').filter((t) => !ignore.includes(t.split('=')[0])).join(' '));
 };
 
 const { browser } = await launch();
@@ -47,9 +62,20 @@ try {
     const onlyA = va.filter((k) => !vb.includes(k));
     const onlyB = vb.filter((k) => !va.includes(k));
     same &&= onlyA.length === 0 && onlyB.length === 0;
-    console.log(`${name}: A ${va.length} materials, B ${vb.length}; differ: ${onlyA.length + onlyB.length}`);
-    for (const k of onlyA) console.log(`  only A: ${k}`);
-    for (const k of onlyB) console.log(`  only B: ${k}`);
+    const count = (l) => `${l.filter((k) => k.startsWith('triplanar')).length} triplanar + ${l.filter((k) => k.startsWith('standard')).length} standard`;
+    console.log(`${name}: A ${count(va)}, B ${count(vb)}; differ: ${onlyA.length + onlyB.length}`);
+    // A pair with the same keys in the same order prints only its differing values.
+    const keysOf = (l) => l.split(' ').map((t) => t.split('=')[0]).join(' ');
+    const paired = new Set();
+    for (const k of onlyA) {
+      const m = onlyB.find((x) => !paired.has(x) && keysOf(x) === keysOf(k));
+      if (!m) { console.log(`  only A: ${k.slice(0, 220)}`); continue; }
+      paired.add(m);
+      const [ta, tb] = [k.split(' '), m.split(' ')];
+      const d = ta.map((t, i) => (t === tb[i] ? null : `${t} -> ${tb[i].split('=')[1]}`)).filter(Boolean);
+      console.log(`  ${k.slice(0, 60)}... differs: ${d.join(', ')}`);
+    }
+    for (const k of onlyB) if (!paired.has(k)) console.log(`  only B: ${k.slice(0, 220)}`);
   }
 } finally {
   await browser.close();

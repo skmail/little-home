@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 
 import { getTerrainHeight } from './terrain';
+import { standardMaterial } from '../look/material';
 import { WIND_UNIFORMS } from './wind';
 import { hexToLinearRGB } from './lifeSculpt';
 import { takeSculpt } from './sculptBake';
@@ -34,16 +35,8 @@ function createSheepCollarBellAssets(
     roughness: 0.68,
     metalness: 0.04,
   }));
-  const bronzeMat = track(new THREE.MeshStandardMaterial({
-    color: 0xd4a44c, // warm glinting cast alpine bronze bell
-    roughness: 0.30,
-    metalness: 0.86,
-  }));
-  const clapperMat = track(new THREE.MeshStandardMaterial({
-    color: 0x26211d,
-    roughness: 0.55,
-    metalness: 0.75,
-  }));
+  const bronzeMat = track(standardMaterial('sheep.bell'));
+  const clapperMat = track(standardMaterial('sheep.clapper'));
 
   // Curved leather collar strap hugging cleanly around the woolly neck behind the drooping ears
   const strapGeo = track(new THREE.TorusGeometry(0.050, 0.008, 8, 22));
@@ -2199,7 +2192,7 @@ function buildSeatedGrandfather(
       metalness: 0.01,
     }))
   );
-  const matBrass = track(new THREE.MeshStandardMaterial({ color: 0xc99a44, roughness: 0.26, metalness: 0.86 }));
+  const matBrass = track(standardMaterial('grandfather.brass'));
   const matPipe = track(new THREE.MeshStandardMaterial({ color: 0x3b1f12, roughness: 0.40, metalness: 0.05 }));
   const matPipeEmber = track(new THREE.MeshStandardMaterial({
     color: 0x552208,
@@ -2287,7 +2280,7 @@ export function buildTrainEngineerGrandfather(
       metalness: 0.01,
     }))
   );
-  const matBrass = track(new THREE.MeshStandardMaterial({ color: 0xd4a44a, roughness: 0.26, metalness: 0.86 }));
+  const matBrass = track(standardMaterial('engineer.brass'));
   const matPipe = track(new THREE.MeshStandardMaterial({ color: 0x3b1f12, roughness: 0.40, metalness: 0.05 }));
   const matPipeEmber = track(new THREE.MeshStandardMaterial({
     color: 0x552208,
@@ -2375,13 +2368,9 @@ function buildRockingChair(
   const g = new THREE.Group();
   g.name = 'woodenRockingChair';
 
-  const chairWoodMat = track(new THREE.MeshStandardMaterial({
-    color: 0xb88958,
+  const chairWoodMat = track(standardMaterial('porch.rockingChair', {
     map: textures.woodColor,
     bumpMap: textures.woodBump,
-    bumpScale: 0.045,
-    roughness: 0.58,
-    metalness: 0.03,
   }));
 
   const woodGroup = new THREE.Group();

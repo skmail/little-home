@@ -1,0 +1,64 @@
+// Surface kinds of the triplanar shader, and the two material entry shapes (triplanar, standard).
+// A surface holds what differs between kinds in the shader: projection space, ground contact,
+// damp band and how the texture colour meets the vertex colour. Materials of one surface share
+// one compiled program; their numbers are uniforms.
+import type { TriplanarOptions, TriplanarSurface } from '../../scene/triplanarPBR';
+import type { ForgedPBRCollection } from '../../scene/pbrMaterialForge';
+import { area } from '../layer';
+
+type TextureId = Exclude<keyof ForgedPBRCollection, 'dispose'>;
+
+export const surface = area<TriplanarSurface>()({
+  // Natural rock: world space, so instanced boulders never repeat; soil and moss creep up its base.
+  'surface.rock': {
+    space: 'world', groundBlend: 1.0, groundBlendHeight: 0.28, dampWeight: 0.42,
+    albedo: 'diffuseColor.rgb *= pbrAlb;',
+  },
+  // Laid stone: courses follow the piece; a lighter soil contact at the wall foot.
+  'surface.masonry': {
+    space: 'object', groundBlend: 0.42, groundBlendHeight: 0.14, dampWeight: 0.42,
+    albedo: 'diffuseColor.rgb *= pbrAlb;',
+  },
+  // Roof slabs: no ground contact, little damp; the vertex colour (golden or emerald eaves) tints
+  // the texture at part strength, so the thatch browns do not turn green.
+  'surface.roof': {
+    space: 'object', groundBlend: 0.0, groundBlendHeight: 0.14, dampWeight: 0.18,
+    albedo: /* glsl */ `// Preserve roof slab golden/emerald tint & eave shading without crushing earthy thatch/twig browns into neon green
+        float roofVColLuma = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
+        vec3 roofTint = mix(vec3(roofVColLuma), diffuseColor.rgb, 0.42) * 1.48;
+        diffuseColor.rgb = roofTint * pbrAlb;`,
+  },
+});
+
+export type SurfaceId = keyof typeof surface;
+
+/** A triplanar material (stone, roofs): standard parameters, a surface kind and forged texture sets. */
+export interface TriplanarMaterial {
+  /** MeshStandardMaterial parameters. */
+  standard: { color: number; roughness: number; metalness: number; envMapIntensity?: number; vertexColors?: boolean };
+  surface: SurfaceId;
+  /** Triplanar shading; its texture sets are named by `texture` and `topTexture`. */
+  triplanar: Omit<TriplanarOptions, 'pbrSet' | 'topPbrSet' | 'surface' | 'surfaceName'>;
+  /** A forged PBR set (atlas id pbr.<texture>). */
+  texture: TextureId;
+  /** A second forged set for the tops (+Y/-Y faces). */
+  topTexture?: TextureId;
+  /** Height of the damp band above the waterline of the place. The place gives its waterline; it sets triplanar.wetY. */
+  wetRise?: number;
+}
+
+/**
+ * A plain MeshStandardMaterial (wood, metal). Texture maps are not look yet: the place passes them
+ * with the call. Scales are one number for both axes.
+ */
+export interface StandardMaterial {
+  color: number;
+  roughness: number;
+  metalness: number;
+  envMapIntensity?: number;
+  vertexColors?: boolean;
+  normalScale?: number;
+  bumpScale?: number;
+  emissive?: number;
+  emissiveIntensity?: number;
+}

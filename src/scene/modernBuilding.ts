@@ -13,7 +13,7 @@ import { buildHouseRaven, type RavenPerch } from './raven';
 import { type PaintCanvas, toHtmlCanvas } from './paintCanvas';
 import { takePaint } from './paintBake';
 import { mergeIndexed, mergePart } from './mergeParts';
-import { stoneMaterial } from '../look/stone';
+import { standardMaterial, triplanarMaterial } from '../look/material';
 
 export interface ModernBuildingHandle {
   group: THREE.Group;
@@ -482,38 +482,15 @@ export function* buildModernBuilding(
   applyConcreteWeathering(darkConcreteMat, streakTex, 0.60, 0.75);
 
   // Dark anodized architectural aluminum/steel fascia, door tracks, mullions & parapet coping flashings
-  const steelMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0x222524,
-      roughness: 0.34,
-      metalness: 0.72,
-      envMapIntensity: 0.85,
-    })
-  );
+  const steelMat = track(standardMaterial('modern.steel'));
 
   // Warm brushed-brass / satin-champagne architectural door pulls & entry hardware
-  const brassHardwareMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0xcab082,
-      roughness: 0.28,
-      metalness: 0.86,
-      envMapIntensity: 1.1,
-    })
-  );
+  const brassHardwareMat = track(standardMaterial('modern.brass'));
 
   // Rich oiled walnut timber for the recessed main pivot front door & acoustic vertical slat feature walls
   const oakTex = createWarmOakInteriorTextures(track);
   const walnutDoorMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0x8f5b34,
-      map: oakTex.map,
-      normalMap: oakTex.normalMap,
-      normalScale: new THREE.Vector2(0.32, 0.32),
-      roughnessMap: oakTex.roughnessMap,
-      roughness: 0.88,
-      metalness: 0.0,
-      envMapIntensity: 0.32,
-    })
+    standardMaterial('modern.door', { map: oakTex.map, normalMap: oakTex.normalMap, roughnessMap: oakTex.roughnessMap })
   );
 
   // Dark soil substrate inside each green roof parapet tray
@@ -527,18 +504,11 @@ export function* buildModernBuilding(
 
   // Natural flat matte-satin oiled European oak plank flooring (zero wet-plastic sheen or bumpy brick depth!)
   const interiorWoodMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0xebd3b0,
+    standardMaterial('modern.floor', {
       map: oakTex.map,
       normalMap: oakTex.normalMap,
-      normalScale: new THREE.Vector2(0.18, 0.18),
       roughnessMap: oakTex.roughnessMap,
-      roughness: 1.0,
-      emissive: new THREE.Color(0xd8b88c),
       emissiveMap: oakTex.map,
-      emissiveIntensity: 0.34,
-      metalness: 0.0,
-      envMapIntensity: 0.22,
     })
   );
 
@@ -1865,7 +1835,7 @@ export function* buildModernBuilding(
   // 8b. SCULPTED NATURAL STEPPING STONES & MOSS PEBBLES LEADING TO STONE BRIDGE
   // =========================================================================
   {
-    const stoneWalkMat = track(stoneMaterial('modern.steppingStone', textures));
+    const stoneWalkMat = track(triplanarMaterial('modern.steppingStone', textures));
 
     const makeFlagstoneGeo = (rx: number, rz: number, seed: number): THREE.BufferGeometry => {
       const pts: THREE.Vector2[] = [];

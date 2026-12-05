@@ -38,7 +38,13 @@ flowchart LR
   Facts of the place that are not look (a waterline) come from the call: `stoneMaterial(use, textures, { waterY })`, with `wetRise` in the entry. The two roofs (`procMode: 'roof'`, `mossyRoof`) are not stone and stay for step 5.
   `EFFECT_NAMES` is marked pure, so the sculpt worker (it imports trainTrack for the tunnel frames) drops the look code and the effect files.
   Near-duplicate stones are not merged (needs a side-by-side and your choice).
-- [ ] 5. Other materials as entries: `extends` for entries, then the roofs, wood and metal, and the triplanar `procMode` chains (`triplanarPBR.ts:178`) become `surface.*` entries.
+- [x] 5. Other materials as entries. `extends`: an entry names a base in its area and gives only the keys that differ (`roof.paleSlab`, `metal.dullBrass`); a layer that changes the base changes the child.
+  `procMode` became `surface.rock`, `surface.masonry`, `surface.roof`: projection space, ground-blend defaults, damp weight and the albedo GLSL. One program per surface, as before.
+  The analytic branches (no texture set: `rock`, `masonry`, `wood`, `roof`, `default`) had no caller and were deleted on approval, with the helpers and the `uStoneRows` uniform that only they used (~250 GLSL lines).
+  The two roofs are `roof.*` entries; stone and roofs share `triplanarMaterial(use)` (`src/look/material.ts`, was `stone.ts`). Entry key `surface` (the MeshStandardMaterial values) is now `standard`.
+  22 wood and metal materials are `standardMaterial(use, maps)` calls: 5 `wood.*` and 16 `metal.*` entries, 22 use lines. Their maps come from the call (texture sets are step 7).
+  Not in this step: the Lambert timbers (track trestle, tower timber and shingles, prop wood, train wood) and the batched tag colours of the train and the track props. A vibe that changes all wood needs them.
+  Proof in dev: `node scratch/look/hot.mjs`, now 11 cases (new: a wood value, a base entry reaching its `extends` child, surface GLSL text).
 - [ ] 6. A global `lighting` slot (three's lighting chunk; the default sets nothing), and effects that **add** things (passes, outline hulls).
 - [ ] 7. Other texture sets and the other post passes (lens, volumetric, depth light) as atlas entries.
 - [ ] 8. Vibe trial: you describe one vibe; the agent builds it as one effect file and shows shots. Report the edits and tokens it took, and what the atlas could not reach.
@@ -56,3 +62,4 @@ Later (structure, not look; not needed for a vibe):
 | 2 | 1,676,699 B (+27 B vs 1), no hot-swap code in the build | 45,083 B (same bytes) | programs identical (72 / 76 / 91) | not run: worker chunk same bytes |
 | 3 | 1,676,699 B: every build file byte-identical to step 2 (SHA-1) | same bytes | identical by bytes | identical by bytes |
 | 4 | 1,678,959 B (+2,260 B, +0.13 % vs 3); sculpt worker byte-identical | 45,099 B (+16 B: the kept `/* @__PURE__ */` comment) | programs identical (72 / 76 / 91); every triplanar material's parameters and uniforms identical (`scratch/look/stone_values.mjs`, 14 / 7 / 8 / 8); pixel diff at the floor except the moving train and smoke | identical (28 / 45 / 33) |
+| 5 | 1,657,121 B (−21,838 B, −1.30 % vs 4: the deleted GLSL); sculpt and paint workers byte-identical | 45,242 B (+143 B: `extends` in layer.ts) | `program_sources.mjs` now hashes the compiled source too (a key alone misses onBeforeCompile text): all programs identical except the triplanar ones (6 / 4 / 6), whose vertex source is identical and whose fragment only loses the 183 unused lines (three's bump chunk returns under an undefined `USE_BUMPMAP`); every material's values identical (`stone_values.mjs` widened to all standard materials: 14+52 / 7+74 / 8+40 / 8+40; only the flickering ember and firebox differ, as A vs A); pixel diff at the floor (classic 0.016 % > 8 levels on a repeat; the first run caught the mill wheel at another angle) | identical (28 / 45 / 33) |

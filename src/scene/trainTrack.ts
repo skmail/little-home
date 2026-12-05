@@ -5,7 +5,7 @@ import { getRiverSample, getTerrainHeight } from './terrain';
 import { mulberry32 } from './noise';
 import type { ProceduralTextureSet } from './textures';
 import { mergeIndexed, mergePart } from './mergeParts';
-import { stoneMaterial } from '../look/stone';
+import { standardMaterial, triplanarMaterial } from '../look/material';
 
 export interface PortalFrame {
   pos: THREE.Vector3;
@@ -804,7 +804,7 @@ export function* buildTrainTrack(
   }));
   silverTimber(timberTrestleMat, 0.25, 2.4);
 
-  const pierStoneMat = track(stoneMaterial('trestle.pier', textures));
+  const pierStoneMat = track(triplanarMaterial('trestle.pier', textures));
 
   // =========================================================================
   // 3. CONTINUOUS SWEPT VIGNOLES I-BEAM STEEL RAILS + FLANGED DECK GIRDERS
@@ -1637,19 +1637,9 @@ export function* buildTrainTrack(
   }));
   silverTimber(towerShingleMat, 0.35, 2.0);
 
-  const towerIronMat = track(new THREE.MeshStandardMaterial({
-    color: 0x33302d,
-    roughness: 0.56,
-    metalness: 0.68,
-    envMapIntensity: 0.72,
-  }));
+  const towerIronMat = track(standardMaterial('signalTower.iron'));
 
-  const towerBrassMat = track(new THREE.MeshStandardMaterial({
-    color: 0xd4a652,
-    roughness: 0.30,
-    metalness: 0.86,
-    envMapIntensity: 1.10,
-  }));
+  const towerBrassMat = track(standardMaterial('signalTower.brass'));
 
   const towerLeverRedMat = track(new THREE.MeshStandardMaterial({
     color: 0x9b2c20,
@@ -1664,13 +1654,7 @@ export function* buildTrainTrack(
     map: textures.woodColor,
   }));
   silverTimber(propWoodUnifiedMat, 0.2, 2.4);
-  const propMetalUnifiedMat = track(new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    vertexColors: true,
-    roughness: 0.48,
-    metalness: 0.62,
-    envMapIntensity: 0.85,
-  }));
+  const propMetalUnifiedMat = track(standardMaterial('trackProps.metal'));
   const propPlainMatteMat = track(new THREE.MeshLambertMaterial({
     color: 0xffffff,
     vertexColors: true,

@@ -9,7 +9,7 @@ import { makeMountainRockFields } from './trainMountainRock';
 import { takeSculpt } from './sculptBake';
 import type { ProceduralTextureSet } from './textures';
 import { mergeIndexed, mergePart } from './mergeParts';
-import { stoneMaterial } from '../look/stone';
+import { triplanarMaterial } from '../look/material';
 
 export interface TrainMountainSystem {
   group: THREE.Group;
@@ -436,7 +436,7 @@ export function* buildTrainMountain(
   // The mesh comes from the sculpt worker when it is ready; same geometry either way.
   const mountainGeo = track(takeSculpt({ type: 'trainMountainRock' }));
 
-  const mountainMat = track(stoneMaterial('mountain.rock', textures));
+  const mountainMat = track(triplanarMaterial('mountain.rock', textures));
 
   const mountainMesh = new THREE.Mesh(mountainGeo, mountainMat);
   mountainMesh.name = 'sculptedCragMountain';
@@ -449,9 +449,9 @@ export function* buildTrainMountain(
   // =========================================================================
   // 2. GROUNDED CHISELED STONE PORTALS + VAULTED INTERIOR BARREL WITH DEPTH AO
   // =========================================================================
-  const portalStoneMat = track(stoneMaterial('tunnel.portal', textures));
+  const portalStoneMat = track(triplanarMaterial('tunnel.portal', textures));
 
-  const voussoirMat = track(stoneMaterial('tunnel.voussoir', textures));
+  const voussoirMat = track(triplanarMaterial('tunnel.voussoir', textures));
 
   // Vertex-colored weathered stone vault interior (matte MeshLambertMaterial -> zero IBL/GGX overhead inside dark tunnel!)
   const tunnelLinerMat = track(new THREE.MeshLambertMaterial({

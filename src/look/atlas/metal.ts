@@ -1,0 +1,41 @@
+// Metal materials, named by what they are (see uses for where they sit). Maps, where a metal has
+// them, come from the place's call; the entry holds the values.
+import { area } from '../layer';
+import type { StandardMaterial } from './surface';
+
+export const metal = area<StandardMaterial>()({
+  // --- Irons and steels ---
+  // Near-black wrought iron: rods, hoops, straps.
+  'metal.blackIron': { color: 0x222325, roughness: 0.45, metalness: 0.78 },
+  // Dark cast iron, a little rough.
+  'metal.castIron': { color: 0x33302d, roughness: 0.56, metalness: 0.68, envMapIntensity: 0.72 },
+  // Dark iron, rougher still.
+  'metal.darkIron': { color: 0x26211d, roughness: 0.55, metalness: 0.75 },
+  // Brown aged iron, half matte.
+  'metal.brownIron': { color: 0x453528, roughness: 0.72, metalness: 0.35 },
+  // Warm aged charcoal-bronze steel.
+  'metal.agedSteel': { color: 0x62584e, roughness: 0.62, metalness: 0.44, envMapIntensity: 0.54 },
+  // Rusted sheet iron (its rust maps come from the call).
+  'metal.rustedSheet': { color: 0x7a543c, roughness: 0.86, metalness: 0.22, envMapIntensity: 0.44, normalScale: 0.38 },
+  // Dark anodized steel.
+  'metal.anodizedSteel': { color: 0x222524, roughness: 0.34, metalness: 0.72, envMapIntensity: 0.85 },
+  // White base for metal tinted by vertex colours: batched prop metal.
+  'metal.tinted': { color: 0xffffff, vertexColors: true, roughness: 0.48, metalness: 0.62, envMapIntensity: 0.85 },
+  // Vertex-tinted boiler iron (its boiler maps come from the call).
+  'metal.tintedBoiler': { color: 0xffffff, vertexColors: true, roughness: 0.64, metalness: 0.58, envMapIntensity: 0.90 },
+  // Vertex-tinted bright fittings: brass, copper, steel rods.
+  'metal.tintedBright': { color: 0xffffff, vertexColors: true, roughness: 0.36, metalness: 0.88, envMapIntensity: 1.18 },
+
+  // --- Brasses and bronzes ---
+  'metal.brass': { color: 0xd4a44a, roughness: 0.26, metalness: 0.86 },
+  // The same brass, a little duller.
+  'metal.dullBrass': { extends: 'metal.brass', color: 0xc99a44 },
+  'metal.polishedBrass': { color: 0xd4a652, roughness: 0.30, metalness: 0.86, envMapIntensity: 1.10 },
+  // Pale satin champagne brass.
+  'metal.champagneBrass': { color: 0xcab082, roughness: 0.28, metalness: 0.86, envMapIntensity: 1.1 },
+  'metal.bellBronze': { color: 0xd4a44c, roughness: 0.30, metalness: 0.86 },
+  // Warm brushed bronze, half satin.
+  'metal.agedBronze': { color: 0x867054, roughness: 0.44, metalness: 0.66, envMapIntensity: 0.72 },
+});
+
+export type MetalId = keyof typeof metal;

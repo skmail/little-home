@@ -14,7 +14,7 @@ import {
 } from './layout';
 import { addWaterAttributes, type WaterMaterial } from './water';
 import type { ParticleField } from './particles';
-import { applyTriplanarPBR, createFracturedRockGeo } from './triplanarPBR';
+import { createFracturedRockGeo } from './triplanarPBR';
 import {
   createChiseledStoneBlockGeo,
   createSculptedArchBridgeGeometry,
@@ -31,7 +31,7 @@ import { buildSteamTrain } from './steamTrain';
 import type { ProceduralTextureSet } from './textures';
 import { getControlMode, type SceneVariant } from './params';
 import { mergeIndexed, mergePart } from './mergeParts';
-import { stoneMaterial } from '../look/stone';
+import { standardMaterial, triplanarMaterial } from '../look/material';
 
 export interface SmokePlumeConfig {
   origin: THREE.Vector3;
@@ -228,53 +228,13 @@ function* buildArchitectureSteps(
   const isTrain = variant === 'train';
   const isNonClassic = isModern || isTrain;
   // Substance-grade procedural fractured fieldstone masonry + ancient cracked flagstone tops!
-  const stoneMat = track(stoneMaterial('house.wall', textures));
+  const stoneMat = track(triplanarMaterial('house.wall', textures));
 
-  const castleStoneMat = track(stoneMaterial('chimney.rim', textures));
+  const castleStoneMat = track(triplanarMaterial('chimney.rim', textures));
 
-  const roofMat = applyTriplanarPBR(
-    track(new THREE.MeshStandardMaterial({
-      color: 0xc8c2b6,
-      vertexColors: true,
-      roughness: 0.95,
-      metalness: 0.0,
-    })),
-    {
-      procMode: 'roof',
-      scale: 1.75,
-      topScaleRatio: 1.0,
-      bumpStrength: 0.96,
-      pbrNormalScale: 1.15,
-      pbrGain: 0.58,
-      topMoss: 0.06,
-      mossSlope: 0.52,
-      microGrain: 0.26,
-      mossColor: [0.11, 0.15, 0.04],
-      pbrSet: textures.pbr.mossyRoof,
-    }
-  );
+  const roofMat = track(triplanarMaterial('house.roof', textures));
 
-  const darkRoofMat = applyTriplanarPBR(
-    track(new THREE.MeshStandardMaterial({
-      color: 0xe6e3da,
-      vertexColors: true,
-      roughness: 0.93,
-      metalness: 0.0,
-    })),
-    {
-      procMode: 'roof',
-      scale: 1.75,
-      topScaleRatio: 1.0,
-      bumpStrength: 0.96,
-      pbrNormalScale: 1.15,
-      pbrGain: 0.92,
-      topMoss: 0.08,
-      mossSlope: 0.52,
-      microGrain: 0.26,
-      mossColor: [0.14, 0.20, 0.04],
-      pbrSet: textures.pbr.mossyRoof,
-    }
-  );
+  const darkRoofMat = track(triplanarMaterial('cottage.roof', textures));
 
   // Deep-relief weathered antique oak timber with 4-step Parallax Occlusion Depth Mapping (from pack.b),
   // strong Sobel normal relief & baked cavity AO!
@@ -284,15 +244,10 @@ function* buildArchitectureSteps(
   //   - boxAutoUv=false (woodMat): preserves explicit slope-aligned UVs on mitered gable bargeboards,
   //     ridge beams, flume & curved barrels/wheel rims!
   function createWeatheredOakMat(boxAutoUv: boolean): THREE.MeshStandardMaterial {
-    const mat = track(new THREE.MeshStandardMaterial({
-      color: 0xc8bca8,
+    const mat = track(standardMaterial(boxAutoUv ? 'house.frameTimber' : 'house.timber', {
       map: textures.pbr.timberBeam.albedo,
       normalMap: textures.pbr.timberBeam.normal,
-      normalScale: new THREE.Vector2(1.12, 1.12),
       roughnessMap: textures.pbr.timberBeam.pack,
-      roughness: 1.0,
-      metalness: 0.02,
-      envMapIntensity: 0.30,
     }));
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uWoodPack = { value: textures.pbr.timberBeam.pack };
@@ -604,14 +559,10 @@ function* buildArchitectureSteps(
     roughness: 0.98,
   }));
 
-  const ironMat = track(new THREE.MeshStandardMaterial({
-    color: 0x222325,
-    roughness: 0.45,
-    metalness: 0.78,
-  }));
+  const ironMat = track(standardMaterial('village.iron'));
 
   // Individual dressed limestone blocks, quoins, window keystones & fallen rubble (monolithic natural stone — NEVER flagstone tile grid!)
-  const trimStoneMat = track(stoneMaterial('village.trim', textures));
+  const trimStoneMat = track(triplanarMaterial('village.trim', textures));
 
   // Tightly beveled individual 3D dressed limestone block (subtly chamfered edges -> snug hairline mortar joints, ZERO wide black trenches!)
   const chippedStoneGeo = (() => {
@@ -956,7 +907,7 @@ function* buildArchitectureSteps(
   }
 
   // Shared continuous sculpted stone material: forged fractured fieldstone walls + ancient cracked flagstone tops!
-  const sculptedMasonryMat = track(stoneMaterial('village.sculptedWall', textures));
+  const sculptedMasonryMat = track(triplanarMaterial('village.sculptedWall', textures));
 
   // Helper: continuous sculpted 3D displaced-stone chimney tier with fine stacked dry-stone blocks (matches chimney reference!)
   function addStoneChimneyTier(
@@ -1027,7 +978,7 @@ function* buildArchitectureSteps(
 
   const dummy = new THREE.Object3D();
   const pondWaterY = getTailraceWaterY(0.0);
-  const streamRockMat = track(stoneMaterial('mill.streamRock', textures, { waterY: pondWaterY }));
+  const streamRockMat = track(triplanarMaterial('mill.streamRock', textures, { waterY: pondWaterY }));
   const millWaterMat = water.material;
 
   let mainHouse: THREE.Group | null = null;
@@ -1902,7 +1853,7 @@ function* buildArchitectureSteps(
   // Village courtyard detail: scattered natural weathered stepping stones (world-space monolithic stone PBR + dirt rim blend, ZERO mortar crosses!)
   const yardRng = mulberry32(3319);
   const flagstoneGeo = track(createFracturedRockGeo(0.14, 3321, 2, 0.24));
-  const steppingStoneMat = track(stoneMaterial('yard.steppingStone', textures));
+  const steppingStoneMat = track(triplanarMaterial('yard.steppingStone', textures));
   const flagstonePts: Array<[number, number, number]> = [];
   for (let i = 0; i < 28; i++) {
     const fx = -2.9 + yardRng() * 2.75;
@@ -1994,7 +1945,7 @@ function* buildArchitectureSteps(
 
   // Stone size reads against the viewer, so walk mode lays smaller stones (stone.wetAshlarFine).
   const bridgeUse = getControlMode() === 'first' ? 'bridge.masonryWalk' : 'bridge.masonry';
-  const bridgeMasonryMat = track(stoneMaterial(bridgeUse, textures, { waterY: brBaseY }));
+  const bridgeMasonryMat = track(triplanarMaterial(bridgeUse, textures, { waterY: brBaseY }));
 
   const bridgeGeo = track(createSculptedArchBridgeGeometry({
     span,
@@ -2183,7 +2134,7 @@ function* buildArchitectureSteps(
   yield;
 
   // Ancient fractured weathered monolithic limestone slabs for coping stones, quoins & sills (ZERO tiled mortar grid!)
-  const copingStoneMat = track(stoneMaterial('castle.coping', textures));
+  const copingStoneMat = track(triplanarMaterial('castle.coping', textures));
   // 3 distinct sculpted 3D chiseled, beveled & physically cracked stone block templates (ZERO razor-sharp 90° cubes!)
   const stoneBlockA = track(createChiseledStoneBlockGeo({ bevel: 0.18, crack: false, chipCorner: 0, seed: 501 }));
   const stoneBlockB = track(createChiseledStoneBlockGeo({ bevel: 0.20, crack: true,  chipCorner: 1, seed: 617 }));
@@ -2248,12 +2199,9 @@ function* buildArchitectureSteps(
   curbMesh.castShadow = true;
   curbMesh.receiveShadow = true;
   castle.add(curbMesh);
-  const darkAgedWoodMat = track(new THREE.MeshStandardMaterial({
+  const darkAgedWoodMat = track(standardMaterial('castle.beam', {
     map: textures.beamWoodColor,
     bumpMap: textures.beamWoodBump,
-    bumpScale: 0.07,
-    color: 0x5c5346,
-    roughness: 0.92,
   }));
   const curbTopY = roofY + curbH - 0.012;
   for (let p = 0; p < 4; p++) {
@@ -2729,7 +2677,7 @@ function* buildArchitectureSteps(
 
   // === 4. SHARP ANGULAR COOL-GREY GRANITE CLIFF OUTCROPS FLANKING THE GATEWAY TRAIL (detail=3 welded -> crisp & fast!) ===
   const cragGeo = track(createFracturedRockGeo(0.50, 404, 3, 0.86));
-  const cragMat = track(stoneMaterial('castle.crag', textures));
+  const cragMat = track(triplanarMaterial('castle.crag', textures));
   // Flanking angular grey granite cliff shoulders on LEFT & RIGHT of the castle gateway path (center path cleft stays 100% open!)
   const cragSpecs: Array<[number, number, number, number, number, number, number]> = [
     // Right granite cliff shoulder (prominent faceted grey crags under right curtain wall!)
@@ -2772,7 +2720,7 @@ function* buildArchitectureSteps(
   // === 5. NATURAL HALF-BURIED GRANITE STEPPING ROCKS ALONG THE DIRT GATEWAY TRAIL ===
   // Distinct flat-topped fractured field rocks embedded snugly in the dirt slope with dirt showing cleanly between them!
   const stepRockGeo = track(createFracturedRockGeo(0.21, 913, 3, 0.36));
-  const stepRockMat = track(stoneMaterial('castle.stepRock', textures));
+  const stepRockMat = track(triplanarMaterial('castle.stepRock', textures));
   castle.updateMatrixWorld(true);
   const invCastleMat = castle.matrixWorld.clone().invert();
   const stepRng = mulberry32(9137);

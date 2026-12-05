@@ -31,9 +31,15 @@ const registry = new Map<string, unknown>();
 /** Dev only: open while a hot update re-runs atlas and effect modules (see beginLookSwap). */
 let swap: { registry: Map<string, unknown>; stack: Layer[]; defined: Set<string> } | null = null;
 
+/**
+ * An entry that names another entry of its area as its base and gives only the keys that differ.
+ * look() merges it over the resolved base, by the same rules as a layer.
+ */
+export type Extends<V, K extends string> = DeepPartial<V> & { extends: K };
+
 /** Registers an atlas area. Values are typed V; the keys stay literal, so they become ids. */
 export function area<V>() {
-  return <K extends string>(entries: Record<K, V>): Record<K, V> => {
+  return <K extends string>(entries: Record<K, V | Extends<V, NoInfer<K>>>): Record<K, V> => {
     for (const k in entries) {
       // A hot update re-runs the area's module, which defines its ids again, once each.
       const again = import.meta.env.DEV && swap !== null && !swap.defined.has(k);
@@ -41,7 +47,8 @@ export function area<V>() {
       if (import.meta.env.DEV) swap?.defined.add(k);
       registry.set(k, entries[k]);
     }
-    return entries;
+    // look() resolves every `extends`, so a reader only ever sees full entries.
+    return entries as Record<K, V>;
   };
 }
 
@@ -117,21 +124,36 @@ function merge(base: unknown, over: unknown): unknown {
   return out;
 }
 
-/** The entry for `id`: the atlas default with every layer merged over it, in order. */
+function extendsOf(v: unknown): Id | undefined {
+  return isPlain(v) && typeof v.extends === 'string' ? (v.extends as Id) : undefined;
+}
+
+/**
+ * The entry for `id`: the atlas default with every layer merged over it, in order. An entry with
+ * `extends` is merged over its resolved base, so a layer that changes the base changes it too.
+ */
 export function look<K extends Id>(id: K): Atlas[K] {
   if (import.meta.env.DEV) {
-    everRead.add(id);
-    reading?.add(id);
+    // A cached entry skips the look() of its base, so the bases of the chain are recorded here.
+    for (let k: string | undefined = id; k !== undefined; k = extendsOf(registry.get(k))) {
+      everRead.add(k);
+      reading?.add(k);
+    }
   }
   const base = registry.get(id);
   if (base === undefined) throw new Error(`look: unknown atlas id "${id}" (is its area imported here?)`);
-  if (stack.length === 0) return base as Atlas[K];
+  const from = extendsOf(base);
+  if (stack.length === 0 && from === undefined) return base as Atlas[K];
   let r = resolved.get(id);
   if (r === undefined) {
     r = base;
     for (const l of stack) {
       const o = l[id];
       if (o !== undefined) r = merge(r, o);
+    }
+    if (from !== undefined) {
+      const { extends: _, ...own } = r as Record<string, unknown>;
+      r = merge(look(from), own);
     }
     resolved.set(id, r);
   }

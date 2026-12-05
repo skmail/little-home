@@ -10,7 +10,7 @@ import { type PaintCanvas, stackPaintRows, toHtmlCanvas } from './paintCanvas';
 import { takePaint } from './paintBake';
 import { ROCKET_TOTAL_HEIGHT, rocketRadiusAtY } from './rocketPaint';
 import { mergeIndexed, mergePart } from './mergeParts';
-import { stoneMaterial } from '../look/stone';
+import { standardMaterial, triplanarMaterial } from '../look/material';
 
 export { ROCKET_TOTAL_HEIGHT, rocketRadiusAtY };
 
@@ -439,37 +439,13 @@ export function* buildRocketTower(
   applyMicroRustDetail(rustFinMat, 'rocket_fin_micro_rust_v3');
 
   // Warm aged charcoal-bronze iron for spiral stairs, delicate handrails, window mullions & balcony struts
-  const weatheredSteelMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0x62584e,
-      roughness: 0.62,
-      metalness: 0.44,
-      envMapIntensity: 0.54,
-    })
-  );
+  const weatheredSteelMat = track(standardMaterial('rocket.steel'));
 
   // Smoky desaturated rusted sheet-iron for balcony decking, thruster skirt, exhaust stack & rain canopy visor
-  const deckRustMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0x7a543c,
-      map: finTex.map,
-      normalMap: finTex.normalMap,
-      normalScale: new THREE.Vector2(0.38, 0.38),
-      roughness: 0.86,
-      metalness: 0.22,
-      envMapIntensity: 0.44,
-    })
-  );
+  const deckRustMat = track(standardMaterial('rocket.deck', { map: finTex.map, normalMap: finTex.normalMap }));
 
   // Warm aged brushed-bronze/brass hardware for machined porthole bezels, lever handles, rivets & hatch wheel
-  const hardwareMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0x867054,
-      roughness: 0.44,
-      metalness: 0.66,
-      envMapIntensity: 0.72,
-    })
-  );
+  const hardwareMat = track(standardMaterial('rocket.hardware'));
 
   // Dedicated seamless weathered aerospace-steel PBR material for curved airlock hatch plates & nose service lid
   const hatchTex = createHatchSteelTextures(track);
@@ -501,7 +477,7 @@ export function* buildRocketTower(
   );
 
   // Warm-balanced fractured charcoal-olive granite crag boulders
-  const cragRockMat = track(stoneMaterial('rocket.crag', textures));
+  const cragRockMat = track(triplanarMaterial('rocket.crag', textures));
 
   // =========================================================================
   // 2. RETRO OGIVE FUSELAGE + SUBTLE NOSE COLLAR + RIBBED THRUSTER BELL
@@ -1827,7 +1803,7 @@ export function* buildRocketTower(
   });
 
   // 8 weathered mossy fieldstone steps curving organically down from rocket engine base to meadow path!
-  const stepMat = track(stoneMaterial('rocket.step', textures));
+  const stepMat = track(triplanarMaterial('rocket.step', textures));
   // 7 worn, rounded, hand-hewn mossy fieldstone steps (some naturally cracked/split into two fitted stones!)
   // bedded organically into a mossy rocky hillside bank right up to the lowered rocket entry door!
   const makeWornStepStoneGeo = (w: number, d: number, thick: number, seed: number): THREE.BufferGeometry => {
@@ -2120,13 +2096,7 @@ export function* buildRocketTower(
       roughness: 0.22,
     })
   );
-  const bollardBodyMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0x453528,
-      roughness: 0.72,
-      metalness: 0.35,
-    })
-  );
+  const bollardBodyMat = track(standardMaterial('rocket.bollard'));
   const bollardSpots: Array<[number, number]> = [
     [4.65, 2.38],
     [5.35, 3.68],

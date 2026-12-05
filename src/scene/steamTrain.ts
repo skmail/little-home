@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { standardMaterial } from '../look/material';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 
 import { RAIL_TOP_OFFSET, TRACK_DECK, TRACK_GAUGE, type TrainTrackSystem } from './trainTrack';
@@ -1544,24 +1545,9 @@ export function* buildSteamTrain(
   const brassPBR = createBrushedMetalPBR('brass', track);
 
   // Unified vertex-colored materials for batched train rendering (preserves exact hues & PBR textures!)
-  const trainMetalMat = track(new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    vertexColors: true,
-    map: boilerPBR.map,
-    roughnessMap: boilerPBR.roughnessMap,
-    roughness: 0.64,
-    metalness: 0.58,
-    envMapIntensity: 0.90,
-  }));
+  const trainMetalMat = track(standardMaterial('train.metal', { map: boilerPBR.map, roughnessMap: boilerPBR.roughnessMap }));
 
-  const trainBrightMetalMat = track(new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    vertexColors: true,
-    roughnessMap: brassPBR.roughnessMap,
-    roughness: 0.36,
-    metalness: 0.88,
-    envMapIntensity: 1.18,
-  }));
+  const trainBrightMetalMat = track(standardMaterial('train.brightMetal', { roughnessMap: brassPBR.roughnessMap }));
 
   // Matte/satin hand-brushed Victorian coach/cab/boxcar wood uses MeshLambertMaterial (keeps full wood grain map, zero IBL/GGX/3-tap bump overhead!)
   const trainWoodMat = track(new THREE.MeshLambertMaterial({

@@ -2,6 +2,7 @@
 // case edits one look file, waits for the "[look] hot swap" line, checks the live object (GPU
 // uniform, material value, texture bytes) and the programs compiled, then restores the file and
 // waits for the swap back. Fails when the page navigates more than once (a reload) or a check fails.
+// Its own server runs beside any other dev server of the project (--bypass-lock), on its own port.
 // Use: node scratch/look/hot.mjs [port]   (files are restored even on failure; a copy sits in scratch/look/hot_backup/)
 import fs from 'node:fs';
 import path from 'node:path';
@@ -12,7 +13,7 @@ const port = Number(process.argv[2] ?? 5291);
 const BACKUP = path.join(ROOT, 'scratch/look/hot_backup');
 const src = (f) => path.join(ROOT, 'src/look', f);
 
-const server = spawn('npx', ['vite', '--port', String(port), '--strictPort'], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
+const server = spawn('npx', ['vite', '--port', String(port), '--strictPort', '--bypass-lock'], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
 let serverLog = '';
 server.stdout.on('data', (d) => (serverLog += d));
 server.stderr.on('data', (d) => (serverLog += d));
@@ -71,7 +72,18 @@ const state = (page) =>
       if (tex) for (let i = 0; i < tex.image.data.length; i += 97) sum += tex.image.data[i];
       return { roughness: m.roughness, topMoss: u?.uTopMoss?.value, texVersion: tex?.version, texSum: sum };
     });
-    return { maxProgramId: Math.max(...progs.map((p) => p.id)), programs: progs.length, graniteCool: loc ? gl.getUniform(grade.program, loc) : null, stones };
+    // Wood and metal (plain standard materials) and the roofs, with the damp weight their compiled
+    // fragment source holds.
+    const all = new Set();
+    window.__SCENE__.traverse((o) => [o.material].flat().forEach((m) => m?.isMeshStandardMaterial && all.add(m)));
+    const isTri = (m) => m.customProgramCacheKey?.().startsWith('triplanar_v6_');
+    const standards = [...all].filter((m) => !isTri(m)).map((m) => m.roughness);
+    const roofs = [...all].filter((m) => m.customProgramCacheKey?.().startsWith('triplanar_v6_roof')).map((m) => {
+      const p = r.properties.get(m);
+      const fs = p.currentProgram && gl.getAttachedShaders(p.currentProgram.program).find((x) => gl.getShaderParameter(x, gl.SHADER_TYPE) === gl.FRAGMENT_SHADER);
+      return { microGrain: p.uniforms?.uMicroGrain?.value, damp: fs && /dampBase \* ([\d.]+)\)/.exec(gl.getShaderSource(fs))?.[1] };
+    });
+    return { maxProgramId: Math.max(...progs.map((p) => p.id)), programs: progs.length, graniteCool: loc ? gl.getUniform(grade.program, loc) : null, stones, standards, roofs };
   });
 
 async function openPage(query) {
@@ -135,6 +147,15 @@ try {
   const plain = await openPage('');
   await hotCase(plain, 'default look, grade chunk text (glsl/grade/grain.glsl)', 'glsl/grade/grain.glsl', '\n', '\n// hot probe\n', (b, a, c, s) =>
     s.includes('glsl.grade.grain (1 rebuilt)') && c === 1 && a.programs === b.programs ? true : `compiled ${c}, programs ${b.programs}->${a.programs}`);
+  // Step 5: a wood value (two uses share the entry), a base entry that its extends child takes,
+  // and surface GLSL text, which must compile a new program for both roofs.
+  const n = (l, v) => l.filter((x) => x === v).length;
+  await hotCase(plain, 'atlas wood value (wood.weatheredOak roughness 1.0 -> 0.7)', 'atlas/wood.ts', 'color: 0xc8bca8, roughness: 1.0', 'color: 0xc8bca8, roughness: 0.7', (b, a, c, s) =>
+    s.includes('wood.weatheredOak (2 rebuilt)') && c === 0 && n(a.standards, 0.7) === n(b.standards, 0.7) + 2 ? true : `compiled ${c}, ${n(b.standards, 0.7)} -> ${n(a.standards, 0.7)} at 0.7`);
+  await hotCase(plain, 'base entry reaches its extends child (roof.mossySlab microGrain 0.26 -> 0.4)', 'atlas/roof.ts', 'microGrain: 0.26', 'microGrain: 0.4', (b, a, c, s) =>
+    s.includes('roof.mossySlab (2 rebuilt)') && a.roofs.length === 2 && a.roofs.every((x) => Math.abs(x.microGrain - 0.4) < 1e-6) ? true : `roofs ${JSON.stringify(a.roofs)}`);
+  await hotCase(plain, 'surface GLSL (surface.roof dampWeight 0.18 -> 0.3)', 'atlas/surface.ts', 'dampWeight: 0.18', 'dampWeight: 0.3', (b, a, c, s) =>
+    s.includes('surface.roof (2 rebuilt)') && c >= 1 && b.roofs.every((x) => x.damp === '0.18') && a.roofs.every((x) => x.damp === '0.3') ? true : `compiled ${c}, ${JSON.stringify(b.roofs)} -> ${JSON.stringify(a.roofs)}`);
   await plain.context().close();
 } finally {
   restore();
