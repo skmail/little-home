@@ -3,7 +3,7 @@ import { getTerrainHeight, getWaterSurfaceAt, type WaterSurfaceQuery } from './s
 import { SCENE_PARAMS, type SceneVariant } from './scene/params';
 import { WIND_UNIFORMS } from './scene/wind';
 import { WATER_ENV_UNIFORMS } from './scene/water';
-import { FoliageSprings } from './foliageSprings';
+import { FoliageSprings, replaceSectionPlants } from './foliageSprings';
 import { TRAIN_BODY, TRAIN_CAR_STRIDE, TRAIN_WALKER } from './scene/trainContact';
 import { afterNextFrame } from './frameYield';
 
@@ -64,10 +64,11 @@ export interface FirstPersonHandle {
   /** Test helper: teleport player feet directly to (x, y, z) and orient yaw/pitch. */
   setPose: (x: number, y: number, z: number, yaw?: number, pitch?: number) => void;
   /**
-   * Dev (dev/hotSection.ts): builds the colliders of `roots` (the scene with a section's new root in
-   * place of its old one) in slices while the walker uses the old ones; the result switches to them.
+   * Dev (dev/hotSection.ts): builds what the walker reads from a section (the colliders, the plants it
+   * brushes and pushes) for the scene with the section's `next` root in place of its `old` one, in
+   * slices while the walker uses the old ones; the result switches to them.
    */
-  stageColliders?: (roots: readonly THREE.Object3D[]) => Promise<() => void>;
+  stageSection?: (old: THREE.Object3D, next: THREE.Object3D) => Promise<() => void>;
   dispose: () => void;
 }
 
@@ -794,15 +795,16 @@ class FoliageSensor {
   private readonly grid = new Map<number, number[]>();
   private readonly cellSize = 0.92;
 
-  constructor(scene: THREE.Scene) {
-    scene.updateMatrixWorld(true);
+  /** The plants under `roots`: the scene, or (dev) the scene with a rebuilt section's new root in place. */
+  constructor(roots: readonly THREE.Object3D[]) {
+    for (const root of roots) root.updateMatrixWorld(true);
     const instMat = new THREE.Matrix4();
     const worldMat = new THREE.Matrix4();
     const pos = new THREE.Vector3();
     const quat = new THREE.Quaternion();
     const scl = new THREE.Vector3();
 
-    scene.traverse((obj) => {
+    for (const root of roots) root.traverse((obj) => {
       if (!(obj instanceof THREE.InstancedMesh) || !obj.visible || !obj.name) return;
       const spec = FOLIAGE_MESH_KIND.find((s) => s.re.test(obj.name));
       if (!spec) return;
@@ -1061,8 +1063,8 @@ export function createFirstPersonController(
 ): FirstPersonHandle {
   let colliders = new ColliderWorld();
   for (const steps = colliders.add([scene]); !steps.next().done; );
-  const foliageSensor = new FoliageSensor(scene);
-  const foliageSprings = new FoliageSprings(scene);
+  let foliageSensor = new FoliageSensor([scene]);
+  const foliageSprings = new FoliageSprings([scene]);
   const splashSpray = new WadingSplashSystem(scene);
 
   // Switch camera to natural crisp first-person optics
@@ -1652,17 +1654,23 @@ export function createFirstPersonController(
     },
   };
   if (import.meta.hot) {
-    handle.stageColliders = async (roots) => {
-      const next = new ColliderWorld();
-      const steps = next.add(roots);
+    handle.stageSection = async (old, next) => {
+      const roots = scene.children.map((c) => (c === old ? next : c));
+      const world = new ColliderWorld();
+      const steps = world.add(roots);
       for (let t0 = performance.now(); !steps.next().done; ) {
         if (performance.now() - t0 > STAGE_SLICE_MS) {
           await afterNextFrame();
           t0 = performance.now();
         }
       }
+      // About 1 ms each (train scene, 2,172 plants).
+      const sensor = new FoliageSensor(roots);
+      const springs = new FoliageSprings([next]);
       return () => {
-        colliders = next;
+        colliders = world;
+        foliageSensor = sensor;
+        replaceSectionPlants(foliageSprings, old, springs);
       };
     };
   }

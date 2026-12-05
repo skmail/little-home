@@ -10,6 +10,7 @@ import { isInsideTrainMountain2D, isNearTrainTrack2D } from './trainTrack';
 import type { ProceduralTextureSet } from './textures';
 import type { SceneVariant } from './params';
 import { BACKDROP_RENDER_ORDER } from './drawOrder';
+import { hotSection, sliced } from '../dev/hotSection';
 
 // Tiers per unit height of the removed classic pine; only its random-stream draw count still uses it.
 const OLD_CLASSIC_PINE_TIERS_PER_UNIT = 6.4;
@@ -1868,26 +1869,53 @@ function createBotanicalFlowerGeos(): {
   return { stemGeo, centerGeo, blossomGeo };
 }
 
-type VegetationArgs = [
-  scene: THREE.Scene,
-  textures: ProceduralTextureSet,
-  track: <T extends { dispose: () => void }>(obj: T) => T,
-  variant?: SceneVariant,
-];
+type Track = <T extends { dispose: () => void }>(obj: T) => T;
 
 /** The vegetation with a repaint between sections: one ~130 ms task on a 4x throttled CPU before
  * (measured 2026-12-04). */
-export async function buildVegetationAsync(yieldFrame: () => Promise<void>, ...args: VegetationArgs): Promise<void> {
-  const steps = buildVegetationSteps(...args);
-  while (!steps.next().done) await yieldFrame();
+export async function buildVegetationAsync(
+  yieldFrame: () => Promise<void>,
+  scene: THREE.Scene,
+  textures: ProceduralTextureSet,
+  track: Track,
+  variant: SceneVariant = 'classic'
+): Promise<void> {
+  // Dev: a save to this file builds the section again in place (dev/hotSection.ts); the walk grid
+  // follows. Its shader patches come from wind.ts and terrain.ts (a reload), so the new materials
+  // share the old programs.
+  const section = import.meta.hot ? hotSection<typeof import('./vegetation')>('vegetation', track, true, false) : undefined;
+  // Worker paint (paintJobs.ts, a reload): a rebuild takes the load's pixels and does not paint the
+  // bark again on the main thread (20-41 ms in one task, measured 2026-12-05).
+  const bark = takePaint({ type: 'oakBark' });
+  const steps = buildVegetationSection(textures, section ? section.track : track, variant, bark);
+  let r = steps.next();
+  for (; !r.done; r = steps.next()) await yieldFrame();
+  scene.add(r.value);
+  // Nothing outside the root holds a plant: the walker's colliders and plant springs, the shadow and
+  // water passes and the walk grid take the new root in the commit (main.ts, dev/hotSection.ts).
+  if (import.meta.hot) section!.built(r.value, async (mod, t) => ({ root: await sliced(mod.buildVegetationSection(textures, t, variant, bark)), apply() {} }));
+}
+
+/** What this module builds, under one root: the section that a save to this file builds again (dev). */
+export function* buildVegetationSection(
+  textures: ProceduralTextureSet,
+  track: Track,
+  variant: SceneVariant,
+  bark: PaintCanvas[]
+): Generator<void, THREE.Group, void> {
+  const group = new THREE.Group();
+  group.name = 'vegetation';
+  yield* buildVegetationSteps(group, textures, track, variant, bark);
+  return group;
 }
 
 /** Each `yield` sits between sections; the sections draw from one random stream in the same order. */
 function* buildVegetationSteps(
-  scene: THREE.Scene,
+  group: THREE.Group,
   textures: ProceduralTextureSet,
-  track: <T extends { dispose: () => void }>(obj: T) => T,
-  variant: SceneVariant = 'classic'
+  track: Track,
+  variant: SceneVariant,
+  bark: PaintCanvas[]
 ): Generator<void, void, void> {
   const isModern = variant === 'modern';
   const isTrain = variant === 'train';
@@ -2129,7 +2157,7 @@ function* buildVegetationSteps(
   );
 
   // Deeply-furrowed weathered mossy oak/beech bark material + 2 distinct gnarled 3-order species skeletons!
-  const oakBarkTex = createOakBarkTextures(takePaint({ type: 'oakBark' }));
+  const oakBarkTex = createOakBarkTextures(bark);
   track(oakBarkTex.map);
   track(oakBarkTex.bump);
   const decTreeMat = applyWindSway(
@@ -2464,7 +2492,7 @@ function* buildVegetationSteps(
   trunkInst.receiveShadow = true;
   trunkList.forEach((m, i) => trunkInst.setMatrixAt(i, m));
   trunkInst.instanceMatrix.needsUpdate = true;
-  scene.add(trunkInst);
+  group.add(trunkInst);
 
   if (oakTreeList.length > 0) {
     const oakInst = new THREE.InstancedMesh(oakSkel.geo, decTreeMat, oakTreeList.length);
@@ -2473,7 +2501,7 @@ function* buildVegetationSteps(
     oakInst.receiveShadow = true;
     oakTreeList.forEach((m, i) => oakInst.setMatrixAt(i, m));
     oakInst.instanceMatrix.needsUpdate = true;
-    scene.add(oakInst);
+    group.add(oakInst);
   }
   if (beechTreeList.length > 0) {
     const beechInst = new THREE.InstancedMesh(beechSkel.geo, decTreeMat, beechTreeList.length);
@@ -2482,7 +2510,7 @@ function* buildVegetationSteps(
     beechInst.receiveShadow = true;
     beechTreeList.forEach((m, i) => beechInst.setMatrixAt(i, m));
     beechInst.instanceMatrix.needsUpdate = true;
-    scene.add(beechInst);
+    group.add(beechInst);
   }
   if (treeCanopyList.length > 0) {
     const treeCanopyInst = new THREE.InstancedMesh(treeCanopyGeo, treeCanopyMat, treeCanopyList.length);
@@ -2496,7 +2524,7 @@ function* buildVegetationSteps(
     treeCanopyInst.instanceMatrix.needsUpdate = true;
     if (treeCanopyInst.instanceColor) treeCanopyInst.instanceColor.needsUpdate = true;
     if (import.meta.hot) canopyColors.watch(treeCanopyInst);
-    scene.add(treeCanopyInst);
+    group.add(treeCanopyInst);
   }
 
   const pineInst = new THREE.InstancedMesh(pineGeo, pineMat, pineList.length);
@@ -2510,7 +2538,7 @@ function* buildVegetationSteps(
   pineInst.instanceMatrix.needsUpdate = true;
   if (pineInst.instanceColor) pineInst.instanceColor.needsUpdate = true;
   if (import.meta.hot) pineColors.watch(pineInst);
-  scene.add(pineInst);
+  group.add(pineInst);
 
   const foliageInst = new THREE.InstancedMesh(leafSprigGeo, leafSprigMat, foliageSprigs.length);
   foliageInst.name = 'bushFoliage';
@@ -2523,7 +2551,7 @@ function* buildVegetationSteps(
   foliageInst.instanceMatrix.needsUpdate = true;
   if (foliageInst.instanceColor) foliageInst.instanceColor.needsUpdate = true;
   if (import.meta.hot) sprigColors.watch(foliageInst);
-  scene.add(foliageInst);
+  group.add(foliageInst);
 
   yield;
 
@@ -2594,7 +2622,7 @@ function* buildVegetationSteps(
   grassInst.instanceMatrix.needsUpdate = true;
   if (grassInst.instanceColor) grassInst.instanceColor.needsUpdate = true;
   if (import.meta.hot) grassColors.watch(grassInst);
-  scene.add(grassInst);
+  group.add(grassInst);
 
   // 100% TRUE 3D SCULPTED BIPINNATE WOODLAND FERNS (3D arched stems + 14 pairs of 3D angled feathered pinnae!)
   const fernGeo = track(createFernRosetteGeo());
@@ -2684,7 +2712,7 @@ function* buildVegetationSteps(
   fernInst.instanceMatrix.needsUpdate = true;
   if (fernInst.instanceColor) fernInst.instanceColor.needsUpdate = true;
   if (import.meta.hot) fernColors.watch(fernInst);
-  scene.add(fernInst);
+  group.add(fernInst);
 
   // 100% TRUE 3D RIBBED BROADLEAF WOODLAND HOSTA / STREAMSIDE PLANT ROSETTES (1 draw call, rich deep woodland green!)
   const hostaGeo = track(createWoodlandHostaGeo());
@@ -2738,7 +2766,7 @@ function* buildVegetationSteps(
   hostaInst.instanceMatrix.needsUpdate = true;
   if (hostaInst.instanceColor) hostaInst.instanceColor.needsUpdate = true;
   if (import.meta.hot) hostaColors.watch(hostaInst);
-  scene.add(hostaInst);
+  group.add(hostaInst);
 
   // Photorealistic 3D multi-species wildflower sprays (veined stems/calyxes + pure golden pollen anthers + silk-veined ruffled petals!)
   const { stemGeo: flowerStemGeo, centerGeo: flowerCenterGeo, blossomGeo: flowerBlossomGeo } = createBotanicalFlowerGeos();
@@ -2854,7 +2882,7 @@ function* buildVegetationSteps(
   flowerInst.instanceMatrix.needsUpdate = true;
   if (flowerInst.instanceColor) flowerInst.instanceColor.needsUpdate = true;
   if (import.meta.hot) flowerColors.watch(flowerInst);
-  scene.add(stemInst, centerInst, flowerInst);
+  group.add(stemInst, centerInst, flowerInst);
 
   yield;
 
@@ -2940,7 +2968,7 @@ function* buildVegetationSteps(
   spireInst.instanceMatrix.needsUpdate = true;
   if (spireInst.instanceColor) spireInst.instanceColor.needsUpdate = true;
   if (import.meta.hot) spireColors.watch(spireInst);
-  scene.add(spireStemInst, spireInst);
+  group.add(spireStemInst, spireInst);
 
   // B) Riverbank Sedge Reeds & Velvet Cattails hugging the river edges, eddy cove & tailrace!
   const reedGeo = track(createRiverReedGeo());
@@ -3008,7 +3036,7 @@ function* buildVegetationSteps(
   reedInst.instanceMatrix.needsUpdate = true;
   if (reedInst.instanceColor) reedInst.instanceColor.needsUpdate = true;
   if (import.meta.hot) reedColors.watch(reedInst);
-  scene.add(reedInst);
+  group.add(reedInst);
 
   // C) Woodland Mushrooms / Toadstools tucked into shady mossy forest roots & damp stones!
   const mushGeo = track(createMushroomClusterGeo());
@@ -3046,7 +3074,7 @@ function* buildVegetationSteps(
   });
   mushInst.instanceMatrix.needsUpdate = true;
   if (mushInst.instanceColor) mushInst.instanceColor.needsUpdate = true;
-  scene.add(mushInst);
+  group.add(mushInst);
 
   yield;
 
@@ -3102,7 +3130,7 @@ function* buildVegetationSteps(
   });
   clodInst.instanceMatrix.needsUpdate = true;
   if (clodInst.instanceColor) clodInst.instanceColor.needsUpdate = true;
-  scene.add(clodInst);
+  group.add(clodInst);
 
   // --- Stones embedded in the wall: pale cobbles, more than half sunk into the soil (1 draw call) ---
   const stoneGeo = track(new THREE.IcosahedronGeometry(0.1, 1));
@@ -3157,7 +3185,7 @@ function* buildVegetationSteps(
   });
   stoneInst.instanceMatrix.needsUpdate = true;
   if (stoneInst.instanceColor) stoneInst.instanceColor.needsUpdate = true;
-  scene.add(stoneInst);
+  group.add(stoneInst);
 
   // --- Roots that come out of the soil below the turf and hang down the wall (1 merged mesh) ---
   // Each root is a tapered tube along a curve that follows the wall relief. About a third go back
@@ -3250,5 +3278,22 @@ function* buildVegetationSteps(
   rootMesh.name = 'soilWallRoots';
   rootMesh.renderOrder = BACKDROP_RENDER_ORDER;
   rootMesh.receiveShadow = true;
-  scene.add(rootMesh);
+  group.add(rootMesh);
+}
+
+if (import.meta.hot) {
+  // Dev (docs/plan.md 13b): a save to this file rebuilds its section in the running page
+  // (dev/hotSection.ts). Other modules import only the wiring, and it runs once, at load: a change to
+  // it reloads the page, found by comparing its source, as text, with the new module's. The build
+  // draws only from streams it makes itself (mulberry32 with a fixed seed), so a rebuild gives the
+  // layout of a fresh load.
+  const loadReads = String(buildVegetationAsync);
+  const hot = import.meta.hot;
+  // hot.data outlives the module: the new module writes its reads here before Vite calls the old one's accept.
+  hot.data.loadReads = loadReads;
+  // Written out in full: Vite finds a module that accepts itself by this text.
+  import.meta.hot.accept((next) => {
+    const same = hot.data.loadReads === loadReads;
+    void import('../dev/hotSection').then((s) => s.updateSection('vegetation', next, same, (why) => hot.invalidate(why)));
+  });
 }

@@ -441,10 +441,10 @@ if (import.meta.hot && !isCapture) {
     // village glow) is not counted twice beside the old root's.
     const jobs = sceneWarmJobs(built.scene, built.camera, composer.readBuffer, s.next.children);
     await compileAhead(renderer, () => jobs, (fn) => fn(), 8);
-    const putColliders = await firstPerson?.stageColliders?.(built.scene.children.map((c) => (c === s.old ? s.next : c)));
+    const putWalker = await firstPerson?.stageSection?.(s.old, s.next);
     firstUse(renderer, renderer.info.programs!.filter((p) => !before.has(p)) as WarmProgram[]);
     s.apply();
-    putColliders?.();
+    putWalker?.();
     hybridShadows.rescan?.();
     renderPass.rescan?.();
     // A program that compiles in the frames after the switch blocks them: the warm-up missed it.

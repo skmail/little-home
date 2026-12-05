@@ -131,6 +131,7 @@ const SIDE_HOLD = 0.2;
 const REST_EPS = 1e-4;
 
 interface SpringMesh {
+  mesh: THREE.InstancedMesh;
   attr: THREE.InstancedBufferAttribute;
   count: number;
   rx: Float32Array;
@@ -154,6 +155,7 @@ interface SpringMesh {
 /** Spruce tiers: rings of boughs round a trunk, bent statelessly in the shader (wind.ts). Only
  *  their touch is tracked here, to time the sound by how fast the body enters or leaves a ring. */
 interface BoughRings {
+  mesh: THREE.InstancedMesh;
   rx: Float32Array;
   ry: Float32Array;
   rz: Float32Array;
@@ -185,16 +187,18 @@ const smoothstep = (e0: number, e1: number, x: number): number => {
 };
 
 export class FoliageSprings {
-  private readonly meshes: SpringMesh[] = [];
-  private readonly rings: BoughRings[] = [];
+  // Not private: the dev hot rebuild swaps a section's entries (replaceSectionPlants).
+  readonly meshes: SpringMesh[] = [];
+  readonly rings: BoughRings[] = [];
   private frame = 0;
 
-  constructor(scene: THREE.Scene) {
-    scene.updateMatrixWorld(true);
+  /** The plants under `roots`: the scene, or (dev) a rebuilt section's new root. */
+  constructor(roots: readonly THREE.Object3D[]) {
     const inst = new THREE.Matrix4();
     const world = new THREE.Matrix4();
     const p = new THREE.Vector3();
-    scene.traverse((obj) => {
+    for (const root of roots) root.updateMatrixWorld(true);
+    for (const root of roots) root.traverse((obj) => {
       if (!(obj instanceof THREE.InstancedMesh)) return;
       const push = (obj.material as THREE.Material).userData?.windPush as WindPushData | undefined;
       if (!push || push.pushScale <= 0.001) return;
@@ -217,6 +221,7 @@ export class FoliageSprings {
         attr.needsUpdate = true;
       }
       const m: SpringMesh = {
+        mesh: obj,
         attr,
         count,
         rx: new Float32Array(count),
@@ -477,6 +482,41 @@ export class FoliageSprings {
   }
 }
 
+/**
+ * Dev (dev/hotSection.ts): the plants of `next` (made from a rebuilt section's new root) in place of
+ * those under `old`. A plant mesh of the same name and count keeps each plant's swing: a rebuild
+ * keeps the layout, and plants that the walker holds parted must not spring up and rustle at the
+ * switch. Called only inside `if (import.meta.hot)`, so a build drops it.
+ */
+export function replaceSectionPlants(springs: FoliageSprings, old: THREE.Object3D, next: FoliageSprings): void {
+  const under = (o: THREE.Object3D): boolean => {
+    for (let p: THREE.Object3D | null = o; p; p = p.parent) if (p === old) return true;
+    return false;
+  };
+  const twin = <T extends { mesh: THREE.InstancedMesh }>(list: T[], n: T): T | undefined =>
+    list.find((o) => o.mesh.name === n.mesh.name && o.mesh.count === n.mesh.count && under(o.mesh));
+  for (const n of next.meshes) {
+    const o = twin(springs.meshes, n);
+    if (!o) continue;
+    for (const k of ['tx', 'tz', 'vx', 'vz', 'peak'] as const) n[k].set(o[k]);
+    n.awake.set(o.awake);
+    n.awakeCount = o.awakeCount;
+    // The new attribute has not reached the GPU yet: its first upload takes the whole array.
+    (n.attr.array as Float32Array).set((o.attr.array as Float32Array).subarray(0, n.count * 3));
+    n.attr.needsUpdate = true;
+  }
+  for (const n of next.rings) {
+    const o = twin(springs.rings, n);
+    if (!o) continue;
+    for (const k of ['touch', 'rate', 'peak', 'live'] as const) n[k].set(o[k]);
+    n.liveCount = o.liveCount;
+  }
+  const keep = <T extends { mesh: THREE.InstancedMesh }>(list: T[], add: T[]) =>
+    list.splice(0, list.length, ...list.filter((o) => !under(o.mesh)), ...add);
+  keep(springs.meshes, next.meshes);
+  keep(springs.rings, next.rings);
+}
+
 function buildRings(
   obj: THREE.InstancedMesh,
   anchorY: number,
@@ -490,6 +530,7 @@ function buildRings(
   const world = new THREE.Matrix4();
   const p = new THREE.Vector3();
   const r: BoughRings = {
+    mesh: obj,
     rx: new Float32Array(count),
     ry: new Float32Array(count),
     rz: new Float32Array(count),

@@ -46,6 +46,8 @@ interface Section {
   builds: number;
   /** The walk grid reads the section's meshes: it is made again after the switch. */
   walkable: boolean;
+  /** The module patches shaders itself (onBeforeCompile): its rebuilt materials need programs of their own. */
+  patchesShaders: boolean;
 }
 
 const sections = new Map<string, Section>();
@@ -70,13 +72,15 @@ export function setWalkGridFollow(f: () => Promise<void>): void {
 /**
  * The scene, before it builds a section: build with the returned `track`, then call `built` with
  * the section's root (already in the scene) and how to build it again from a new module.
+ * `patchesShaders = false`: the module's materials take their shader patches from other modules
+ * only (a reload), so a rebuild's materials share the programs of the old ones and compile none.
  */
-export function hotSection<M>(name: string, base: Track, walkable = false) {
+export function hotSection<M>(name: string, base: Track, walkable = false, patchesShaders = true) {
   const own = collect(base);
   return {
     track: own.track,
     built(root: THREE.Object3D, rebuild: Rebuild<M>): void {
-      sections.set(name, { root, own: own.end(), base, rebuild: rebuild as Rebuild<unknown>, builds: 0, walkable });
+      sections.set(name, { root, own: own.end(), base, rebuild: rebuild as Rebuild<unknown>, builds: 0, walkable, patchesShaders });
     },
   };
 }
@@ -140,7 +144,7 @@ export function updateSection(name: string, mod: unknown, loadReadsSame: boolean
       }
       const old = section.root;
       const scene = old.parent!;
-      keyApart(built.root, `${name}#${++section.builds}`, othersMaterials(scene, old));
+      if (section.patchesShaders) keyApart(built.root, `${name}#${++section.builds}`, othersMaterials(scene, old));
       try {
         await run({
           old,
