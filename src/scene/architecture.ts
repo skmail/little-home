@@ -2215,6 +2215,7 @@ export function* buildArchitectureSection(
   // Uses rough sculpted weathered stone courses (NO flat smooth green lids!), with corner merlons stepping down cleanly!
   const pX = keepW * 0.5 + ov - 0.13;
   const pZ = keepD * 0.5 + ov - 0.13;
+  // Last field: a crumbled crown. An eroded top on every merlon read as soft cushions set on the wall.
   const keepMerlons: Array<[number, number, number, number, number, boolean]> = [
     // Front-left corner (stepped high outer tooth + lower inner shoulder)
     [-pX,        0.30,  pZ,        0.26, 0.24, false],
@@ -2224,8 +2225,8 @@ export function* buildArchitectureSection(
     [ pX - 0.18, 0.20,  pZ,        0.18, 0.23, false],
     [ pX,        0.22,  pZ - 0.18, 0.23, 0.18, false],
     // Back-left crumbled high corner + decaying inner tail (draped in ivy!)
-    [-pX,        0.38, -pZ,        0.28, 0.25, false],
-    [-pX + 0.20, 0.22, -pZ,        0.20, 0.22, false],
+    [-pX,        0.38, -pZ,        0.28, 0.25, true],
+    [-pX + 0.20, 0.22, -pZ,        0.20, 0.22, true],
     // Back-center merlon
     [ 0.04,      0.24, -pZ,        0.25, 0.22, false],
     // Back-right tall corner merlon + stepped inner wing
@@ -2243,10 +2244,10 @@ export function* buildArchitectureSection(
     Math.abs(hi - plane) < 0.025 ? plane + 0.002 : hi,
   ];
   // Merlon boxes in the castle frame.
-  const merlonBoxes = keepMerlons.map(([mx, mh, mz, mw, md]) => {
+  const merlonBoxes = keepMerlons.map(([mx, mh, mz, mw, md, ruin]) => {
     const [x0, x1] = toBeltFace(mx - mw * 0.5, mx + mw * 0.5, beltOutX);
     const [z0, z1] = toBeltFace(mz - md * 0.5, mz + md * 0.5, beltOutZ);
-    return { x0: keepX + x0, x1: keepX + x1, z0: keepZ + z0, z1: keepZ + z1, h: mh };
+    return { x0: keepX + x0, x1: keepX + x1, z0: keepZ + z0, z1: keepZ + z1, h: mh, ruin };
   });
   const merlonFeet = merlonBoxes.map((m) => [m.x0, m.z0, m.x1, m.z1] as const);
 
@@ -2296,7 +2297,7 @@ export function* buildArchitectureSection(
     addSculptedWall((m.x0 + m.x1) * 0.5, keepH + m.h * 0.5, (m.z0 + m.z1) * 0.5, m.x1 - m.x0, m.h, m.z1 - m.z0, {
       // The foot tucks 5 mm behind the belt face over its lowest 1.4 cm (all inside the belt), so no
       // bottom edge shows: the merlon face comes out of the belt face.
-      ...parapetCourses, ruinTop: true, mossTop: 0.22, relief: 0.015, flatBottom: true, footTuck: [0.005, 0.014],
+      ...parapetCourses, ruinTop: m.ruin, mossTop: 0.22, relief: 0.015, flatBottom: true, footTuck: [0.005, 0.014],
     });
   }
   // Subtle weathered coping capstones seated cleanly above the 2 intact back merlon crowns (zero top-face overlap!)
