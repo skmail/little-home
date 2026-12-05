@@ -181,20 +181,32 @@ export function installGameChannel(src: GameChannelSource): void {
     return dismiss;
   }
 
-  // ---- talking back to Claude through the bridge (types a line into its iTerm2 session) ----
-  async function sendToClaude(message: string): Promise<void> {
+  // ---- talking back to Claude / Antigravity through the bridge ----
+  async function sendToAgent(message: string): Promise<void> {
     try {
       let sessionId = localStorage.getItem(SESSION_KEY);
-      const list = (await (await fetch('/__claude/sessions', { headers: HEADERS })).json()) as { sessions?: { id: string; sameProject: boolean }[] };
+      const list = (await (await fetch('/__claude/sessions', { headers: HEADERS })).json()) as {
+        sessions?: { id: string; agent?: 'claude' | 'antigravity'; transport?: string; sameProject: boolean }[];
+      };
       const sessions = list.sessions ?? [];
-      if (!sessions.some((s) => s.id === sessionId)) sessionId = (sessions.find((s) => s.sameProject) ?? sessions[0])?.id ?? null;
-      if (!sessionId) throw new Error('no Claude session in iTerm2');
+      let chosen = sessions.find((s) => s.id === sessionId);
+      if (!chosen) chosen = sessions.find((s) => s.sameProject) ?? sessions[0];
+      if (!chosen) throw new Error('no agent session found');
+      sessionId = chosen.id;
       const res = await fetch('/__claude/send', { method: 'POST', headers: HEADERS, body: JSON.stringify({ sessionId, message }) });
-      const data = (await res.json()) as { error?: string };
+      const data = (await res.json()) as { error?: string; line?: string; transport?: string };
       if (!res.ok) throw new Error(data.error ?? res.statusText);
-      toast({ icon: '✓', title: 'Sent to Claude', message });
+      const who = chosen.agent === 'antigravity' ? 'Antigravity' : 'Claude';
+      if (data.transport === 'inbox') {
+        if (data.line && navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(data.line).catch(() => {});
+        }
+        toast({ icon: '✓', title: 'Copied & queued for Antigravity', message });
+      } else {
+        toast({ icon: '✓', title: `Sent to ${who}`, message });
+      }
     } catch (err) {
-      toast({ error: true, title: 'Couldn’t message Claude', message: (err as Error).message });
+      toast({ error: true, title: 'Couldn’t send message', message: (err as Error).message });
     }
   }
 
@@ -370,7 +382,7 @@ export function installGameChannel(src: GameChannelSource): void {
         sticky: true,
         title: `“${v?.label}” failed`,
         message: msg,
-        actions: [{ label: 'Send error to Claude', primary: true, run: () => sendToClaude(`Variant ${v?.module} failed when shown: ${msg}`) }],
+        actions: [{ label: 'Send error to agent', primary: true, run: () => sendToAgent(`Variant ${v?.module} failed when shown: ${msg}`) }],
       });
     }
   }
@@ -400,11 +412,11 @@ export function installGameChannel(src: GameChannelSource): void {
       keep.className = 'gc-keep';
       keep.textContent = '✓ Keep';
       keep.disabled = !set.active;
-      keep.title = 'Tell Claude to make this one permanent';
+      keep.title = 'Tell the agent to make this one permanent';
       keep.addEventListener('click', () => {
         const v = set.active;
         if (!v) return;
-        void sendToClaude(`Keep variant "${v.label}" of set "${set.id}" (${v.module}). Make it permanent in the real scene code and remove the variant files.`);
+        void sendToAgent(`Keep variant "${v.label}" of set "${set.id}" (${v.module}). Make it permanent in the real scene code and remove the variant files.`);
       });
       const close = document.createElement('button');
       close.className = 'gc-close';
@@ -445,7 +457,7 @@ export function installGameChannel(src: GameChannelSource): void {
   async function handle(msg: Push): Promise<Record<string, unknown>> {
     switch (msg.type) {
       case 'notify':
-        toast({ icon: '💬', title: String(msg.title ?? 'Claude'), message: msg.message ? String(msg.message) : undefined });
+        toast({ icon: '💬', title: String(msg.title ?? 'Game bridge'), message: msg.message ? String(msg.message) : undefined });
         return { result: 'Notification shown.' };
 
       case 'variant': {

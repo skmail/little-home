@@ -26,12 +26,16 @@ export interface ClaudeBridgeSource extends DebugInfoSource {
 
 interface Session {
   id: string;
+  agent?: 'claude' | 'antigravity';
+  transport?: 'iterm2' | 'conversation' | 'inbox';
   tty: string;
   name: string;
   busy: boolean;
   cwd: string;
   sameProject: boolean;
 }
+
+const agentLabel = (s?: Session) => (s?.agent === 'antigravity' ? 'Antigravity' : 'Claude');
 
 const SESSION_KEY = 'claudeBridge.session';
 const OPTS_KEY = 'claudeBridge.opts';
@@ -131,9 +135,9 @@ const CSS = `
 
 const HTML = `
   <div class="cb-head">
-    <label class="cb-session" title="Claude session to send to">
+    <label class="cb-session" title="Agent session to send to">
       <span class="cb-dot"></span>
-      <span class="cb-who">Claude</span>
+      <span class="cb-who">Agent</span>
       <span class="cb-where">finding sessions…</span>
       <span class="cb-caret">▼</span>
       <select class="cb-select"></select>
@@ -278,6 +282,7 @@ export function installClaudeBridge(src: ClaudeBridgeSource): void {
   const $ = <T extends Element>(sel: string) => panel.querySelector(sel) as T;
   const select = $<HTMLSelectElement>('.cb-select');
   const dot = $<HTMLSpanElement>('.cb-dot');
+  const who = $<HTMLSpanElement>('.cb-who');
   const where = $<HTMLSpanElement>('.cb-where');
   const text = $<HTMLTextAreaElement>('.cb-text');
   const sendBtn = $<HTMLButtonElement>('.cb-send');
@@ -471,16 +476,31 @@ export function installClaudeBridge(src: ClaudeBridgeSource): void {
 
   function showSession(): void {
     const s = sessions.find((x) => x.id === select.value);
+    const label = agentLabel(s);
+    who.textContent = label;
+    text.placeholder = `What should ${label} do?  Type @ to mark an object, spot, path or area`;
     dot.className = `cb-dot ${s ? (s.busy ? 'is-busy' : 'is-idle') : 'is-none'}`;
     if (!s) {
-      where.textContent = 'no session in iTerm2';
+      where.textContent = 'no session found';
+      return;
+    }
+    if (s.transport === 'conversation') {
+      where.textContent = 'New conversation';
+      where.title = 'Starts a new Antigravity conversation in this project';
+      setStatus('');
+      return;
+    }
+    if (s.transport === 'inbox') {
+      where.textContent = 'Inbox / Copy';
+      where.title = 'Queues in Antigravity MCP inbox & copies [from game] line to clipboard';
+      setStatus('');
       return;
     }
     const folder = s.cwd.split('/').pop() || s.cwd;
-    const name = s.name.replace(/\s*\(claude\)\s*$/, '');
+    const name = s.name.replace(/\s*\((?:claude|agy)\)\s*$/, '');
     where.textContent = [name, folder].filter(Boolean).join(' · ');
     where.title = `${s.name} · ${s.cwd} · ${s.tty}`;
-    setStatus(s.busy ? 'Claude is busy · will queue' : '');
+    setStatus(s.busy ? `${label} is busy · will queue` : '');
   }
 
   async function refresh(): Promise<void> {
@@ -494,12 +514,20 @@ export function installClaudeBridge(src: ClaudeBridgeSource): void {
       for (const s of sessions) {
         const opt = document.createElement('option');
         opt.value = s.id;
-        opt.textContent = `${s.name || 'claude'} — ${s.cwd.split('/').pop()} (${s.tty})${s.busy ? ' · busy' : ''}`;
+        if (s.transport === 'conversation') {
+          opt.textContent = 'Antigravity — New conversation';
+        } else if (s.transport === 'inbox') {
+          opt.textContent = 'Antigravity — Inbox / Copy';
+        } else {
+          const prefix = agentLabel(s);
+          const fallbackName = s.agent === 'antigravity' ? 'agy' : 'claude';
+          opt.textContent = `${prefix}: ${s.name || fallbackName} — ${s.cwd.split('/').pop()} (${s.tty})${s.busy ? ' · busy' : ''}`;
+        }
         select.appendChild(opt);
       }
       if (sessions.length) select.value = sessions.some((s) => s.id === saved) ? saved! : sessions[0].id;
       showSession();
-      if (!sessions.length) setStatus('Start Claude in iTerm2, then press ↻', 'error');
+      if (!sessions.length) setStatus('Start Claude or agy in iTerm2, then press ↻', 'error');
     } catch (err) {
       sessions = [];
       showSession();
@@ -540,9 +568,10 @@ export function installClaudeBridge(src: ClaudeBridgeSource): void {
       return;
     }
     if (!select.value) {
-      setStatus('Pick a Claude session first', 'error');
+      setStatus('Pick a session first', 'error');
       return;
     }
+    const selected = sessions.find((s) => s.id === select.value);
     sending = true;
     sendBtn.disabled = true;
     setStatus('Sending…');
@@ -559,7 +588,7 @@ export function installClaudeBridge(src: ClaudeBridgeSource): void {
           : undefined,
       };
       const res = await fetch('/__claude/send', { method: 'POST', headers: HEADERS, body: JSON.stringify(body) });
-      const data = (await res.json()) as { ok?: boolean; error?: string };
+      const data = (await res.json()) as { ok?: boolean; error?: string; line?: string; transport?: string };
       if (!res.ok) throw new Error(data.error ?? res.statusText);
       lastTargets = named.map((t): VariantTarget => {
         const m = t.mark;
@@ -583,7 +612,22 @@ export function installClaudeBridge(src: ClaudeBridgeSource): void {
       syncTags();
       autosize();
       syncSendBtn();
-      setStatus('Sent to Claude ✓', 'ok');
+      if (data.transport === 'inbox') {
+        let copied = false;
+        if (data.line && navigator.clipboard?.writeText) {
+          try {
+            await navigator.clipboard.writeText(data.line);
+            copied = true;
+          } catch {
+            /* clipboard may require focus/permission */
+          }
+        }
+        setStatus(copied ? 'Copied & queued for Antigravity ✓' : 'Queued in Antigravity inbox ✓', 'ok');
+      } else if (data.transport === 'conversation') {
+        setStatus('Started Antigravity conversation ✓', 'ok');
+      } else {
+        setStatus(`Sent to ${agentLabel(selected)} ✓`, 'ok');
+      }
       window.setTimeout(close, 800);
     } catch (err) {
       setStatus(`Send failed: ${(err as Error).message}`, 'error');

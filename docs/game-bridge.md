@@ -1,8 +1,9 @@
 # Game bridge: push variants into the running game (dev only)
 
 The user plays the game in the dev server (`bun run dev`) while you work. The `little-home-game`
-MCP server (`.mcp.json` → `tools/claude-bridge/mcp.mjs`) lets you show them results live, without
-a page reload. Messages from the user arrive as lines starting with `[from game]` (with a
+MCP server (`tools/claude-bridge/mcp.mjs`, configured in `.mcp.json` for Claude Code and
+`.agents/plugins/little-home-game/mcp_config.json` for Antigravity) lets you show them results live,
+without a page reload. Messages from the user arrive as lines starting with `[from game]` (with a
 screenshot, a debug report and maybe the things they marked). The user marks things with `@` tags:
 
 - **objects** picked in the scene: `@bridge_merged`, `@castlePathSteppingRocks#10` (one instance);
@@ -28,6 +29,15 @@ or the listed triangles).
 | `game_focus { object? , look_at?, position? }` | Fly the camera (orbit mode). |
 | `game_screenshot {}` | See what the game shows now: check your variant yourself. |
 | `game_clear_variants { set? }` | Remove a set, restore the original. |
+| `game_get_messages { wait_seconds?, include_read?, include_screenshots? }` | Read messages queued from the in-game overlay (`Antigravity · Inbox / Copy`) or Keep button. Optionally waits up to 60s for the next message. |
+
+## Targets (Claude Code & Antigravity)
+
+Press **Enter** in the game to open the bridge overlay and pick a target in the header:
+
+- **Claude / Antigravity CLI (`agy`) in iTerm2**: detected automatically; sends one typed line to that iTerm2 session.
+- **Antigravity — New conversation**: available when the dev server runs with `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN` (e.g. started from Antigravity); creates a new conversation in this project with the `[from game]` prompt.
+- **Antigravity — Inbox / Copy**: always available; saves the screenshot and debug report, queues the message in the dev server inbox (readable via `game_get_messages`), and copies the `[from game]` line to the clipboard so you can paste it into an active Antigravity chat.
 
 ## Asked for N variations of something
 

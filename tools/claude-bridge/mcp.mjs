@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// MCP server: lets Claude push things into the running game (dev server only).
-// Claude Code starts it from .mcp.json. It speaks MCP over stdio (newline-delimited JSON-RPC) and
-// forwards each tool call to the Vite dev server (/__claude/push), which hands it to the open game
-// tab and returns the game's answer. No dependencies.
+// MCP server: lets Claude Code (.mcp.json) and Antigravity (.agents/plugins/little-home-game/mcp_config.json)
+// push things into the running game (dev server only) and read messages queued from the in-game overlay.
+// Speaks MCP over stdio (newline-delimited JSON-RPC) and forwards each tool call to the Vite dev server
+// (/__claude/push and /__claude/inbox). No dependencies.
 //
 // The dev server writes its address to scratch/claude-bridge/server.json when it starts; GAME_URL
 // overrides it.
@@ -71,6 +71,21 @@ const TOOLS = [
     description: 'Remove a set of variants from the game (or all sets) and restore the original scene.',
     inputSchema: { type: 'object', properties: { set: { type: 'string', description: 'Omit to clear all sets.' } } },
   },
+  {
+    name: 'game_get_messages',
+    description:
+      'Read messages queued by the user from the in-game overlay ("Antigravity · Inbox / Copy") or Keep button. ' +
+      'Optionally waits up to 60 seconds for the next message to arrive. Returns the formatted [from game] lines ' +
+      '(with debug file paths) and any attached screenshots.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        wait_seconds: { type: 'number', description: 'Seconds to wait for a new message if the inbox is empty (0–60). Default 0.' },
+        include_read: { type: 'boolean', description: 'Include previously read messages from recent history. Default false.' },
+        include_screenshots: { type: 'boolean', description: 'Attach screenshot images when present. Default true.' },
+      },
+    },
+  },
 ];
 
 function gameUrl() {
@@ -97,6 +112,26 @@ async function push(payload) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok || data.ok === false) throw new Error(data.error || `HTTP ${res.status}`);
   return data;
+}
+
+async function getInbox({ waitMs = 0, includeRead = false } = {}) {
+  let res;
+  try {
+    const qs = new URLSearchParams({
+      waitMs: String(waitMs),
+      includeRead: includeRead ? '1' : '0',
+      consume: '1',
+    });
+    res = await fetch(`${gameUrl()}/__claude/inbox?${qs}`, {
+      headers: { 'X-Claude-Bridge': '1' },
+    });
+  } catch (err) {
+    if (err.message.startsWith('Dev server not found')) throw err;
+    throw new Error(`Dev server not reachable (${err.message}). Ask the user to run \`bun run dev\`.`);
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.ok === false) throw new Error(data.error || `HTTP ${res.status}`);
+  return data.messages || [];
 }
 
 const text = (t) => ({ content: [{ type: 'text', text: t }] });
@@ -128,6 +163,26 @@ async function callTool(name, args = {}) {
       const r = await push({ type: 'clear', set: args.set });
       return text(r.result || 'Cleared.');
     }
+    case 'game_get_messages': {
+      const waitMs = Math.min(Math.max(Math.round((Number(args.wait_seconds) || 0) * 1000), 0), 60000);
+      const messages = await getInbox({ waitMs, includeRead: !!args.include_read });
+      if (!messages.length) return text('No pending messages in the game inbox.');
+      const includeShots = args.include_screenshots !== false;
+      const content = [];
+      for (const m of messages) {
+        content.push({ type: 'text', text: m.line });
+        if (includeShots && m.screenshotPath) {
+          const full = path.isAbsolute(m.screenshotPath) ? m.screenshotPath : path.join(ROOT, m.screenshotPath);
+          try {
+            const data = fs.readFileSync(full).toString('base64');
+            content.push({ type: 'image', data, mimeType: 'image/png' });
+          } catch {
+            /* screenshot may have been removed */
+          }
+        }
+      }
+      return { content };
+    }
     default:
       throw Object.assign(new Error(`Unknown tool ${name}`), { code: -32602 });
   }
@@ -158,7 +213,7 @@ async function handle(msg) {
           return reply(id, await callTool(params?.name, params?.arguments));
         } catch (err) {
           if (err.code === -32602) throw err;
-          // Tool errors go back to Claude as a result, so it can act on them.
+          // Tool errors go back to the agent as a result, so it can act on them.
           return reply(id, { content: [{ type: 'text', text: err.message }], isError: true });
         }
       default:
