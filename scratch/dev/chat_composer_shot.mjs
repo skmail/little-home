@@ -18,6 +18,7 @@ await page.mouse.click(640, 400);
 await page.keyboard.press('Enter');
 const composer = page.locator('.cb-composer');
 await composer.waitFor({ state: 'visible' });
+await page.waitForTimeout(400); // the panel slides in
 const svg = await page.locator('.cb-at svg').count();
 if (svg !== 1) throw new Error(`target button has ${svg} svg icons, want 1`);
 await composer.screenshot({ path: `${out}/composer.png` });
@@ -36,5 +37,13 @@ for (let i = 0; i < n; i++) {
   await page.waitForTimeout(150);
   await tools.screenshot({ path: `${out}/tools_${i}.png` });
 }
-console.log('ok', out);
+// The bar sits at the bottom, where the chat was, so the hand stays down there.
+const barBox = await page.locator('.pk-bar').boundingBox();
+if (barBox.y < 800 / 2) throw new Error(`toolbar top at ${barBox.y}px, want the lower half`);
+// ...and clear of the scene bar (look and preset pickers) in the bottom-left corner.
+const scene = await page.locator('.scene-bar').boundingBox();
+if (scene && barBox.y + barBox.height > scene.y && barBox.x < scene.x + scene.width)
+  throw new Error(`toolbar overlaps the scene bar: ${JSON.stringify({ barBox, scene })}`);
+await page.screenshot({ path: `${out}/picking.png` });
+console.log('ok', out, 'bar', barBox);
 await browser.close();

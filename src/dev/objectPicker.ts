@@ -267,7 +267,7 @@ export function createPicker(camera: THREE.PerspectiveCamera, root: THREE.Object
   // Toolbar while marking.
   const style = document.createElement('style');
   style.textContent = `
-.pk-bar{position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:10002;display:none;flex-direction:column;align-items:center;gap:6px;
+.pk-bar{position:fixed;bottom:64px;left:50%;transform:translateX(-50%);z-index:10002;display:none;flex-direction:column-reverse;align-items:center;gap:6px;
   font:13px/1.3 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;color:#2e2822}
 .pk-bar.is-on{display:flex}
 .pk-tools{display:flex;gap:2px;padding:4px;border-radius:999px;background:rgba(255,255,255,.9);backdrop-filter:blur(14px);
