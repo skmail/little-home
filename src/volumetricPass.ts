@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { FullScreenQuad, Pass } from 'three/examples/jsm/postprocessing/Pass.js';
-import { glsl, look, watchLook } from './look/layer';
+import { glsl, look, watchProgram } from './look/layer';
 
 /**
  * Custom WebGL2 Post-Processing Pass (NOT available in Three.js):
@@ -98,7 +98,7 @@ export class VolumetricAndLocalExposurePass extends Pass {
     if (import.meta.hot) {
       // Hot swap: new uniform values go on the live uniforms; new text recompiles this one program.
       const volMat = this.volMat;
-      watchLook(
+      watchProgram(
         () => {
           const v = look('post.volumetric');
           return { uniforms: v.uniforms, fragmentShader: glsl(v.fragmentShader) };
@@ -106,7 +106,6 @@ export class VolumetricAndLocalExposurePass extends Pass {
         ({ uniforms, fragmentShader }) => {
           for (const [name, u] of Object.entries(uniforms)) volMat.uniforms[name] = { value: u.value };
           if (fragmentShader !== volMat.fragmentShader) {
-            volMat.dispose();
             volMat.fragmentShader = fragmentShader;
             volMat.needsUpdate = true;
           }

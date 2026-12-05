@@ -3,7 +3,7 @@ import type { EffectComposer } from 'three/examples/jsm/postprocessing/EffectCom
 import { nextPaintFrame } from './frameYield';
 
 // three's WebGLProgram has isReady() (used by compileAsync); @types/three does not declare it.
-type WarmProgram = THREE.WebGLProgram & { isReady(): boolean };
+export type WarmProgram = THREE.WebGLProgram & { isReady(): boolean };
 
 export interface WarmJob {
   object: THREE.Object3D;
@@ -128,16 +128,67 @@ export async function warmProgramsAsync(
 }
 
 /**
- * Resolves once the GPU has run every command sent so far: a fence, polled once a frame, so the
- * main thread never waits. A sync call made after it (a program's first use) finds the GPU process idle.
+ * Dev look swap: compiles the programs of a look that is not on screen yet. Each slice runs inside
+ * `rehearse`, which puts the new look on the live objects and takes it off again before it returns,
+ * so the frames between slices draw the old look with its own programs (a material keeps every
+ * program it has used). Then waits, frame by frame, for the driver to link them. Returns the new
+ * programs, linked but not used yet: their first use is a sync call (see firstUse).
  */
-export async function gpuDrained(gl: WebGL2RenderingContext): Promise<void> {
-  const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-  if (sync === null) return;
-  gl.flush();
+export async function compileAhead(
+  renderer: THREE.WebGLRenderer,
+  jobs: () => WarmJob[],
+  rehearse: (fn: () => void) => void,
+  budgetMs: number
+): Promise<WarmProgram[]> {
+  const programs = renderer.info.programs as WarmProgram[];
+  const before = new Set(programs);
+  // The jobs of the new look: it may add objects (outline hulls) and passes.
+  let list: WarmJob[] = [];
+  rehearse(() => (list = jobs()));
+  const prevTarget = renderer.getRenderTarget();
+  const currentOf = (m: THREE.Material) => (renderer.properties.get(m) as { currentProgram?: unknown }).currentProgram;
+  for (let i = 0; i < list.length; ) {
+    const start = performance.now();
+    // A compile makes the new program a material's current one; a material whose version the
+    // rehearsal did not change would draw with it next frame, so it is told to look again.
+    const current: [THREE.Material, unknown][] = [];
+    rehearse(() => {
+      do {
+        const job = list[i++];
+        job.object.traverse((o) => {
+          for (const m of [(o as THREE.Mesh).material ?? []].flat()) current.push([m, currentOf(m)]);
+        });
+        renderer.setRenderTarget(job.target);
+        renderer.compile(job.object, job.camera, job.scene);
+        renderer.setRenderTarget(prevTarget);
+      } while (i < list.length && performance.now() - start < budgetMs);
+    });
+    for (const [m, p] of current) if (currentOf(m) !== p) m.needsUpdate = true;
+    if (i < list.length) await nextPaintFrame();
+  }
+  const fresh = programs.filter((p) => !before.has(p));
+  if (renderer.extensions.has('KHR_parallel_shader_compile')) {
+    while (!fresh.every((p) => p.isReady())) await nextPaintFrame();
+  }
+  return fresh;
+}
+
+/**
+ * The first use of each program (uniform and attribute lookups), in one task: the first sync GL call
+ * waits for the GPU's queued frames, the rest are quick, so slices would wait again each time. The
+ * driver's program info answers the link check; three's error check (three more sync calls a
+ * program, each a wait) runs only for a program that did not link, and prints its logs.
+ */
+export function firstUse(renderer: THREE.WebGLRenderer, programs: WarmProgram[]): void {
+  const gl = renderer.getContext();
+  const check = renderer.debug.checkShaderErrors;
   try {
-    while (gl.getSyncParameter(sync, gl.SYNC_STATUS) !== gl.SIGNALED) await nextPaintFrame();
+    for (const p of programs) {
+      renderer.debug.checkShaderErrors = check && gl.getProgramParameter(p.program as WebGLProgram, gl.LINK_STATUS) === false;
+      p.getUniforms();
+      p.getAttributes();
+    }
   } finally {
-    gl.deleteSync(sync);
+    renderer.debug.checkShaderErrors = check;
   }
 }

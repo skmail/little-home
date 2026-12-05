@@ -213,8 +213,8 @@ async function assembleBuiltScene(
         envRT = track(buildProceduralStudioEnvironment(renderer, envScene, devPmrem));
         scene.environment = envRT.texture;
       },
-      // The new scene's programs compile while the old look stays on screen; the bake waits for the
-      // swap's held frame, as its first use of a program asks the GPU process and waits behind the frames.
+      // The new scene's programs compile while the old look stays on screen; the swap gives them their
+      // first use with its other new programs, before the bake (the apply) draws with them.
       async (env) => {
         const envScene = studioEnvScene(env);
         const target = renderer.getRenderTarget();

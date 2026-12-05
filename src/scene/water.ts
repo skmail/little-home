@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { WATER_BACKDROP_UNIFORMS } from '../waterPass';
 import { WATER_SIM_UNIFORMS } from '../waterSimPass';
-import { glsl, look, watchLook } from '../look/layer';
+import { glsl, look, watchProgram } from '../look/layer';
 import type { WaterLook } from '../look/atlas/water';
 
 // Reworked Physical Water Surface Material driven by Real-Time GPU 2D Shallow-Water Simulation:
@@ -53,11 +53,12 @@ export function glslNumber(n: number): string {
   return Number.isInteger(n) ? n.toFixed(1) : n.toFixed(Math.max(2, (String(n).split('.')[1] ?? '').length));
 }
 
-/** Dev: a changed look entry gives `mat` new fragment text (one program compiles again). */
+/** Dev: a changed look entry gives `mat` new fragment text (a new program). */
 export function watchFragment(mat: THREE.ShaderMaterial, text: () => string): void {
   if (import.meta.hot) {
-    watchLook(text, (t) => {
-      mat.dispose(); // releases the old program
+    // ShaderMaterial text is in the program key: the new program lives beside the old one.
+    watchProgram(text, (t) => {
+      if (t === mat.fragmentShader) return;
       mat.fragmentShader = t;
       mat.needsUpdate = true;
     });
@@ -727,12 +728,14 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
       )
       .replace('#include <lights_fragment_end>', lights);
   };
-  material.customProgramCacheKey = () => 'water_sim_glass_v13';
+  // The values in the shader text (every colour but the body's, the sky chunk), as a key part.
+  const textOf = ({ deep, mid, shallow, foam, bump, roughness, envMapIntensity, ...rest }: WaterLook) => JSON.stringify(rest);
+  // Dev: the shader text's values are in the key, so a look swap compiles a new program beside the old one.
+  material.customProgramCacheKey = import.meta.hot ? () => `water_sim_glass_v13|${lights}|${textOf(w)}` : () => 'water_sim_glass_v13';
   if (import.meta.hot) {
     // Hot swap: body colours, ripple and gloss go on the live material; the other colours and the
-    // sky chunk are shader text, so a change there compiles this one program again.
-    const textOf = ({ deep, mid, shallow, foam, bump, roughness, envMapIntensity, ...rest }: WaterLook) => JSON.stringify(rest);
-    watchLook(
+    // sky chunk are shader text, so a change there is a new program.
+    watchProgram(
       () => ({ look: look('water.river'), lights: lightsPatch(look('water.river')) }),
       (next) => {
         const recompile = next.lights !== lights || textOf(next.look) !== textOf(w);
@@ -745,7 +748,7 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
         uniforms.uBump.value = w.bump;
         material.roughness = w.roughness;
         material.envMapIntensity = w.envMapIntensity;
-        if (recompile) material.dispose();
+        if (recompile) material.needsUpdate = true;
       }
     );
   }

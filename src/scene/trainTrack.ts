@@ -6,7 +6,7 @@ import { mulberry32 } from './noise';
 import type { ProceduralTextureSet } from './textures';
 import { mergeIndexed, mergePart } from './mergeParts';
 import { glslRgb } from './water';
-import { look, watchLook } from '../look/layer';
+import { look, watchProgram } from '../look/layer';
 import type { RailLook } from '../look/atlas/metal';
 import { lambertMaterial, standardMaterial, tinted, triplanarMaterial, watchTints, type Tinted } from '../look/material';
 
@@ -756,9 +756,11 @@ export function masterTunnelFrames(): TunnelFrames {
   return buildTunnelFrames(ensureTrackCurve());
 }
 
-/** A generator: each `yield` lets the async build repaint. */
+/**
+ * A generator: each `yield` lets the async build repaint. The caller adds the group to the scene,
+ * so a hot rebuild (dev) can build it beside the live one.
+ */
 export function* buildTrainTrack(
-  scene: THREE.Scene,
   textures: ProceduralTextureSet,
   track: <T extends { dispose: () => void }>(obj: T) => T
 ): Generator<void, TrainTrackSystem, void> {
@@ -787,7 +789,7 @@ export function* buildTrainTrack(
   const railSteelMat = track(new THREE.MeshLambertMaterial());
   ageRailMaterial(railSteelMat, look('metal.railSteel'));
   if (import.meta.hot) {
-    watchLook(
+    watchProgram(
       () => look('metal.railSteel'),
       (r) => {
         ageRailMaterial(railSteelMat, r);
@@ -2450,7 +2452,6 @@ export function* buildTrainTrack(
   }
 
   group.add(propsGroup);
-  scene.add(group);
 
   return {
     group,
@@ -2470,4 +2471,28 @@ export function* buildTrainTrack(
       towerCabinGlassMat.emissiveIntensity = 0.10 + nightE * 1.65;
     },
   };
+}
+
+if (import.meta.hot) {
+  // Dev (docs/plan.md 13b): a save to this file rebuilds the track in the running page
+  // (dev/hotSection.ts; architecture.ts says how). What other modules took from this one at load
+  // cannot follow: the sculpt worker's tunnel frames, vegetation's clearance, the mountain, the
+  // train and the sound (the curve, the constants, the code that derives them). A change to any of
+  // that reloads the page, found by comparing them, as text, with the new module's.
+  const loadReads = JSON.stringify([
+    MASTER_TRACK_PTS,
+    TRACK_GAUGE,
+    TRACK_DECK,
+    RAIL_TOP_OFFSET,
+    MOUNTAIN_CENTER,
+    [ensureTrackCurve, isNearTrainTrack2D, isInsideTrainMountain2D, sampleTrackFrame, findClosestU, buildTunnelFrames, masterTunnelFrames].map(String),
+  ]);
+  const hot = import.meta.hot;
+  // hot.data outlives the module: the new module writes its reads here before Vite calls the old one's accept.
+  hot.data.loadReads = loadReads;
+  // Written out in full: Vite finds a module that accepts itself by this text.
+  import.meta.hot.accept((next) => {
+    const same = hot.data.loadReads === loadReads;
+    void import('../dev/hotSection').then((s) => s.updateSection('trainTrack', next, same, (why) => hot.invalidate(why)));
+  });
 }

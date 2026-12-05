@@ -15,7 +15,10 @@ import fs from 'node:fs';
 import { ROOT, SCENES, VIEW, launch } from '../perf/lib.mjs';
 
 const args = process.argv.slice(2);
-const flag = (k, d) => (args.find((a) => a.startsWith(`--${k}=`)) ?? `--${k}=${d}`).split('=')[1];
+const flag = (k, d) => {
+  const a = args.find((x) => x.startsWith(`--${k}=`));
+  return a === undefined ? d : a.slice(k.length + 3);
+};
 const allEffects = fs.readdirSync(`${ROOT}/src/look/effects`).filter((f) => f.endsWith('.ts')).map((f) => f.slice(0, -3));
 const effects = (args.find((a) => !a.startsWith('--')) ?? allEffects.join(',')).split(',');
 const scenes = flag('scenes', SCENES.join(',')).split(',');
@@ -66,6 +69,14 @@ const wrapGl = () => {
       }
     };
   };
+  // Screen draws (the composer's last pass renders with no target): the longest time between two is
+  // how long the picture stands still.
+  P.draws = [];
+  const render = r.render;
+  r.render = function (...a) {
+    if (r.getRenderTarget() === null) P.draws.push(performance.now());
+    return render.apply(this, a);
+  };
   timed(r, 'compile', 'compile');
   timed(r, 'render', 'render');
   timed(window.__THREE__.PMREMGenerator.prototype, 'fromScene', 'pmrem');
@@ -98,6 +109,11 @@ const hookLoop = (head, apply, w) => `{ const __P = globalThis.__SWAP_PROBE__; c
     __P.watchers.push({ ids: [...${w}.ids].join(','), ms: performance.now() - t0, prog: __P.gl.prog - g0.prog, tex: __P.gl.tex - g0.tex, buf: __P.gl.buf - g0.buf }); }
   __P.swaps.push([__s0, performance.now() - __s0, changed.length, hit.length]); }`;
 const HOOKS = [
+  // Step 12b: each apply also records the value now on screen.
+  [
+    /for \(let i = 0; i < hit\.length; i\+\+\) \{\s*hit\[i\]\.apply\(values\[i\], prepared\[i\]\);\s*hit\[i\]\.value = values\[i\];\s*\}/,
+    hookLoop('for (let i = 0; i < hit.length; i++)', 'hit[i].apply(values[i], prepared[i]); hit[i].value = values[i]', 'hit[i]'),
+  ],
   ['for (const w of hit) w.apply(track(w));', hookLoop('for (const w of hit)', 'w.apply(track(w))', 'w')],
   ['for (let i = 0; i < hit.length; i++) hit[i].apply(values[i], prepared[i]);', hookLoop('for (let i = 0; i < hit.length; i++)', 'hit[i].apply(values[i], prepared[i])', 'hit[i]')],
 ];
@@ -122,19 +138,20 @@ try {
       const page = await (await browser.newContext({ viewport: VIEW, deviceScaleFactor: 2 })).newPage();
       const errors = [];
       page.on('pageerror', (e) => errors.push(e.message));
+      page.on('console', (m) => m.text().includes('compiled after the swap') && errors.push(m.text()));
       let hooked = false;
       await page.route(/\/src\/look\/layer\.ts(\?.*)?$/, async (route) => {
         const res = await route.fetch();
         const body = await res.text();
-        const hook = HOOKS.find(([from]) => body.includes(from));
+        const hook = HOOKS.find(([from]) => (from instanceof RegExp ? from.test(body) : body.includes(from)));
         hooked = !!hook;
         // After step 12 the commit holds the frame from its start: the probe notes when it starts.
-        const held = 'await commit(() => {';
-        const out = (hook ? body.replace(...hook) : body).replace(held, `globalThis.__SWAP_PROBE__.commits.push(performance.now()); ${held}`);
+        const held = /await commit\(\(\) => \{|await commit\(\{/;
+        const out = (hook ? body.replace(...hook) : body).replace(held, (m) => `globalThis.__SWAP_PROBE__.commits.push(performance.now()); ${m}`);
         await route.fulfill({ response: res, body: out });
       });
       await page.addInitScript(initScript);
-      await page.goto(`http://localhost:${port}/?probe=1&scene=${scene}`, { waitUntil: 'load' });
+      await page.goto(`http://localhost:${port}/?probe=1&scene=${scene}${flag('query', '') ? `&${flag('query', '')}` : ''}`, { waitUntil: 'load' });
       await page.waitForFunction(() => window.__SCENE_READY__ === true, { timeout: 180000 });
       if (!hooked) throw new Error('layer.ts hook did not apply: the watcher loop text changed');
       await page.waitForTimeout(4000);
@@ -169,6 +186,7 @@ try {
                 watchers: P.watchers.slice(n0.watchers),
                 swaps: P.swaps.slice(n0.swaps),
                 commits: P.commits.filter((t) => t >= t0),
+                draws: P.draws.filter((t) => t >= t0 - 100 && t <= shownAt + 300),
                 gl: { prog: P.gl.prog - gl0.prog, tex: P.gl.tex - gl0.tex, buf: P.gl.buf - gl0.buf },
                 programs: programs() - p0,
               };
@@ -215,6 +233,8 @@ try {
           swapAt: swapStart,
           // From the applies to the promise's end: the old picture is held on screen meanwhile (after step 12).
           heldMs: sw.swaps.length ? sw.shownAt - Math.min(swapStart, ...sw.commits) : 0,
+          // The longest time with no new screen frame, from the switch to 300 ms after the new look is on.
+          stillMs: Math.max(0, ...sw.draws.slice(1).map((t, i) => t - sw.draws[i])),
           // From the switch to the new look on screen (effect import, prepare work, the held frames).
           shownMs: sw.shownAt - sw.t0,
         };
@@ -227,11 +247,13 @@ try {
         const top = Object.entries(groups).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k, v]) => `${k} ${f(v)}`).join(', ');
         console.log(
           `${scene.padEnd(8)} ${name.padEnd(14)} ${dir.padEnd(3)} block ${String(f(row.block)).padStart(4)} ms (swap ${f(swapMs)}, frame ${f(cbMax)}, long ${f(longMax)}) ` +
-            `>33: [${row.over33.join(' ')}] quiet ${row.quietOver33} | held ${f(row.heldMs)}, shown after ${f(row.shownMs)} | programs ${row.programs}, GL prog ${f(row.glProg)} tex ${f(row.glTex)} buf ${f(row.glBuf)} ` +
+            `>33: [${row.over33.join(' ')}] quiet ${row.quietOver33} | still ${f(row.stillMs)}, held ${f(row.heldMs)}, shown after ${f(row.shownMs)} | programs ${row.programs}, GL prog ${f(row.glProg)} tex ${f(row.glTex)} buf ${f(row.glBuf)} ` +
             `(in watchers ${f(watcherGl.prog)}/${f(watcherGl.tex)}/${f(watcherGl.buf)}) | first frames ${row.firstFrames.join(' ')} | watchers ${row.watcherCount}: ${top}` +
             `${row.unwatched.length ? ` | UNWATCHED ${row.unwatched.join(',')}` : ''}${errors.length ? ` | ERRORS ${errors.join(' | ')}` : ''}`
         );
       }
+      const lookT = await page.evaluate(() => window.__LOOK_T__ ?? []);
+      if (lookT.length) console.log(`    commit timing: ${JSON.stringify(lookT.map((t) => Object.fromEntries(Object.entries(t).filter(([k]) => k !== 't0').map(([k, v]) => [k, Math.round(v)]))))}`);
       await page.context().close();
     }
 } finally {
@@ -244,6 +266,7 @@ for (const r of rows) {
   const w = (worst[r.scene] ??= { block: 0, gap: 0, quiet: 0 });
   w.block = Math.max(w.block, r.block);
   w.gap = Math.max(w.gap, r.maxGap);
+  w.still = Math.max(w.still ?? 0, r.stillMs);
   w.quiet = Math.max(w.quiet, r.quietMaxGap);
 }
-console.log('worst per scene (ms): ' + Object.entries(worst).map(([s, v]) => `${s} block ${Math.round(v.block)}, frame gap ${Math.round(v.gap)} (quiet ${Math.round(v.quiet)})`).join('; '));
+console.log('worst per scene (ms): ' + Object.entries(worst).map(([s, v]) => `${s} block ${Math.round(v.block)}, still ${Math.round(v.still)}, frame gap ${Math.round(v.gap)} (quiet ${Math.round(v.quiet)})`).join('; '));

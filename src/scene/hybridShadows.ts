@@ -151,6 +151,11 @@ export class HybridShadowSystem {
 
   private staticDirty = true;
   private readonly lastStaticKeyPos = new THREE.Vector3(NaN, NaN, NaN);
+  // Alpha-tested depth materials by map, alpha test, side and wind: a rescan (dev) reuses them and their programs.
+  private readonly depthMatOf = new Map<string, THREE.Material>();
+
+  /** Dev (dev/hotSection.ts): makes the caster lists again from the scene, after a section was rebuilt. */
+  declare rescan?: () => void;
 
   constructor(scene: THREE.Scene, keyLight: THREE.DirectionalLight) {
     this.scene = scene;
@@ -216,6 +221,13 @@ export class HybridShadowSystem {
     });
 
     this.classifySceneCasters();
+    if (import.meta.hot) {
+      this.rescan = () => {
+        for (const list of [this.allSceneObjects, this.savedVisible, this.staticCasters, this.dynamicCasters]) list.length = 0;
+        this.classifySceneCasters();
+        this.staticDirty = true;
+      };
+    }
 
     // Configure keyLight shadow parameters & sync orthographic projectionMatrix. The map size is
     // this system's; the look of the shadow (softness, bias) is the atlas entry light.shadow.
@@ -245,7 +257,6 @@ export class HybridShadowSystem {
 
   private classifySceneCasters(): void {
     const dynamicSubtrees = ['millWaterwheel', 'villagerRockingChair', 'sheepFlock', 'farmyardAnimals', 'steamTrain'];
-    const windDepthCache = new Map<string, THREE.Material>();
 
     this.scene.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {
@@ -267,7 +278,7 @@ export class HybridShadowSystem {
         if ((anyMat.alphaTest ?? 0) > 0) {
           const mapId = anyMat.map ? anyMat.map.uuid : 'none';
           const k = `${mapId}_${anyMat.alphaTest}_${anyMat.side}_${isWind ? 1 : 0}`;
-          let cached = windDepthCache.get(k);
+          let cached = this.depthMatOf.get(k);
           if (!cached) {
             cached = new THREE.MeshDepthMaterial({
               depthPacking: THREE.BasicDepthPacking,
@@ -275,7 +286,7 @@ export class HybridShadowSystem {
               alphaTest: anyMat.alphaTest,
               side: anyMat.side,
             });
-            windDepthCache.set(k, cached);
+            this.depthMatOf.set(k, cached);
             this.extraDepthMats.push(cached);
           }
           depthMat = cached;

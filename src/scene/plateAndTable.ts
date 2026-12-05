@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { SCENE_PARAMS } from './params';
-import { look, watchLook } from '../look/layer';
+import { look, watchLook, watchProgram } from '../look/layer';
 import { linearForDisplay } from './tone';
 import type { ProceduralTextureSet } from './textures';
 import type { TableShadow } from '../look/atlas/table';
@@ -171,11 +171,10 @@ export function buildPlateAndTable(
       setNight(nightNow);
     });
     // A new shape: new uniform values; a reach that comes or goes also gives the table new text (one program).
-    watchLook(() => look('table.shadow'), (s) => {
+    watchProgram(() => look('table.shadow'), (s) => {
       setShadow(s);
       const text = tableFragment(s);
       if (text !== tableMat.fragmentShader) {
-        tableMat.dispose(); // releases the old program
         tableMat.fragmentShader = text;
         tableMat.needsUpdate = true;
       }

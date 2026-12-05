@@ -50,6 +50,9 @@ export class WaterBackdropRenderPass extends Pass {
   private readonly savedOpaqueVis: boolean[] = [];
   private readonly savedWaterVis: boolean[] = [];
 
+  /** Dev (dev/hotSection.ts): makes the object lists again from the scene, after a section was rebuilt. */
+  declare rescan?: () => void;
+
   constructor(scene: THREE.Scene, camera: THREE.PerspectiveCamera, flowObsTex: THREE.DataTexture) {
     super();
     this.scene = scene;
@@ -97,6 +100,12 @@ export class WaterBackdropRenderPass extends Pass {
 
     this.waterSim = new WaterSimulation(flowObsTex);
     this.classifyScene();
+    if (import.meta.hot) {
+      this.rescan = () => {
+        for (const list of [this.opaqueObjs, this.waterOverlayObjs, this.savedOpaqueVis, this.savedWaterVis]) list.length = 0;
+        this.classifyScene();
+      };
+    }
   }
 
   private classifyScene(): void {

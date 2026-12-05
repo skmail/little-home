@@ -18,3 +18,8 @@ export function createSliceYield(budgetMs: number, enabled: boolean): () => Prom
     });
   };
 }
+
+/** Resolves in a task after the next frame, so the work that follows does not delay that frame. */
+export function afterNextFrame(): Promise<void> {
+  return nextPaintFrame().then(() => new Promise((resolve) => setTimeout(resolve, 0)));
+}

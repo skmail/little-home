@@ -168,6 +168,24 @@ export interface TriplanarOptions {
   groundBlendHeight?: number;
 }
 
+const TRIPLANAR_UNIFORMS = [
+  'uTriScale', 'uTriBump', 'uTopMoss', 'uMossSlope', 'uJointWander', 'uWetY', 'uMicroGrain', 'uMossCol', 'uMasonryMood',
+  'uGroundBlend', 'uGroundBlendH', 'uPbrAlbedo', 'uPbrNormal', 'uPbrPack', 'uPbrNormalScale', 'uPbrGain', 'uTopScaleRatio',
+  'uTopAlbedo', 'uTopNormal', 'uTopPack',
+] as const;
+type TriplanarUniforms = Record<(typeof TRIPLANAR_UNIFORMS)[number], THREE.IUniform>;
+const triplanarUniformSets = new WeakMap<THREE.Material, TriplanarUniforms>();
+
+function triplanarUniforms(mat: THREE.Material): TriplanarUniforms {
+  let u = triplanarUniformSets.get(mat);
+  if (!u) {
+    u = Object.fromEntries(TRIPLANAR_UNIFORMS.map((n) => [n, { value: null }])) as TriplanarUniforms;
+    u.uMossCol.value = new THREE.Vector3();
+    triplanarUniformSets.set(mat, u);
+  }
+  return u;
+}
+
 /**
  * Infinite-Resolution & Forged-Atlas Procedural Triplanar PBR:
  * Uses height-modulated seamless triplanar sampling over 100% procedural
@@ -199,30 +217,37 @@ export function applyTriplanarPBR(
   const hasTopPbr = Boolean(topPbrSet);
   const hasWander = jointWander > 0;
 
+  // The same uniform objects on every call for this material, with new values: three keeps each
+  // program a material has used and, on a return to one, its uniforms from the last compile, so a
+  // live look swap (dev) must change values in place, not hand the shader new objects.
+  const u = triplanarUniforms(mat);
+  u.uTriScale.value = scale;
+  u.uTriBump.value = bumpStrength;
+  u.uTopMoss.value = topMoss;
+  u.uMossSlope.value = mossSlope;
+  u.uJointWander.value = jointWander;
+  u.uWetY.value = wetY;
+  u.uMicroGrain.value = microGrain;
+  (u.uMossCol.value as THREE.Vector3).set(...mossColor);
+  u.uMasonryMood.value = masonryMood;
+  u.uGroundBlend.value = groundBlend;
+  u.uGroundBlendH.value = groundBlendHeight;
+  u.uPbrAlbedo.value = pbrSet.albedo;
+  u.uPbrNormal.value = pbrSet.normal;
+  u.uPbrPack.value = pbrSet.pack;
+  u.uPbrNormalScale.value = pbrNormalScale;
+  u.uPbrGain.value = pbrGain;
+  u.uTopScaleRatio.value = topScaleRatio;
+  u.uTopAlbedo.value = topPbrSet?.albedo ?? null;
+  u.uTopNormal.value = topPbrSet?.normal ?? null;
+  u.uTopPack.value = topPbrSet?.pack ?? null;
+
   mat.onBeforeCompile = (shader) => {
-    shader.uniforms.uTriScale = { value: scale };
-    shader.uniforms.uTriBump = { value: bumpStrength };
-    shader.uniforms.uTopMoss = { value: topMoss };
-    shader.uniforms.uMossSlope = { value: mossSlope };
-    if (hasWander) shader.uniforms.uJointWander = { value: jointWander };
-    shader.uniforms.uWetY = { value: wetY };
-    shader.uniforms.uMicroGrain = { value: microGrain };
-    shader.uniforms.uMossCol = { value: new THREE.Vector3(...mossColor) };
-    shader.uniforms.uMasonryMood = { value: masonryMood };
+    const { uJointWander, uTopAlbedo, uTopNormal, uTopPack, ...always } = u;
+    Object.assign(shader.uniforms, always);
+    if (hasWander) shader.uniforms.uJointWander = uJointWander;
     shader.uniforms.uGroundMap = GLOBAL_GROUND_MAP;
-    shader.uniforms.uGroundBlend = { value: groundBlend };
-    shader.uniforms.uGroundBlendH = { value: groundBlendHeight };
-    shader.uniforms.uPbrAlbedo = { value: pbrSet.albedo };
-    shader.uniforms.uPbrNormal = { value: pbrSet.normal };
-    shader.uniforms.uPbrPack = { value: pbrSet.pack };
-    shader.uniforms.uPbrNormalScale = { value: pbrNormalScale };
-    shader.uniforms.uPbrGain = { value: pbrGain };
-    shader.uniforms.uTopScaleRatio = { value: topScaleRatio };
-    if (topPbrSet) {
-      shader.uniforms.uTopAlbedo = { value: topPbrSet.albedo };
-      shader.uniforms.uTopNormal = { value: topPbrSet.normal };
-      shader.uniforms.uTopPack = { value: topPbrSet.pack };
-    }
+    if (topPbrSet) Object.assign(shader.uniforms, { uTopAlbedo, uTopNormal, uTopPack });
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -582,7 +607,9 @@ export function applyTriplanarPBR(
   // All numeric options are uniforms -> share ONE compiled GPU program per (surface, top set, wander)!
   // The constant 1 was the old has-texture flag; it stays so the keys of unchanged programs stay equal.
   const surfaceName = opts.surfaceName;
-  mat.customProgramCacheKey = () => `triplanar_v6_${surfaceName}_1_${hasTopPbr ? 1 : 0}_${hasWander ? 1 : 0}`;
+  // Dev: the surface's GLSL is in the key too, so a look swap compiles a new program beside the old one.
+  const surfaceText = import.meta.hot ? `|${JSON.stringify(surface)}` : '';
+  mat.customProgramCacheKey = () => `triplanar_v6_${surfaceName}_1_${hasTopPbr ? 1 : 0}_${hasWander ? 1 : 0}${surfaceText}`;
   mat.needsUpdate = true;
   return mat;
 }

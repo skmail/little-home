@@ -5,6 +5,7 @@ import { WIND_UNIFORMS } from './scene/wind';
 import { WATER_ENV_UNIFORMS } from './scene/water';
 import { FoliageSprings } from './foliageSprings';
 import { TRAIN_BODY, TRAIN_CAR_STRIDE, TRAIN_WALKER } from './scene/trainContact';
+import { afterNextFrame } from './frameYield';
 
 export type FoliageType = 'grass' | 'fern' | 'flower' | 'reed' | 'bush' | 'pine';
 
@@ -62,6 +63,11 @@ export interface FirstPersonHandle {
   stepInput: (dt: number, input: { forward?: number; right?: number; sprint?: boolean; crouch?: boolean; jump?: boolean }) => void;
   /** Test helper: teleport player feet directly to (x, y, z) and orient yaw/pitch. */
   setPose: (x: number, y: number, z: number, yaw?: number, pitch?: number) => void;
+  /**
+   * Dev (dev/hotSection.ts): builds the colliders of `roots` (the scene with a section's new root in
+   * place of its old one) in slices while the walker uses the old ones; the result switches to them.
+   */
+  stageColliders?: (roots: readonly THREE.Object3D[]) => Promise<() => void>;
   dispose: () => void;
 }
 
@@ -89,6 +95,8 @@ const PLAYER_HEIGHT = 0.60;
 const EYE_HEIGHT_STAND = 0.50;
 const EYE_HEIGHT_CROUCH = 0.30;
 const STEP_HEIGHT = 0.22;
+// Dev: the main-thread time a slice of a staged collider build may take before it lets a frame draw.
+const STAGE_SLICE_MS = 8;
 const WALK_SPEED = 1.45;
 // Walked distance behind the walker over which pushed foliage stays parted (was ~v / 3.2 s at walk speed).
 const FOLIAGE_WAKE_LENGTH = 0.45;
@@ -216,16 +224,18 @@ class ColliderWorld {
   private readonly queryMark = new Int32Array(262144);
   private markGen = 1;
 
-  constructor(scene: THREE.Scene) {
-    scene.updateMatrixWorld(true);
+  /**
+   * Adds the colliders of every visible mesh under `roots`, one mesh a step: the load runs it
+   * through at once, a hot-rebuilt section (dev) in slices.
+   */
+  *add(roots: readonly THREE.Object3D[]): Generator<void, void, void> {
     const tmpM = new THREE.Matrix4();
     const tmpPos = new THREE.Vector3();
     const tmpQuat = new THREE.Quaternion();
     const tmpScale = new THREE.Vector3();
 
-    scene.traverse((obj) => {
+    const addMesh = (obj: THREE.Mesh) => {
       if (!obj.visible) return;
-      if (!(obj instanceof THREE.Mesh)) return;
       let p: THREE.Object3D | null = obj.parent;
       while (p) {
         if (!p.visible) return;
@@ -322,7 +332,19 @@ class ColliderWorld {
         const [cx, cy, cz] = tx(pos.getX(i2), pos.getY(i2), pos.getZ(i2));
         this.addTri(ax, ay, az, bx, by, bz, cx, cy, cz);
       }
-    });
+    };
+
+    for (const root of roots) {
+      root.updateMatrixWorld(true);
+      const meshes: THREE.Mesh[] = [];
+      root.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) meshes.push(obj);
+      });
+      for (const mesh of meshes) {
+        addMesh(mesh);
+        yield;
+      }
+    }
   }
 
   private addTri(
@@ -1037,7 +1059,8 @@ export function createFirstPersonController(
   variant: SceneVariant,
   opts: { isCapture?: boolean; onUserInteract?: () => void } = {}
 ): FirstPersonHandle {
-  const colliders = new ColliderWorld(scene);
+  let colliders = new ColliderWorld();
+  for (const steps = colliders.add([scene]); !steps.next().done; );
   const foliageSensor = new FoliageSensor(scene);
   const foliageSprings = new FoliageSprings(scene);
   const splashSpray = new WadingSplashSystem(scene);
@@ -1534,7 +1557,7 @@ export function createFirstPersonController(
 
   reset();
 
-  return {
+  const handle: FirstPersonHandle = {
     update: (dt: number) => {
       const fwd =
         (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) -
@@ -1628,4 +1651,20 @@ export function createFirstPersonController(
       hintEl?.remove();
     },
   };
+  if (import.meta.hot) {
+    handle.stageColliders = async (roots) => {
+      const next = new ColliderWorld();
+      const steps = next.add(roots);
+      for (let t0 = performance.now(); !steps.next().done; ) {
+        if (performance.now() - t0 > STAGE_SLICE_MS) {
+          await afterNextFrame();
+          t0 = performance.now();
+        }
+      }
+      return () => {
+        colliders = next;
+      };
+    };
+  }
+  return handle;
 }

@@ -198,6 +198,10 @@ interface Watcher {
   prepare?: (value: unknown) => Promise<unknown>;
   /** The atlas ids the last read() looked up. */
   ids: Set<string>;
+  /** The value on the live objects now: a swap puts it back after each compile slice. */
+  value: unknown;
+  /** apply can change a program (watchProgram): a swap compiles its programs before the switch. */
+  program: boolean;
 }
 
 const watchers: Watcher[] = [];
@@ -224,22 +228,81 @@ function track(w: Watcher): unknown {
  * drops it with its closures.
  */
 export function watchLook<T, P = undefined>(read: () => T, apply: (value: T, prepared: P) => void, prepare?: (value: T) => Promise<P>): void {
-  const w: Watcher = {
-    read,
-    apply: apply as Watcher['apply'],
-    prepare: prepare as Watcher['prepare'],
-    ids: new Set(),
-  };
-  track(w);
+  addWatcher({ read, apply: apply as Watcher['apply'], prepare: prepare as Watcher['prepare'], ids: new Set(), value: undefined, program: false });
+}
+
+/**
+ * Dev only: watchLook for an apply that can change a program (shader text, a key, a define). A swap
+ * compiles the new programs first, while the old look stays on screen: in each compile slice it puts
+ * the new value on the live objects, compiles, and puts the old value back, all in one task. So
+ * `apply` must be a pure setter: applying the older value again gives the older look back. It must
+ * not dispose a material (that drops the programs the old look still draws with), and it changes the
+ * values of a shader's custom uniforms in place: on a return to an earlier program, three hands it
+ * the uniform objects of the material's last compile. Shader text and every value it is built from
+ * must reach the program key (ShaderMaterial text does by itself; onBeforeCompile text needs
+ * customProgramCacheKey). A change that is only values does not need this: use watchLook.
+ */
+export function watchProgram<T>(read: () => T, apply: (value: T) => void): void {
+  addWatcher({ read, apply: apply as Watcher['apply'], ids: new Set(), value: undefined, program: true });
+}
+
+function addWatcher(w: Watcher): void {
+  w.value = track(w);
   watchers.push(w);
+}
+
+const afterApply: (() => void)[] = [];
+
+/**
+ * Dev only: `fn` runs after each batch of applies (the swap, and the new and the old look of each
+ * compile slice), for objects that copy a watched one. Call it inside `if (import.meta.hot)`.
+ */
+export function onLookApply(fn: () => void): void {
+  afterApply.push(fn);
+}
+
+/**
+ * Dev only: call it before a section's build and the result after it (dev/hotSection.ts). That gives
+ * a function that removes the watchers and onLookApply hooks the build added, so a hot rebuild of the
+ * section takes the old section's out with its materials. Nothing else adds watchers during a build.
+ */
+export function collectWatchers(): () => () => void {
+  const w0 = watchers.length;
+  const a0 = afterApply.length;
+  return () => {
+    const own = new Set<unknown>([...watchers.slice(w0), ...afterApply.slice(a0)]);
+    return () => {
+      for (const list of [watchers, afterApply] as unknown[][]) {
+        for (let i = list.length - 1; i >= 0; i--) if (own.has(list[i])) list.splice(i, 1);
+      }
+    };
+  };
+}
+
+/** Dev only: one swap's new look, as the commit sees it. */
+export interface LookSwap {
+  /** Runs the watchers' prepare work (workers, programs of new scenes), while the old look stays on screen. */
+  prepare(): Promise<void>;
+  /** True when a watcher of the swap can change a program (watchProgram). */
+  programs: boolean;
+  /**
+   * Runs `fn` with the new values of the program watchers on the live objects and puts the old
+   * values back before it returns, so no frame sees them: `fn` compiles the new programs.
+   */
+  rehearse(fn: () => void): void;
+  /** Puts the whole new look on the live objects, in this task. */
+  apply(): void;
 }
 
 /**
  * Dev only: how the watchers' changes reach the screen. The default applies them at once; main.ts
- * sets one that holds the frame, applies them, and compiles the new programs before it draws again.
+ * sets one that compiles the new programs while the old look stays on screen, then applies them.
  */
-let commit: (apply: () => void) => Promise<void> = async (apply) => apply();
-export function setLookCommit(c: (apply: () => void) => Promise<void>): void {
+let commit: (swap: LookSwap) => Promise<void> = async (swap) => {
+  await swap.prepare();
+  swap.apply();
+};
+export function setLookCommit(c: (swap: LookSwap) => Promise<void>): void {
   commit = c;
 }
 
@@ -309,8 +372,8 @@ function same(a: unknown, b: unknown): boolean {
 
 /**
  * Dev only: after the update. Finds the ids whose default or layer value changed and runs again
- * only the watchers that read one: their prepare work first, then every apply in one task, through
- * the commit (lookSwapDone() says when it is on screen). Returns the changed ids that were read, but
+ * only the watchers that read one, through the commit: their prepare work, the new programs
+ * (LookSwap.rehearse), then every apply in one task (lookSwapDone() says when it is on screen). Returns the changed ids that were read, but
  * by no watcher: the caller reloads the page for those, as nothing else can apply them.
  */
 export function endLookSwap(): string[] {
@@ -330,10 +393,31 @@ export function endLookSwap(): string[] {
   // Read now: the stack may change again before the swap runs.
   const values = hit.map(track);
   const run = async () => {
-    const prepared = await Promise.all(hit.map((w, i) => w.prepare?.(values[i])));
-    // All applies in one task, so no frame shows half of the new look.
-    await commit(() => {
-      for (let i = 0; i < hit.length; i++) hit[i].apply(values[i], prepared[i]);
+    let prepared: unknown[] = [];
+    const programs = hit.flatMap((w, i) => (w.program ? [{ w, value: values[i] }] : []));
+    await commit({
+      async prepare() {
+        prepared = await Promise.all(hit.map((w, i) => w.prepare?.(values[i])));
+      },
+      programs: programs.length > 0,
+      rehearse(fn) {
+        for (const p of programs) p.w.apply(p.value, undefined);
+        for (const f of afterApply) f();
+        try {
+          fn();
+        } finally {
+          for (let i = programs.length - 1; i >= 0; i--) programs[i].w.apply(programs[i].w.value, undefined);
+          for (const f of afterApply) f();
+        }
+      },
+      // All applies in one task, so no frame shows half of the new look.
+      apply() {
+        for (let i = 0; i < hit.length; i++) {
+          hit[i].apply(values[i], prepared[i]);
+          hit[i].value = values[i];
+        }
+        for (const f of afterApply) f();
+      },
     });
     console.info(`[look] hot swap: ${changed.join(', ')} (${hit.length} rebuilt)`);
   };

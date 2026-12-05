@@ -173,7 +173,11 @@ async function hotCase(page, name, file, from, to, check) {
   restore();
   const back = await nextSwap(at);
   await page.waitForTimeout(800);
-  results.push({ name, swap: swap.text, swapMs: swap.ms, compiled, ok: verdict === true, why: verdict === true ? '' : verdict, back: back.text });
+  // Step 12b: a material keeps its old program beside the new one, so the swap back compiles nothing.
+  const backCompiled = (await state(page)).maxProgramId - after.maxProgramId;
+  const ok = verdict === true && backCompiled === 0;
+  const why = [verdict === true ? '' : verdict, backCompiled === 0 ? '' : `${backCompiled} compiled on the swap back`].filter(Boolean).join('; ');
+  results.push({ name, swap: swap.text, swapMs: swap.ms, compiled, ok, why, back: back.text });
 }
 
 try {
@@ -192,7 +196,7 @@ try {
 
   const count = (st, r) => st.stones.filter((x) => x.roughness === r).length;
   await hotCase(page, 'grade chunk text (glsl/grade/grain.glsl)', 'glsl/grade/grain.glsl', '\n', '\n// hot probe\n', (b, a, c, s) =>
-    s.includes('glsl.grade.grain (1 rebuilt)') && c === 1 && a.programs === b.programs ? true : `compiled ${c}, programs ${b.programs}->${a.programs}`);
+    s.includes('glsl.grade.grain (1 rebuilt)') && c === 1 && a.programs === b.programs + c ? true : `compiled ${c}, programs ${b.programs}->${a.programs}`);
   await hotCase(page, 'effect uniform value (granite uGraniteCool 0.8 -> 0.5)', 'effects/granite.ts', '{ value: 0.8 }', '{ value: 0.5 }', (b, a, c, s) =>
     s.includes('post.grade (1 rebuilt)') && c === 0 && Math.abs(a.graniteCool - 0.5) < 1e-6 ? true : `compiled ${c}, GPU uGraniteCool ${a.graniteCool}`);
   await hotCase(page, 'atlas material value (stone.mossyGrey roughness 0.78 -> 0.61)', 'atlas/stone.ts', 'roughness: 0.78', 'roughness: 0.61', (b, a, c, s) =>
@@ -208,7 +212,7 @@ try {
   // No effect loaded: the default stack takes the same path.
   const plain = await openPage('');
   await hotCase(plain, 'default look, grade chunk text (glsl/grade/grain.glsl)', 'glsl/grade/grain.glsl', '\n', '\n// hot probe\n', (b, a, c, s) =>
-    s.includes('glsl.grade.grain (1 rebuilt)') && c === 1 && a.programs === b.programs ? true : `compiled ${c}, programs ${b.programs}->${a.programs}`);
+    s.includes('glsl.grade.grain (1 rebuilt)') && c === 1 && a.programs === b.programs + c ? true : `compiled ${c}, programs ${b.programs}->${a.programs}`);
   // Step 5: a wood value (two uses share the entry), a base entry that its extends child takes,
   // and surface GLSL text, which must compile a new program for both roofs.
   const n = (l, v) => l.filter((x) => x === v).length;
@@ -223,7 +227,7 @@ try {
   await hotCase(plain, 'light value (light.classic key intensity 6.65 -> 5.2)', 'atlas/light.ts', 'intensity: 6.65', 'intensity: 5.2', (b, a, c, s) =>
     /light\.classic \(\d+ rebuilt\)/.test(s) && c === 0 && b.sun === 6.65 && a.sun === 5.2 ? true : `compiled ${c}, sun ${b.sun} -> ${a.sun}`);
   await hotCase(plain, 'lighting slot text (glsl.lighting.direct)', 'atlas/glsl.ts', "'glsl.lighting.direct': ''", "'glsl.lighting.direct': '// hot probe lighting'", (b, a, c, s) =>
-    s.includes('glsl.lighting.direct (1 rebuilt)') && c >= 10 && b.lightingProbe === 0 && a.lightingProbe >= 10 && a.programs <= b.programs + 2
+    s.includes('glsl.lighting.direct (1 rebuilt)') && c >= 10 && b.lightingProbe === 0 && a.lightingProbe >= 10 && a.programs === b.programs + c
       ? true : `compiled ${c}, programs with the probe ${b.lightingProbe} -> ${a.lightingProbe}, programs ${b.programs} -> ${a.programs}`);
   // Step 7: a texture generator's look value (the leaf sheen) repaints the live leaf map from the
   // main thread, and a pass value (the lens aperture) reaches the pass's uniform on the next frame.
@@ -243,18 +247,19 @@ try {
   await hotCase(plain, 'shared moss (moss.color red 0.16 -> 0.1)', 'atlas/surface.ts', "'moss.color': [0.16, 0.24, 0.05]", "'moss.color': [0.1, 0.24, 0.05]", (b, a, c, s) =>
     /moss\.color \(\d+ rebuilt\)/.test(s) && b.stones.length > 0 && b.stones.every((x, i) => Math.abs(a.stones[i].mossR / x.mossR - 0.1 / 0.16) < 1e-5)
       ? true : `compiled ${c}, uMossCol.x ${b.stones.map((x) => x.mossR)} -> ${a.stones.map((x) => x.mossR)}`);
-  // Step 11a: a river colour inside its shader text (one program again, the source holds it), and a
+  // Step 11a: a river colour inside its shader text (two programs: the front and the back half of the
+  // two-pass water, step 12b; the source holds it), and a
   // colour of the falling sheets (a ShaderMaterial of river.ts: its new text compiles one program).
   await hotCase(plain, 'water shader colour (water.river glint 1.5 -> 1.25)', 'atlas/water.ts', 'glint: [1.5, 1.38, 1.12]', 'glint: [1.25, 1.38, 1.12]', (b, a, c, s) =>
-    s.includes('water.river (1 rebuilt)') && c === 1 && b.probed[0] === 0 && a.probed[0] === 1 && a.programs === b.programs
+    s.includes('water.river (1 rebuilt)') && c === 2 && b.probed[0] === 0 && a.probed[0] === 2 && a.programs === b.programs + c
       ? true : `compiled ${c}, programs with the glint ${b.probed[0]} -> ${a.probed[0]}, programs ${b.programs} -> ${a.programs}`);
   await hotCase(plain, 'falls colour (water.curtain sheet deep 0.06 -> 0.03)', 'atlas/water.ts', 'sheet: { deep: [0.06, 0.5, 0.56]', 'sheet: { deep: [0.03, 0.5, 0.56]', (b, a, c, s) =>
-    s.includes('water.curtain (1 rebuilt)') && c === 1 && b.probed[1] === 0 && a.probed[1] === 1 && a.programs === b.programs
+    s.includes('water.curtain (1 rebuilt)') && c === 1 && b.probed[1] === 0 && a.probed[1] === 1 && a.programs === b.programs + c
       ? true : `compiled ${c}, programs with the sheet ${b.probed[1]} -> ${a.probed[1]}, programs ${b.programs} -> ${a.programs}`);
   // Step 11b: the roof colour slot (empty by default: nothing inserted) puts its text into the one
   // roof program, and a moss value of the roof texture refills the live roof map.
   await hotCase(plain, 'roof colour slot (surface.roof color)', 'atlas/surface.ts', "color: ''", "color: '// hot probe roof'", (b, a, c, s) =>
-    s.includes('surface.roof (2 rebuilt)') && c >= 1 && b.probed[2] === 0 && a.probed[2] === 1 && a.programs === b.programs
+    s.includes('surface.roof (2 rebuilt)') && c >= 1 && b.probed[2] === 0 && a.probed[2] === 1 && a.programs === b.programs + c
       ? true : `compiled ${c}, programs with the slot text ${b.probed[2]} -> ${a.probed[2]}, programs ${b.programs} -> ${a.programs}`);
   await hotCase(plain, 'roof texture value (pbr.mossyRoof moss hollow 0.045 -> 0.08)', 'atlas/pbr.ts', 'hollow: [0.045,', 'hollow: [0.08,', (b, a, c, s) =>
     s.includes('pbr.mossyRoof (1 rebuilt)') && c === 0 && a.roofs.length === 2 && a.roofs.every((x, i) => x.texVersion > b.roofs[i].texVersion && x.texSum !== b.roofs[i].texSum)
@@ -262,7 +267,7 @@ try {
   // Step 11c: the table's shadow shape. A reach gives the table new text (one program, with uReach);
   // the softness and the reach reach the live uniforms.
   await hotCase(plain, 'table shadow (table.shadow softness 1.15 -> 1.6, reach [0, 0] -> [-6, 0])', 'atlas/table.ts', 'softness: 1.15, reach: [0, 0]', 'softness: 1.6, reach: [-6, 0]', (b, a, c, s) =>
-    s.includes('table.shadow (1 rebuilt)') && c === 1 && b.probed[3] === 0 && a.probed[3] === 1 && a.programs === b.programs &&
+    s.includes('table.shadow (1 rebuilt)') && c === 1 && b.probed[3] === 0 && a.probed[3] === 1 && a.programs === b.programs + c &&
     b.table.reach === null && a.table.soft === 1.6 && a.table.reach?.[0] === -6 && a.table.reach?.[1] === 0
       ? true : `compiled ${c}, programs with uReach ${b.probed[3]} -> ${a.probed[3]}, table ${JSON.stringify(b.table)} -> ${JSON.stringify(a.table)}`);
   // Step 11d: a wood colour of a canvas texture (texture.oakPlank tint) repaints its live map, and only it.

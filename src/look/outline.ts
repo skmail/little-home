@@ -3,7 +3,7 @@
 // The child follows the mesh (transform, visibility, instances) and casts no shadow. With no hull
 // set (the default look) nothing is traversed or added.
 import * as THREE from 'three';
-import { look, watchLook } from './layer';
+import { look, watchProgram } from './layer';
 import type { OutlineHull } from './atlas/outline';
 import type { LambertUseId, StandardUseId, TriplanarUseId } from './atlas/uses';
 
@@ -84,14 +84,25 @@ function addHulls(scene: THREE.Scene, sets: Record<string, OutlineHull>, track: 
 export function addOutlineHulls(scene: THREE.Scene, track: Track): void {
   const read = () => look('outline.hulls');
   const sets = read();
-  let added = Object.keys(sets).length > 0 ? addHulls(scene, sets, track) : [];
+  const added = Object.keys(sets).length > 0 ? addHulls(scene, sets, track) : [];
   if (import.meta.hot) {
-    watchLook(read, (s) => {
-      for (const h of added) {
-        h.removeFromParent();
-        ((h as THREE.Mesh).material as THREE.Material).dispose();
-      }
-      added = addHulls(scene, s, track);
+    // The hulls of each set are built once and kept (with their program), so a swap back only puts
+    // them back on their meshes.
+    const withParent = (hulls: THREE.Object3D[]) => hulls.map((h) => [h, h.parent!] as const);
+    let now = withParent(added);
+    const kept = new Map([[JSON.stringify(sets), now]]);
+    watchProgram(read, (s) => {
+      for (const [h] of now) h.removeFromParent();
+      const key = JSON.stringify(s);
+      const old = kept.get(key);
+      // A section rebuilt since (dev/hotSection.ts) took its meshes out of the scene: the set is made again.
+      const inScene = (o: THREE.Object3D) => {
+        while (o.parent) o = o.parent;
+        return o === scene;
+      };
+      now = old && old.every(([, parent]) => inScene(parent)) ? old : withParent(addHulls(scene, s, track));
+      kept.set(key, now);
+      for (const [h, parent] of now) parent.add(h);
     });
   }
 }

@@ -11,16 +11,21 @@ void main() {
   gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 );
 }`;
 
-export function addedPasses(): Record<PostPlace, ShaderPass[]> {
+/** The added passes of the layer stack, with their GLSL includes resolved. */
+export function readAddedPasses() {
+  return Object.entries(look('post.added')).map(([name, p]) => ({ name, ...p, fragmentShader: glsl(p.fragmentShader) }));
+}
+
+export function addedPasses(list = readAddedPasses()): Record<PostPlace, ShaderPass[]> {
   const out: Record<PostPlace, ShaderPass[]> = { beforeGrade: [], afterGrade: [] };
-  for (const [name, p] of Object.entries(look('post.added'))) {
+  for (const p of list) {
     if (!out[p.at] || typeof p.fragmentShader !== 'string') {
-      throw new Error(`post.added.${name}: needs at ('beforeGrade' | 'afterGrade') and fragmentShader`);
+      throw new Error(`post.added.${p.name}: needs at ('beforeGrade' | 'afterGrade') and fragmentShader`);
     }
     // New wrappers: the entry's uniform objects belong to the effect.
     const uniforms: Record<string, THREE.IUniform> = { tDiffuse: { value: null } };
     for (const [k, u] of Object.entries(p.uniforms ?? {})) uniforms[k] = { value: u.value };
-    out[p.at].push(new ShaderPass(new THREE.ShaderMaterial({ uniforms, vertexShader: VERT, fragmentShader: glsl(p.fragmentShader) })));
+    out[p.at].push(new ShaderPass(new THREE.ShaderMaterial({ uniforms, vertexShader: VERT, fragmentShader: p.fragmentShader })));
   }
   return out;
 }

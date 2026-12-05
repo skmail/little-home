@@ -27,6 +27,8 @@ import { buildCastleBotanicalIvy } from './botanicalIvy';
 import { buildModernBuilding } from './modernBuilding';
 import { buildRocketTower } from './rocketTower';
 import { buildTrainTrack } from './trainTrack';
+import { splitTwoPassTransparent } from './transparentTwoPass';
+import { hotSection, sliced } from '../dev/hotSection';
 import { buildTrainMountain } from './trainMountain';
 import { buildSteamTrain } from './steamTrain';
 import type { ProceduralTextureSet } from './textures';
@@ -2854,7 +2856,26 @@ function* buildArchitectureSteps(
       seedBase: 733,
     });
   } else if (isTrain) {
-    const trainTrack = yield* buildTrainTrack(scene, textures, track);
+    // Dev: a save to trainTrack.ts rebuilds the track in place (dev/hotSection.ts).
+    const section = import.meta.hot ? hotSection<typeof import('./trainTrack')>('trainTrack', track) : undefined;
+    const trainTrack = yield* buildTrainTrack(textures, section ? section.track : track);
+    scene.add(trainTrack.group);
+    if (import.meta.hot) {
+      // The mountain and the train keep this object, so the new system's fields go onto it. The walk
+      // grid is not made again: in this scene only the flock reads it, and the flock is not shown.
+      section!.built(trainTrack.group, async (mod, own) => {
+        const next = await sliced(mod.buildTrainTrack(textures, own));
+        splitTwoPassTransparent(next.group, own);
+        return {
+          root: next.group,
+          apply() {
+            modernNightHandlers[modernNightHandlers.indexOf(trainTrack.setNight)] = next.setNight;
+            next.setNight(nightAmt);
+            Object.assign(trainTrack, next);
+          },
+        };
+      });
+    }
     yield;
     yield* buildTrainMountain(scene, textures, track, trainTrack);
     yield;

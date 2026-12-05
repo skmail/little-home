@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { applyTriplanarPBR, type TriplanarSurface } from '../scene/triplanarPBR';
 import type { ProceduralTextureSet } from '../scene/textures';
-import { look, watchLook } from './layer';
+import { look, watchLook, watchProgram } from './layer';
 import { markLookUse } from './outline';
 import type { Atlas } from './atlas';
 import type { LambertMaterial, StandardMaterial, TriplanarMaterial } from './atlas/surface';
@@ -23,17 +23,34 @@ export function triplanarMaterial(use: TriplanarUseId, textures: ProceduralTextu
   const mat = dress(new THREE.MeshStandardMaterial(), r, textures, place);
   markLookUse(mat, use);
   if (import.meta.hot) {
-    watchLook(read, (s) => {
-      dress(mat, s, textures, place);
-      // three reuses the program of an unchanged cache key without running onBeforeCompile, so the
-      // triplanar values would stay. Dropping the GPU state runs it again on the next frame; the
-      // program itself comes from the renderer's cache while another material still holds it.
-      // A changed surface re-dresses every material of that surface in the same swap, so none
-      // holds the old program and it compiles again.
-      mat.dispose();
-    });
+    // dress sets the triplanar values on the material's own uniform objects and needsUpdate; new
+    // surface text is a new key (a new program beside the old one).
+    watchProgram(read, (s) => dress(mat, s, textures, place));
   }
   return mat;
+}
+
+// The material keys each material took from look entries, and a default instance per class.
+const entryKeys = new WeakMap<THREE.Material, Set<string>>();
+const classDefaults = new Map<unknown, THREE.Material>();
+
+/**
+ * setValues for an entry. A key that an earlier entry set and this one lacks goes back to the class
+ * default, so applying an older entry gives the older material (a dev swap puts the old look back
+ * after each compile slice, and a removed effect key must not stay).
+ */
+function setEntry(mat: THREE.Material, values: THREE.MaterialParameters): void {
+  let keys = entryKeys.get(mat);
+  if (!keys) entryKeys.set(mat, (keys = new Set()));
+  const reset: Record<string, unknown> = {};
+  for (const k of keys) {
+    if (k in values) continue;
+    let d = classDefaults.get(mat.constructor);
+    if (!d) classDefaults.set(mat.constructor, (d = new (mat.constructor as new () => THREE.Material)()));
+    reset[k] = (d as unknown as Record<string, unknown>)[k];
+  }
+  mat.setValues({ ...reset, ...values } as THREE.MaterialParameters);
+  for (const k of Object.keys(values)) keys.add(k);
 }
 
 function dress(
@@ -42,7 +59,7 @@ function dress(
   textures: ProceduralTextureSet,
   place: TriplanarPlace
 ): THREE.MeshStandardMaterial {
-  mat.setValues(s.standard);
+  setEntry(mat, s.standard);
   const wet = s.wetRise !== undefined && place.waterY !== undefined ? { wetY: place.waterY + s.wetRise } : {};
   const { mossTint = [1, 1, 1], ...triplanar } = s.triplanar;
   return applyTriplanarPBR(mat, {
@@ -70,7 +87,7 @@ export function standardMaterial(use: StandardUseId, maps: StandardMaps = {}): T
   setStandard(mat, read());
   markLookUse(mat, use);
   if (import.meta.hot) {
-    watchLook(read, (s) => {
+    watchProgram(read, (s) => {
       setStandard(mat, s);
       // vertexColors or a new emissive changes the program; plain values would not need it.
       mat.needsUpdate = true;
@@ -81,7 +98,7 @@ export function standardMaterial(use: StandardUseId, maps: StandardMaps = {}): T
 
 function setStandard(mat: THREE.MeshStandardMaterial, s: StandardMaterial): void {
   const { normalScale, ...values } = s;
-  mat.setValues(values);
+  setEntry(mat, values);
   if (normalScale !== undefined) mat.normalScale.setScalar(normalScale);
 }
 
@@ -99,7 +116,7 @@ export function lambertMaterial(use: LambertUseId, maps: LambertMaps = {}): THRE
   setLambert(mat, read());
   markLookUse(mat, use);
   if (import.meta.hot) {
-    watchLook(read, (s) => {
+    watchProgram(read, (s) => {
       setLambert(mat, s);
       // A new silver pair is a new program key; plain values would not need it.
       mat.needsUpdate = true;
@@ -110,8 +127,20 @@ export function lambertMaterial(use: LambertUseId, maps: LambertMaps = {}): THRE
 
 function setLambert(mat: THREE.MeshLambertMaterial, s: LambertMaterial): void {
   const { silver, ...values } = s;
-  mat.setValues(values);
+  setEntry(mat, values);
   if (silver) silverTimber(mat, silver.sat, silver.gain);
+  else unsilver(mat);
+}
+
+/** The shader functions a material had before silverTimber replaced them. */
+const beforeSilver = new WeakMap<THREE.Material, Pick<THREE.Material, 'onBeforeCompile' | 'customProgramCacheKey'>>();
+
+function unsilver(mat: THREE.MeshLambertMaterial): void {
+  const b = beforeSilver.get(mat);
+  if (!b) return;
+  mat.onBeforeCompile = b.onBeforeCompile;
+  mat.customProgramCacheKey = b.customProgramCacheKey;
+  beforeSilver.delete(mat);
 }
 
 /**
@@ -120,6 +149,7 @@ function setLambert(mat: THREE.MeshLambertMaterial, s: LambertMaterial): void {
  * hue while the grain, seams and stains stay. `sat` keeps that much of the map's own colour.
  */
 function silverTimber(mat: THREE.MeshLambertMaterial, sat: number, gain: number): void {
+  if (!beforeSilver.has(mat)) beforeSilver.set(mat, { onBeforeCompile: mat.onBeforeCompile, customProgramCacheKey: mat.customProgramCacheKey });
   mat.customProgramCacheKey = () => `silverTimber${sat}_${gain}`;
   mat.onBeforeCompile = (shader) => {
     shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', `

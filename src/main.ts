@@ -14,7 +14,7 @@ import { VolumetricAndLocalExposurePass } from './volumetricPass';
 import { WaterBackdropRenderPass } from './waterPass';
 import { bakeFlowObstacleTextureAsync } from './waterSimPass';
 import { createSliceYield, nextPaintFrame } from './frameYield';
-import { gpuDrained, passWarmJobs, sceneWarmJobs, warmProgramsAsync } from './shaderWarmup';
+import { compileAhead, firstUse, passWarmJobs, sceneWarmJobs, warmProgramsAsync, type WarmProgram } from './shaderWarmup';
 import { HybridShadowSystem, installHybridPCSSShadowChunk } from './scene/hybridShadows';
 import { installLightRangeSkip } from './scene/lightLoop';
 import { getControlMode, getSceneVariant, SCENE_PARAMS, SCENE_VARIANTS } from './scene/params';
@@ -22,10 +22,11 @@ import { createFirstPersonController, type FirstPersonHandle } from './firstPers
 import { installDebugCopy } from './debugInfo';
 import { updateProceduralFavicon } from './favicon';
 import './look/atlas';
-import { EFFECT_NAMES, effectNamesFromQuery, glsl, loadLayers, look, setLookCommit, watchLook } from './look/layer';
+import { EFFECT_NAMES, effectNamesFromQuery, glsl, loadLayers, look, setLookCommit, watchLook, watchProgram } from './look/layer';
 import { effectUrl, installLookHotSwap, showEffects } from './look/hot';
-import { addedPasses } from './look/post';
+import { addedPasses, readAddedPasses } from './look/post';
 import { reloadState, saveReloadState, type SoundState, type TrainReload } from './dev/reloadState';
+import { setSectionCommit } from './dev/hotSection';
 
 // Effect layers resolve before anything is built; with no ?effect this fetches nothing.
 const effectNames = effectNamesFromQuery(window.location.search);
@@ -261,18 +262,16 @@ const CinematicGradeShader = new THREE.ShaderMaterial({
   fragmentShader: glsl(gradeLook.fragmentShader),
 });
 if (import.meta.hot) {
-  // Hot swap: new uniform values go on the live uniforms; new text recompiles this one program.
+  // Hot swap: new uniform values go on the live uniforms; new text is a new program, kept beside the old one.
   const readGrade = () => {
     const g = look('post.grade');
     return { uniforms: g.uniforms, fragmentShader: glsl(g.fragmentShader) };
   };
-  watchLook(readGrade, ({ uniforms, fragmentShader }) => {
+  watchProgram(readGrade, ({ uniforms, fragmentShader }) => {
     // A new wrapper each time, never `.value =` on the old one: the build spread the entry's own
     // uniform objects in, so a set would write into the effect.
     for (const [name, u] of Object.entries(uniforms)) CinematicGradeShader.uniforms[name] = { value: u.value };
     if (fragmentShader !== CinematicGradeShader.fragmentShader) {
-      // three keeps every program a material has used; dropping them keeps one grade program per edit.
-      CinematicGradeShader.dispose();
       CinematicGradeShader.fragmentShader = fragmentShader;
       CinematicGradeShader.needsUpdate = true;
     }
@@ -286,14 +285,14 @@ for (const p of added.beforeGrade) composer.addPass(p);
 composer.addPass(gradePass);
 for (const p of added.afterGrade) composer.addPass(p);
 if (import.meta.hot) {
-  // Hot swap: the added passes are built again and put back at their places around the grade.
-  const readAdded = () => Object.entries(look('post.added')).map(([name, p]) => ({ name, ...p, fragmentShader: glsl(p.fragmentShader) }));
-  watchLook(readAdded, () => {
-    for (const p of [...added.beforeGrade, ...added.afterGrade]) {
-      composer.removePass(p);
-      p.dispose();
-    }
-    added = addedPasses();
+  // Hot swap: the added passes of a stack are built once and kept (with their programs), so going
+  // back to a stack is only a pass change; they go back at their places around the grade.
+  const stacks = new Map<string, typeof added>([[JSON.stringify(readAddedPasses()), added]]);
+  watchProgram(readAddedPasses, (list) => {
+    for (const p of [...added.beforeGrade, ...added.afterGrade]) composer.removePass(p);
+    const key = JSON.stringify(list);
+    added = stacks.get(key) ?? addedPasses(list);
+    stacks.set(key, added);
     let at = composer.passes.indexOf(gradePass);
     for (const p of added.beforeGrade) composer.insertPass(p, at++);
     at = composer.passes.indexOf(gradePass) + 1;
@@ -317,27 +316,28 @@ const warmedPrograms = await warmProgramsAsync(
   (f) => setLoaderProgress(96 + f * 3, 'Warming optics & shadows…')
 );
 loadLog?.note(`warmed ${warmedPrograms} programs`);
-// Dev: a live look swap (an effect switch, a hot edit) holds the last frame on screen, applies the
-// whole new look at once, and compiles its programs with the load's warm path; the next frame draws
-// the new look whole, with no long block.
-let lookHold = false;
+// Dev: a live look swap (an effect switch, a hot edit). The prepare work and the new programs compile
+// while the old look stays on screen and moves (each material keeps its old program beside the new
+// one). Then every new program gets its first use in one task: a sync GL call waits for the GPU's
+// queued frames once, the rest are quick. No frame is held: a held frame only turns that wait into
+// a still picture (measured, docs/plan.md 12b). The whole new look goes on in the same task, and the
+// next frame draws it.
 if (import.meta.hot) {
-  setLookCommit(async (apply) => {
-    lookHold = true;
-    try {
-      // The frames in flight finish first, so the first use of a new program (a sync call) does
-      // not wait behind them.
-      await gpuDrained(renderer.getContext() as WebGL2RenderingContext);
-      apply();
-      await warmProgramsAsync(
-        renderer,
-        [...sceneWarmJobs(built.scene, built.camera, composer.readBuffer), ...passWarmJobs(composer, composer.readBuffer)],
-        createSliceYield(8, true),
-        true
-      );
-    } finally {
-      lookHold = false;
-    }
+  setLookCommit(async (swap) => {
+    const before = new Set(renderer.info.programs);
+    await swap.prepare();
+    const jobs = () => [...sceneWarmJobs(built.scene, built.camera, composer.readBuffer), ...passWarmJobs(composer, composer.readBuffer)];
+    if (swap.programs) await compileAhead(renderer, jobs, swap.rehearse, 8);
+    firstUse(renderer, renderer.info.programs!.filter((p) => !before.has(p)) as WarmProgram[]);
+    swap.apply();
+    // A program that compiles in the frames after the switch blocks them: an apply outside watchProgram changed it.
+    const known = new Set(renderer.info.programs);
+    void nextPaintFrame()
+      .then(nextPaintFrame)
+      .then(() => {
+        const late = renderer.info.programs?.filter((p) => !known.has(p)) ?? [];
+        if (late.length > 0) console.warn(`[look] ${late.length} programs compiled after the swap: ${late.map((p) => p.name).join(', ')} (a watchLook apply changed a program: use watchProgram)`);
+      });
   });
 }
 // Dev: after a full reload the scene takes back the saved view, night and train here, before the
@@ -427,6 +427,31 @@ if (isFirstPerson) {
   if (isCapture) {
     composer.render();
   }
+}
+
+// Dev: a section rebuilt from a save (dev/hotSection.ts) goes in like a look swap. Its new programs
+// compile and the walker's colliders are built again, in slices, while the old section draws. Then,
+// in one task, every new program gets its first use and the switch happens: the new root in the old
+// one's place, the section's users, the colliders, and the lists that the shadow and water passes
+// made from the scene at load (the static shadow draws again in the next frame).
+if (import.meta.hot && !isCapture) {
+  setSectionCommit(async (s) => {
+    const before = new Set(renderer.info.programs);
+    const job = { object: s.next, camera: built.camera, scene: built.scene, target: composer.readBuffer };
+    await compileAhead(renderer, () => [job], (fn) => fn(), 8);
+    const putColliders = await firstPerson?.stageColliders?.(built.scene.children.map((c) => (c === s.old ? s.next : c)));
+    firstUse(renderer, renderer.info.programs!.filter((p) => !before.has(p)) as WarmProgram[]);
+    s.apply();
+    putColliders?.();
+    hybridShadows.rescan?.();
+    renderPass.rescan?.();
+    // A program that compiles in the frames after the switch blocks them: the warm-up missed it.
+    const known = new Set(renderer.info.programs);
+    await nextPaintFrame();
+    await nextPaintFrame();
+    const late = renderer.info.programs?.filter((p) => !known.has(p)) ?? [];
+    if (late.length > 0) console.warn(`[section] ${late.length} programs compiled after the switch: ${late.map((p) => p.name).join(', ')}`);
+  });
 }
 
 if (!isCapture) {
@@ -996,7 +1021,6 @@ const liveSunDir = new THREE.Vector3();
 
 function animate(now: number) {
   requestAnimationFrame(animate);
-  if (import.meta.hot && lookHold) return;
   frame(now);
 }
 

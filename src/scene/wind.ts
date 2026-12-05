@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { glsl, look, watchLook } from '../look/layer';
+import { glsl, look, watchLook, watchProgram } from '../look/layer';
 import type { FoliageId, FoliageLook } from '../look/atlas/foliage';
 
 /**
@@ -323,7 +323,7 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
   // A filled slot is part of the key, so new slot text compiles new programs (the default key is unchanged).
   mat.customProgramCacheKey = () => (isStandard ? 'wind_std_v13' : 'wind_lambert_v13') + (colorSlot === '' ? '' : `|${colorSlot}`);
   if (import.meta.hot) {
-    watchLook(readSlot, (text) => {
+    watchProgram(readSlot, (text) => {
       colorSlot = text;
       mat.needsUpdate = true;
     });

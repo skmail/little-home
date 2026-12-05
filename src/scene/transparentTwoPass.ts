@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { onLookApply } from '../look/layer';
 
 /**
  * three.js draws a transparent DoubleSide material in two passes per object, back faces then front
@@ -57,5 +58,28 @@ export function splitTwoPassTransparent(
     mesh.add(frontMesh);
   }
   for (const front of backOf.keys()) front.side = THREE.FrontSide;
+  if (import.meta.hot) {
+    // A look swap changes the front material only: its back half follows it, values and shader
+    // hooks, and takes a new program when the front's version changed.
+    const seen = new Map([...backOf.keys()].map((f) => [f, f.version]));
+    onLookApply(() => {
+      for (const [front, back] of backOf) {
+        follow(front, back);
+        if (seen.get(front) !== front.version) back.needsUpdate = true;
+        seen.set(front, front.version);
+      }
+    });
+  }
   return targets.length;
+}
+
+// Material fields a back half keeps as its own.
+const OWN = new Set(['uuid', 'side', 'userData', 'version', '_listeners']);
+
+/** Dev: puts the front material's fields on its back half (shared objects: colours, maps, uniforms). */
+function follow(front: THREE.Material, back: THREE.Material): void {
+  const f = front as unknown as Record<string, unknown>;
+  const b = back as unknown as Record<string, unknown>;
+  for (const k of Object.keys(f)) if (!OWN.has(k)) b[k] = f[k];
+  back.customProgramCacheKey = front.customProgramCacheKey;
 }
