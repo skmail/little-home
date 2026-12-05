@@ -1,10 +1,11 @@
 // Places in the scenes, each naming the material it uses. An effect can point one place at a
 // different material without touching the material itself.
 import { area } from '../layer';
-import type { MetalId } from './metal';
+import type { MatteId } from './matte';
+import type { LambertMetalId, MetalId } from './metal';
 import type { RoofId } from './roof';
 import type { StoneId } from './stone';
-import type { WoodId } from './wood';
+import type { LambertWoodId, WoodId } from './wood';
 
 export interface Use<M extends string> {
   material: M;
@@ -53,8 +54,6 @@ export const standardUses = area<Use<WoodId | MetalId>>()({
   'rocket.deck': { material: 'metal.rustedSheet' }, // decking, thruster skirt, stack, canopy
   'rocket.hardware': { material: 'metal.agedBronze' }, // bezels, levers, rivets, hatch wheel
   'rocket.bollard': { material: 'metal.brownIron' }, // bollards
-  'signalTower.iron': { material: 'metal.castIron' }, // signal tower ironwork
-  'signalTower.brass': { material: 'metal.polishedBrass' }, // signal tower brass
   'trackProps.metal': { material: 'metal.tinted' }, // batched railway prop metal
   'modern.steel': { material: 'metal.anodizedSteel' }, // fascia, door tracks, mullions, coping
   'modern.brass': { material: 'metal.champagneBrass' }, // door pulls, entry hardware
@@ -65,3 +64,60 @@ export const standardUses = area<Use<WoodId | MetalId>>()({
 });
 
 export type StandardUseId = keyof typeof standardUses;
+
+/** Places built with a plain Lambert material (matte wood and metal, tinted batches). */
+export const lambertUses = area<Use<LambertWoodId | LambertMetalId | MatteId>>()({
+  'trestle.timber': { material: 'wood.silverTimber' }, // timber trestle struts, the trackside fence
+  'trestle.iron': { material: 'metal.darkCastIron' }, // deck diaphragms, pier iron, bearing shoes
+  'viaduct.lattice': { material: 'metal.latticeSteel' }, // lattice viaduct towers
+  'track.girder': { material: 'metal.girderSteel' }, // swept deck girders and guard timbers
+  'track.sleeper': { material: 'metal.pressedSteel' }, // sleepers
+  'track.tieHardware': { material: 'metal.rustyIron' }, // tie plates, spikes, bolts
+  'signalTower.shingle': { material: 'wood.silverShingle' }, // signal tower roof courses
+  'trackProps.wood': { material: 'wood.tintedSilverTimber' }, // batched railway prop wood
+  'trackProps.matte': { material: 'matte.tinted' }, // batched railway prop paint
+  'train.wood': { material: 'wood.tintedCoach' }, // cab, coach and boxcar wood
+  'train.matte': { material: 'matte.tinted' }, // velvet, curtains, coal
+});
+
+export type LambertUseId = keyof typeof lambertUses;
+
+/**
+ * A part merged into a shared batched material: `batch` is that material's use, and `tint` the
+ * vertex colour that tells the part apart inside it.
+ */
+export interface Tint<B extends StandardUseId | LambertUseId> {
+  batch: B;
+  tint: number;
+}
+
+/** Parts of the steam train (MaterialBatcher). */
+export const trainTints = area<Tint<'train.metal' | 'train.brightMetal' | 'train.wood' | 'train.matte'>>()({
+  'train.boiler': { batch: 'train.metal', tint: 0xa69c90 }, // boiler iron
+  'train.smokebox': { batch: 'train.metal', tint: 0x5c5752 }, // smokebox and dark iron fittings
+  'train.tender': { batch: 'train.metal', tint: 0x9a9280 }, // tender metal
+  'train.crimsonBeam': { batch: 'train.metal', tint: 0xe64c3a }, // crimson beams
+  'train.brass': { batch: 'train.brightMetal', tint: 0xdcb464 }, // brass fittings, whistle
+  'train.copperPipe': { batch: 'train.brightMetal', tint: 0xbe7042 }, // sand, feed and air pipes
+  'train.steelRod': { batch: 'train.brightMetal', tint: 0xd0ccc4 }, // rods, rollers, latches
+  'train.cabWood': { batch: 'train.wood', tint: 0xc89a72 }, // cab walls and roof boards
+  'train.boxcarWood': { batch: 'train.wood', tint: 0xbc8862 }, // boxcar body
+  'train.coachWood': { batch: 'train.wood', tint: 0xc8966c }, // coach side and end walls
+  'train.darkTrim': { batch: 'train.wood', tint: 0x5e3e28 }, // dark trim, arch hoods
+  'train.interiorWood': { batch: 'train.wood', tint: 0xa47a50 }, // interior wood
+  'train.seatVelvet': { batch: 'train.matte', tint: 0x762622 }, // seats
+  'train.curtain': { batch: 'train.matte', tint: 0xd8c39b }, // curtains
+  'train.coal': { batch: 'train.matte', tint: 0x18181b }, // coal in the tender
+});
+
+/** Railway props (signal towers, semaphore, hay pallet). Frame, cabin and trim: three tones that separate from the brown train. */
+export const trackPropTints = area<Tint<'trackProps.wood' | 'trackProps.metal' | 'trackProps.matte'>>()({
+  'signalTower.timber': { batch: 'trackProps.wood', tint: 0x9a9890 }, // posts, bracing, the hay pallet
+  'signalTower.cabin': { batch: 'trackProps.wood', tint: 0xe6e3da }, // painted cabin boards
+  'signalTower.trim': { batch: 'trackProps.wood', tint: 0x3a5444 }, // railway-green trim, ladders, rafters
+  'signalTower.iron': { batch: 'trackProps.metal', tint: 0x33302d }, // ironwork, the semaphore mast
+  'signalTower.brass': { batch: 'trackProps.metal', tint: 0xd4a652 }, // brass fittings, the semaphore fin
+  'signalTower.lever': { batch: 'trackProps.matte', tint: 0x9b2c20 }, // red levers
+});
+
+export type TintUseId = keyof typeof trainTints | keyof typeof trackPropTints;

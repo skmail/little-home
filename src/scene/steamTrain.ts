@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { standardMaterial } from '../look/material';
+import { lambertMaterial, standardMaterial, tinted, watchTints, type Tinted } from '../look/material';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 
 import { RAIL_TOP_OFFSET, TRACK_DECK, TRACK_GAUGE, type TrainTrackSystem } from './trainTrack';
@@ -35,7 +35,7 @@ interface BrushedPBRSet {
 // PER-MATERIAL GEOMETRY BATCHER (Ultra-high detail at minimal draw calls!)
 // =========================================================================
 class MaterialBatcher {
-  static redirects: Map<THREE.Material, { target: THREE.Material; color: THREE.Color }> | null = null;
+  static redirects: Map<THREE.Material, Tinted> | null = null;
   private buckets = new Map<THREE.Material, THREE.BufferGeometry[]>();
   private tmpMat = new THREE.Matrix4();
   private tmpQuat = new THREE.Quaternion();
@@ -81,6 +81,7 @@ class MaterialBatcher {
         cols[i3 + 2] = b;
       }
       g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+      if (import.meta.hot) g.userData.tint = redir.use;
     }
     this.tmpPos.set(pos[0], pos[1], pos[2]);
     this.tmpEuler.set(rot[0], rot[1], rot[2]);
@@ -106,6 +107,7 @@ class MaterialBatcher {
     for (const [mat, geos] of this.buckets.entries()) {
       if (geos.length === 0) continue;
       const merged = mergeIndexed(geos, false);
+      if (import.meta.hot && merged) watchTints(merged, geos);
       for (const g of geos) g.dispose();
       if (!merged) continue;
       track(merged);
@@ -131,6 +133,7 @@ class MaterialBatcher {
     for (const [mat, geos] of this.buckets.entries()) {
       if (geos.length === 0) continue;
       const merged = mergeIndexed(geos, false);
+      if (import.meta.hot && merged) watchTints(merged, geos);
       for (const g of geos) g.dispose();
       if (!merged) continue;
       track(merged);
@@ -1550,16 +1553,9 @@ export function* buildSteamTrain(
   const trainBrightMetalMat = track(standardMaterial('train.brightMetal', { roughnessMap: brassPBR.roughnessMap }));
 
   // Matte/satin hand-brushed Victorian coach/cab/boxcar wood uses MeshLambertMaterial (keeps full wood grain map, zero IBL/GGX/3-tap bump overhead!)
-  const trainWoodMat = track(new THREE.MeshLambertMaterial({
-    color: 0xffffff,
-    vertexColors: true,
-    map: coachWoodPBR.map,
-  }));
+  const trainWoodMat = track(lambertMaterial('train.wood', { map: coachWoodPBR.map }));
 
-  const trainMatteMat = track(new THREE.MeshLambertMaterial({
-    color: 0xffffff,
-    vertexColors: true,
-  }));
+  const trainMatteMat = track(lambertMaterial('train.matte'));
 
   // Tag materials (keys into MaterialBatcher.redirects — never drawn directly!)
   const boilerIronMat = track(new THREE.MeshBasicMaterial());
@@ -1578,22 +1574,28 @@ export function* buildSteamTrain(
   const seatVelvetMat = track(new THREE.MeshBasicMaterial());
   const curtainMat = track(new THREE.MeshBasicMaterial());
 
-  MaterialBatcher.redirects = new Map<THREE.Material, { target: THREE.Material; color: THREE.Color }>([
-    [boilerIronMat,   { target: trainMetalMat,       color: new THREE.Color(0xa69c90) }],
-    [smokeboxMat,     { target: trainMetalMat,       color: new THREE.Color(0x5c5752) }],
-    [tenderMetalMat,  { target: trainMetalMat,       color: new THREE.Color(0x9a9280) }],
-    [crimsonBeamMat,  { target: trainMetalMat,       color: new THREE.Color(0xe64c3a) }],
-    [brassMat,        { target: trainBrightMetalMat, color: new THREE.Color(0xdcb464) }],
-    [copperPipeMat,   { target: trainBrightMetalMat, color: new THREE.Color(0xbe7042) }],
-    [steelRodMat,     { target: trainBrightMetalMat, color: new THREE.Color(0xd0ccc4) }],
-    [cabWoodMat,      { target: trainWoodMat,        color: new THREE.Color(0xc89a72) }],
-    [boxcarWoodMat,   { target: trainWoodMat,        color: new THREE.Color(0xbc8862) }],
-    [coachWoodMat,    { target: trainWoodMat,        color: new THREE.Color(0xc8966c) }],
-    [darkTrimWoodMat, { target: trainWoodMat,        color: new THREE.Color(0x5e3e28) }],
-    [interiorWoodMat, { target: trainWoodMat,        color: new THREE.Color(0xa47a50) }],
-    [seatVelvetMat,   { target: trainMatteMat,       color: new THREE.Color(0x762622) }],
-    [curtainMat,      { target: trainMatteMat,       color: new THREE.Color(0xd8c39b) }],
-    [coalMat,         { target: trainMatteMat,       color: new THREE.Color(0x18181b) }],
+  const batches = {
+    'train.metal': trainMetalMat,
+    'train.brightMetal': trainBrightMetalMat,
+    'train.wood': trainWoodMat,
+    'train.matte': trainMatteMat,
+  };
+  MaterialBatcher.redirects = new Map<THREE.Material, Tinted>([
+    [boilerIronMat,   tinted('train.boiler', batches)],
+    [smokeboxMat,     tinted('train.smokebox', batches)],
+    [tenderMetalMat,  tinted('train.tender', batches)],
+    [crimsonBeamMat,  tinted('train.crimsonBeam', batches)],
+    [brassMat,        tinted('train.brass', batches)],
+    [copperPipeMat,   tinted('train.copperPipe', batches)],
+    [steelRodMat,     tinted('train.steelRod', batches)],
+    [cabWoodMat,      tinted('train.cabWood', batches)],
+    [boxcarWoodMat,   tinted('train.boxcarWood', batches)],
+    [coachWoodMat,    tinted('train.coachWood', batches)],
+    [darkTrimWoodMat, tinted('train.darkTrim', batches)],
+    [interiorWoodMat, tinted('train.interiorWood', batches)],
+    [seatVelvetMat,   tinted('train.seatVelvet', batches)],
+    [curtainMat,      tinted('train.curtain', batches)],
+    [coalMat,         tinted('train.coal', batches)],
   ]);
 
   // Matte brushed tarred-canvas roof stays its own textured MeshLambertMaterial

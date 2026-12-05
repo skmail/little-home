@@ -5,7 +5,7 @@ import { getRiverSample, getTerrainHeight } from './terrain';
 import { mulberry32 } from './noise';
 import type { ProceduralTextureSet } from './textures';
 import { mergeIndexed, mergePart } from './mergeParts';
-import { standardMaterial, triplanarMaterial } from '../look/material';
+import { lambertMaterial, standardMaterial, tinted, triplanarMaterial, watchTints, type Tinted } from '../look/material';
 
 export interface PortalFrame {
   pos: THREE.Vector3;
@@ -589,23 +589,6 @@ function ageIronLatticeMaterial(mat: THREE.MeshLambertMaterial, isDarkCast = fal
   };
 }
 
-/**
- * Silvered timber: the shared wood map is warm brown, and a tint can only darken that brown. This
- * pulls the map sample toward its own grey and scales it back up, so the material colour sets the
- * hue while the grain, seams and stains stay. `sat` keeps that much of the map's own colour.
- */
-function silverTimber(mat: THREE.MeshLambertMaterial, sat: number, gain: number): void {
-  mat.customProgramCacheKey = () => `silverTimber${sat}_${gain}`;
-  mat.onBeforeCompile = (shader) => {
-    shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', `
-      #ifdef USE_MAP
-        vec4 sampledDiffuseColor = texture2D(map, vMapUv);
-        float timberLum = dot(sampledDiffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722));
-        diffuseColor.rgb *= mix(vec3(timberLum), sampledDiffuseColor.rgb, ${sat.toFixed(3)}) * ${gain.toFixed(3)};
-      #endif`);
-  };
-}
-
 const GIRDER_UV_SCALE = 0.35;
 
 /**
@@ -780,29 +763,20 @@ export function* buildTrainTrack(
   const railSteelMat = track(new THREE.MeshLambertMaterial());
   ageRailMaterial(railSteelMat);
 
-  const tiePlateIronMat = track(new THREE.MeshLambertMaterial({
-    color: 0x3b3835,
-  }));
+  const tiePlateIronMat = track(lambertMaterial('trestle.iron'));
   ageIronLatticeMaterial(tiePlateIronMat, true);
 
-  // A mid weathered tone between the dark steel and the pale stone, so each part of the track reads.
-  const girderMat = track(new THREE.MeshLambertMaterial({ color: 0x6a655c }));
+  const girderMat = track(lambertMaterial('track.girder'));
   brushedFlat(girderMat, GIRDER_UV_SCALE);
 
   // Matte pressed-steel sleepers; the shader paints the steel, the instance colour shades each tie.
-  const sleeperMat = track(new THREE.MeshLambertMaterial({ color: 0xffffff }));
+  const sleeperMat = track(lambertMaterial('track.sleeper'));
   ageSleeperMaterial(sleeperMat, TRACK_GAUGE * 0.5, 0.268); // rails, guard-timber bolts
 
-  const ironLatticeMat = track(new THREE.MeshLambertMaterial({
-    color: 0x9c8b78,
-  }));
+  const ironLatticeMat = track(lambertMaterial('viaduct.lattice'));
   ageIronLatticeMaterial(ironLatticeMat, false);
 
-  const timberTrestleMat = track(new THREE.MeshLambertMaterial({
-    color: 0x7f7d76,
-    map: textures.woodColor,
-  }));
-  silverTimber(timberTrestleMat, 0.25, 2.4);
+  const timberTrestleMat = track(lambertMaterial('trestle.timber', { map: textures.woodColor }));
 
   const pierStoneMat = track(triplanarMaterial('trestle.pier', textures));
 
@@ -970,8 +944,7 @@ export function* buildTrainTrack(
   const tieHardwareGeo = track(mergeIndexed(plateGeoParts, false)!);
   for (const g of plateGeoParts) g.dispose();
 
-  // Weathered rusty iron, lighter than the girder iron so the small parts read as metal, not holes.
-  const tieHardwareMat = track(new THREE.MeshLambertMaterial({ color: 0x5a4636 }));
+  const tieHardwareMat = track(lambertMaterial('track.tieHardware'));
   const tieHardwareInst = new THREE.InstancedMesh(tieHardwareGeo, tieHardwareMat, totalTies);
   tieHardwareInst.name = 'railwayTiePlatesAndSpikes';
   tieHardwareInst.castShadow = false; // 1cm spikes/plates seated flush on sleepers don't cast visible exterior shadows
@@ -1612,61 +1585,29 @@ export function* buildTrainTrack(
     envMapIntensity: 1.35,
   }));
 
-  const towerTimberMat = track(new THREE.MeshLambertMaterial({
-    color: 0x866244,
-    map: textures.woodColor,
-    bumpMap: textures.woodBump,
-    bumpScale: 0.032,
-  }));
+  const towerShingleMat = track(lambertMaterial('signalTower.shingle', { map: textures.roofColor, bumpMap: textures.roofBump }));
 
-  // Painted cabin boards: only a key; the prop batcher paints them through the wood map.
-  const towerPaintMat = track(new THREE.MeshLambertMaterial());
-
-  const towerTrimMat = track(new THREE.MeshLambertMaterial({
-    color: 0x3a5444,
-    map: textures.beamWoodColor,
-    bumpMap: textures.beamWoodBump,
-    bumpScale: 0.028,
-  }));
-
-  const towerShingleMat = track(new THREE.MeshLambertMaterial({
-    color: 0x5f646b,
-    map: textures.roofColor,
-    bumpMap: textures.roofBump,
-    bumpScale: 0.042,
-  }));
-  silverTimber(towerShingleMat, 0.35, 2.0);
-
-  const towerIronMat = track(standardMaterial('signalTower.iron'));
-
-  const towerBrassMat = track(standardMaterial('signalTower.brass'));
-
-  const towerLeverRedMat = track(new THREE.MeshStandardMaterial({
-    color: 0x9b2c20,
-    roughness: 0.55,
-    metalness: 0.18,
-  }));
+  // Tag materials (keys into propMatRedirects, never drawn): each is a tint use of a shared batch.
+  const towerTimberMat = track(new THREE.MeshBasicMaterial());
+  const towerPaintMat = track(new THREE.MeshBasicMaterial());
+  const towerTrimMat = track(new THREE.MeshBasicMaterial());
+  const towerIronMat = track(new THREE.MeshBasicMaterial());
+  const towerBrassMat = track(new THREE.MeshBasicMaterial());
+  const towerLeverRedMat = track(new THREE.MeshBasicMaterial());
 
   // Consolidate railway prop matte/wood/metal materials via vertex colors inside sharedPropsBatch (-8 draw calls!)
-  const propWoodUnifiedMat = track(new THREE.MeshLambertMaterial({
-    color: 0xffffff,
-    vertexColors: true,
-    map: textures.woodColor,
-  }));
-  silverTimber(propWoodUnifiedMat, 0.2, 2.4);
-  const propMetalUnifiedMat = track(standardMaterial('trackProps.metal'));
-  const propPlainMatteMat = track(new THREE.MeshLambertMaterial({
-    color: 0xffffff,
-    vertexColors: true,
-  }));
-  const propMatRedirects = new Map<THREE.Material, { target: THREE.Material; color: THREE.Color }>([
-    // Weathered frame, cream cabin, railway-green trim: three tones that separate from the brown train.
-    [towerTimberMat,   { target: propWoodUnifiedMat,  color: new THREE.Color(0x9a9890) }],
-    [towerPaintMat,    { target: propWoodUnifiedMat,  color: new THREE.Color(0xe6e3da) }],
-    [towerTrimMat,     { target: propWoodUnifiedMat,  color: new THREE.Color(0x3a5444) }],
-    [towerIronMat,     { target: propMetalUnifiedMat, color: new THREE.Color(0x33302d) }],
-    [towerBrassMat,    { target: propMetalUnifiedMat, color: new THREE.Color(0xd4a652) }],
-    [towerLeverRedMat, { target: propPlainMatteMat,   color: new THREE.Color(0x9b2c20) }],
+  const propBatches = {
+    'trackProps.wood': track(lambertMaterial('trackProps.wood', { map: textures.woodColor })),
+    'trackProps.metal': track(standardMaterial('trackProps.metal')),
+    'trackProps.matte': track(lambertMaterial('trackProps.matte')),
+  };
+  const propMatRedirects = new Map<THREE.Material, Tinted>([
+    [towerTimberMat,   tinted('signalTower.timber', propBatches)],
+    [towerPaintMat,    tinted('signalTower.cabin', propBatches)],
+    [towerTrimMat,     tinted('signalTower.trim', propBatches)],
+    [towerIronMat,     tinted('signalTower.iron', propBatches)],
+    [towerBrassMat,    tinted('signalTower.brass', propBatches)],
+    [towerLeverRedMat, tinted('signalTower.lever', propBatches)],
   ]);
 
   // Helper: shared world-space per-material geometry batcher across semaphore, all 3 watchtowers & hay bales
@@ -1709,6 +1650,7 @@ export function* buildTrainTrack(
         if (k !== 'position' && k !== 'normal' && k !== 'uv') g.deleteAttribute(k);
       }
       if (redir) stampColor(g, redir.color);
+      if (import.meta.hot && redir) g.userData.tint = redir.use;
       const m = new THREE.Matrix4().compose(
         new THREE.Vector3(...pos),
         new THREE.Quaternion().setFromEuler(new THREE.Euler(...rot)),
@@ -1742,6 +1684,7 @@ export function* buildTrainTrack(
         if (k !== 'position' && k !== 'normal' && k !== 'uv') g.deleteAttribute(k);
       }
       if (redir) stampColor(g, redir.color);
+      if (import.meta.hot && redir) g.userData.tint = redir.use;
       const m = new THREE.Matrix4().compose(mid, q, new THREE.Vector3(thickX, len, thickZ));
       if (hasFrame) m.premultiply(frameMat);
       g.applyMatrix4(m);
@@ -1753,6 +1696,7 @@ export function* buildTrainTrack(
       for (const [mat, geos] of buckets.entries()) {
         if (!geos.length) continue;
         const merged = mergeIndexed(geos, false);
+        if (import.meta.hot && merged) watchTints(merged, geos);
         for (const g of geos) g.dispose();
         if (!merged) continue;
         track(merged);

@@ -62,3 +62,20 @@ export interface StandardMaterial {
   emissive?: number;
   emissiveIntensity?: number;
 }
+
+/**
+ * A plain MeshLambertMaterial (matte wood and metal, tinted batches). Maps come from the place's
+ * call. A place may add its own shader after the build (rust, brushed steel); an entry with
+ * `silver` sets the silvered-timber shader itself.
+ */
+export interface LambertMaterial {
+  color: number;
+  vertexColors?: boolean;
+  bumpScale?: number;
+  /**
+   * Silvered timber: the map sample is pulled toward its own grey and scaled by `gain`, so the
+   * colour sets the hue while the grain stays. `sat` keeps that much of the map's own colour.
+   * One program per (sat, gain) pair.
+   */
+  silver?: { sat: number; gain: number };
+}

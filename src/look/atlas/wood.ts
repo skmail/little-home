@@ -1,7 +1,7 @@
 // Wood materials, named by what they are (see uses for where they sit). The grain maps come
 // from the place's call; the entry holds the values.
 import { area } from '../layer';
-import type { StandardMaterial } from './surface';
+import type { LambertMaterial, StandardMaterial } from './surface';
 
 export const wood = area<StandardMaterial>()({
   // Weathered antique oak timber (forged timber-beam set): beams, frames, doors, the wheel.
@@ -20,3 +20,17 @@ export const wood = area<StandardMaterial>()({
 });
 
 export type WoodId = keyof typeof wood;
+
+// Matte (Lambert) wood: the railway timber and the train's coachwork.
+export const lambertWood = area<LambertMaterial>()({
+  // Grey silvered timber (shared wood map): trestle struts, fence rails.
+  'wood.silverTimber': { color: 0x7f7d76, silver: { sat: 0.25, gain: 2.4 } },
+  // Silvered cedar shingles (roof map), a slate-blue grey.
+  'wood.silverShingle': { color: 0x5f646b, bumpScale: 0.042, silver: { sat: 0.35, gain: 2.0 } },
+  // White base for silvered timber tinted by vertex colours: batched railway prop wood.
+  'wood.tintedSilverTimber': { color: 0xffffff, vertexColors: true, silver: { sat: 0.2, gain: 2.4 } },
+  // White base for hand-brushed coachwork tinted by vertex colours (coach wood map): batched train wood.
+  'wood.tintedCoach': { color: 0xffffff, vertexColors: true },
+});
+
+export type LambertWoodId = keyof typeof lambertWood;

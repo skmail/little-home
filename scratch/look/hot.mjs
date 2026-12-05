@@ -53,10 +53,14 @@ const nextSwap = async (since, ms = 30000) => {
   throw new Error(`no [look] line within 30 s; page log since: ${logs.slice(since).map((l) => l.text.slice(0, 160)).join(' || ')}; server: ${serverLog.slice(-600)}`);
 };
 
+// The tints the tint case looks for in the batched vertex colours, as linear RGB (three's working space).
+const lin = (hex) => [16, 8, 0].map((sh) => ((hex >> sh) & 255) / 255).map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+const TINTS = [0x18181b, 0x80181b].map(lin);
+
 // Live state: programs (three's ids grow with each compile), the grade uniform as the GPU holds
 // it, and the river stone materials as the renderer binds them.
 const state = (page) =>
-  page.evaluate(() => {
+  page.evaluate((tints) => {
     const r = window.__RENDERER__;
     const gl = r.getContext();
     const progs = r.info.programs;
@@ -83,8 +87,23 @@ const state = (page) =>
       const fs = p.currentProgram && gl.getAttachedShaders(p.currentProgram.program).find((x) => gl.getShaderParameter(x, gl.SHADER_TYPE) === gl.FRAGMENT_SHADER);
       return { microGrain: p.uniforms?.uMicroGrain?.value, damp: fs && /dampBase \* ([\d.]+)\)/.exec(gl.getShaderSource(fs))?.[1] };
     });
-    return { maxProgramId: Math.max(...progs.map((p) => p.id)), programs: progs.length, graniteCool: loc ? gl.getUniform(grade.program, loc) : null, stones, standards, roofs };
-  });
+    // Lambert materials (matte wood and metal) by colour, and the vertices of batched meshes that
+    // hold each probe tint.
+    const lamberts = new Set();
+    const tinted = tints.map(() => 0);
+    window.__SCENE__.traverse((o) => {
+      if (o.material?.isMeshLambertMaterial) lamberts.add(o.material);
+      const c = o.geometry?.attributes?.color;
+      if (!c || !o.material?.vertexColors) return;
+      for (let i = 0; i < c.count; i++) {
+        tints.forEach((t, k) => {
+          if (Math.abs(c.getX(i) - t[0]) < 1e-4 && Math.abs(c.getY(i) - t[1]) < 1e-4 && Math.abs(c.getZ(i) - t[2]) < 1e-4) tinted[k]++;
+        });
+      }
+    });
+    const lambertColors = [...lamberts].map((m) => m.color.getHexString());
+    return { maxProgramId: Math.max(...progs.map((p) => p.id)), programs: progs.length, graniteCool: loc ? gl.getUniform(grade.program, loc) : null, stones, standards, roofs, lambertColors, tinted };
+  }, TINTS);
 
 async function openPage(query) {
   const page = await (await browser.newContext({ viewport: VIEW })).newPage();
@@ -157,6 +176,17 @@ try {
   await hotCase(plain, 'surface GLSL (surface.roof dampWeight 0.18 -> 0.3)', 'atlas/surface.ts', 'dampWeight: 0.18', 'dampWeight: 0.3', (b, a, c, s) =>
     s.includes('surface.roof (2 rebuilt)') && c >= 1 && b.roofs.every((x) => x.damp === '0.18') && a.roofs.every((x) => x.damp === '0.3') ? true : `compiled ${c}, ${JSON.stringify(b.roofs)} -> ${JSON.stringify(a.roofs)}`);
   await plain.context().close();
+
+  // Step 5b, in the train scene: a Lambert wood value (trestle struts and the fence share one
+  // material), and a use tint, which repaints the coal's vertices in the merged train batch.
+  const train = await openPage('&scene=train');
+  await hotCase(train, 'atlas Lambert wood value (wood.silverTimber color 0x7f7d76 -> 0x8f7d76)', 'atlas/wood.ts', "'wood.silverTimber': { color: 0x7f7d76", "'wood.silverTimber': { color: 0x8f7d76", (b, a, c, s) =>
+    s.includes('wood.silverTimber (1 rebuilt)') && c === 0 && n(b.lambertColors, '8f7d76') === 0 && n(a.lambertColors, '8f7d76') === 1 && n(a.lambertColors, '7f7d76') === n(b.lambertColors, '7f7d76') - 1
+      ? true : `compiled ${c}, 7f7d76 ${n(b.lambertColors, '7f7d76')} -> ${n(a.lambertColors, '7f7d76')}, 8f7d76 -> ${n(a.lambertColors, '8f7d76')}`);
+  await hotCase(train, 'use tint (train.coal 0x18181b -> 0x80181b)', 'atlas/uses.ts', "'train.coal': { batch: 'train.matte', tint: 0x18181b }", "'train.coal': { batch: 'train.matte', tint: 0x80181b }", (b, a, c, s) =>
+    /train\.coal \(\d+ rebuilt\)/.test(s) && c === 0 && b.tinted[0] > 0 && b.tinted[1] === 0 && a.tinted[0] === 0 && a.tinted[1] === b.tinted[0]
+      ? true : `compiled ${c}, vertices old/new tint ${b.tinted} -> ${a.tinted}`);
+  await train.context().close();
 } finally {
   restore();
   await browser.close();
@@ -166,5 +196,5 @@ try {
 for (const r of results) console.log(`${r.ok ? 'PASS' : 'FAIL'} ${r.name}${r.swap ? ` | ${r.swap} in ${r.swapMs} ms, ${r.compiled} compiled | back: ${r.back}` : ''}${r.why ? ` | ${r.why}` : ''}`);
 const errors = logs.filter((l) => /PAGEERROR|\[hmr\] Failed|\[look\] no hot swap/.test(l.text));
 for (const e of errors) console.log(`LOG ${e.text.slice(0, 200)}`);
-console.log(`page loads: ${navs} (expected 2: one per page)`);
-process.exit(results.every((r) => r.ok) && navs === 2 && errors.length === 0 ? 0 : 1);
+console.log(`page loads: ${navs} (expected 3: one per page)`);
+process.exit(results.every((r) => r.ok) && navs === 3 && errors.length === 0 ? 0 : 1);

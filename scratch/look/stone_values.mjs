@@ -1,7 +1,8 @@
 // Proves two dists give every material the same values. Triplanar materials (stone, roofs): material
 // parameters and the uniforms the renderer binds (program sources alone do not hold uniform values).
-// Every other MeshStandardMaterial / MeshPhysicalMaterial (wood, metal and the rest): its look
-// parameters and its maps. Textures are compared by size and content hash. Lists what differs.
+// Every other MeshStandardMaterial / MeshPhysicalMaterial (wood, metal and the rest) and every
+// MeshLambertMaterial: its look parameters, its maps and its program key. Textures are compared by
+// size and content hash. Batched meshes: a hash of their vertex colours (the tints). Lists what differs.
 // Use: node scratch/look/stone_values.mjs <distA> <distB> [case,case] [--ignore=key,key]
 // --ignore drops keys from the comparison: for a uniform a change removed on purpose (say which).
 import path from 'node:path';
@@ -27,10 +28,19 @@ const values = async (browser, dist, name) => {
       v?.isTexture ? hash(v) : v?.isVector2 || v?.isVector3 || v?.isColor ? v.toArray().map((n) => +n.toFixed(6)) : typeof v === 'number' ? +v.toFixed(6) : v;
     const mats = new Set();
     const others = new Set();
+    const lamberts = new Set();
+    const vcols = [];
     window.__SCENE__.traverse((o) => {
       for (const m of [o.material].flat()) {
         if (m?.customProgramCacheKey?.().startsWith('triplanar_v6_')) mats.add(m);
         else if (m?.isMeshStandardMaterial) others.add(m);
+        else if (m?.isMeshLambertMaterial) lamberts.add(m);
+      }
+      const c = o.geometry?.attributes?.color;
+      if (c && o.material?.vertexColors) {
+        let x = 2166136261;
+        for (let i = 0; i < c.array.length; i++) x = Math.imul(x ^ Math.round(c.array[i] * 1e5), 16777619);
+        vcols.push(`vcolors ${o.material.type} ${o.name || '-'} ${c.count}:${(x >>> 0).toString(16)}`);
       }
     });
     const STD = ['type', 'name', 'color', 'roughness', 'metalness', 'envMapIntensity', 'vertexColors', 'flatShading', 'normalScale',
@@ -40,7 +50,13 @@ const values = async (browser, dist, name) => {
       `standard ${STD.filter((k) => m[k] !== undefined && m[k] !== null).map((k) => `${k}=${JSON.stringify(val(m[k]))}`).join(' ')}` +
       ` key=${m.customProgramCacheKey()}`.slice(0, 200)
     );
-    return std.concat([...mats].map((m) => {
+    const LAM = ['type', 'name', 'color', 'vertexColors', 'flatShading', 'bumpScale', 'emissive', 'emissiveIntensity', 'transparent',
+      'opacity', 'side', 'alphaTest', 'depthWrite', 'map', 'bumpMap', 'normalMap', 'emissiveMap', 'alphaMap', 'aoMap'];
+    const lam = [...lamberts].map((m) =>
+      `lambert ${LAM.filter((k) => m[k] !== undefined && m[k] !== null).map((k) => `${k}=${JSON.stringify(val(m[k]))}`).join(' ')}` +
+      ` key=${m.customProgramCacheKey()}`.slice(0, 200)
+    );
+    return std.concat(lam, vcols, [...mats].map((m) => {
       const u = r.properties.get(m).uniforms ?? {};
       const tri = Object.keys(u)
         .filter((k) => /^u(Tri|Top|Moss|Wet|Micro|Stone|Masonry|Ground|Pbr|Joint)/.test(k))
@@ -62,7 +78,7 @@ try {
     const onlyA = va.filter((k) => !vb.includes(k));
     const onlyB = vb.filter((k) => !va.includes(k));
     same &&= onlyA.length === 0 && onlyB.length === 0;
-    const count = (l) => `${l.filter((k) => k.startsWith('triplanar')).length} triplanar + ${l.filter((k) => k.startsWith('standard')).length} standard`;
+    const count = (l) => ['triplanar', 'standard', 'lambert', 'vcolors'].map((t) => `${l.filter((k) => k.startsWith(t)).length} ${t}`).join(' + ');
     console.log(`${name}: A ${count(va)}, B ${count(vb)}; differ: ${onlyA.length + onlyB.length}`);
     // A pair with the same keys in the same order prints only its differing values.
     const keysOf = (l) => l.split(' ').map((t) => t.split('=')[0]).join(' ');

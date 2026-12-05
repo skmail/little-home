@@ -1,14 +1,12 @@
 // Metal materials, named by what they are (see uses for where they sit). Maps, where a metal has
 // them, come from the place's call; the entry holds the values.
 import { area } from '../layer';
-import type { StandardMaterial } from './surface';
+import type { LambertMaterial, StandardMaterial } from './surface';
 
 export const metal = area<StandardMaterial>()({
   // --- Irons and steels ---
   // Near-black wrought iron: rods, hoops, straps.
   'metal.blackIron': { color: 0x222325, roughness: 0.45, metalness: 0.78 },
-  // Dark cast iron, a little rough.
-  'metal.castIron': { color: 0x33302d, roughness: 0.56, metalness: 0.68, envMapIntensity: 0.72 },
   // Dark iron, rougher still.
   'metal.darkIron': { color: 0x26211d, roughness: 0.55, metalness: 0.75 },
   // Brown aged iron, half matte.
@@ -30,7 +28,6 @@ export const metal = area<StandardMaterial>()({
   'metal.brass': { color: 0xd4a44a, roughness: 0.26, metalness: 0.86 },
   // The same brass, a little duller.
   'metal.dullBrass': { extends: 'metal.brass', color: 0xc99a44 },
-  'metal.polishedBrass': { color: 0xd4a652, roughness: 0.30, metalness: 0.86, envMapIntensity: 1.10 },
   // Pale satin champagne brass.
   'metal.champagneBrass': { color: 0xcab082, roughness: 0.28, metalness: 0.86, envMapIntensity: 1.1 },
   'metal.bellBronze': { color: 0xd4a44c, roughness: 0.30, metalness: 0.86 },
@@ -39,3 +36,20 @@ export const metal = area<StandardMaterial>()({
 });
 
 export type MetalId = keyof typeof metal;
+
+// Matte (Lambert) railway metal. The places add their own ageing shaders (rust, brush strokes, the
+// sleeper stains), which multiply or replace this colour.
+export const lambertMetal = area<LambertMaterial>()({
+  // Pale lattice steel under a brushed rust patina.
+  'metal.latticeSteel': { color: 0x9c8b78 },
+  // Dark cast iron under a lighter rust patina.
+  'metal.darkCastIron': { color: 0x3b3835 },
+  // Mid weathered girder steel, between the dark steel and the pale stone, under brush strokes.
+  'metal.girderSteel': { color: 0x6a655c },
+  // Weathered rusty iron, lighter than the girder iron so small parts read as metal, not holes.
+  'metal.rustyIron': { color: 0x5a4636 },
+  // White base for pressed steel whose shader paints the steel and stains; instance colours shade each piece.
+  'metal.pressedSteel': { color: 0xffffff },
+});
+
+export type LambertMetalId = keyof typeof lambertMetal;
