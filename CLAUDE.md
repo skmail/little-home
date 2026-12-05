@@ -20,3 +20,4 @@
 ## Rocket tower doors
 
 - Plan and progress: `docs/rocket-doors.md`.
+- Sky plan: `docs/sky.md`.
