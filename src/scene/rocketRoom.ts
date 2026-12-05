@@ -121,15 +121,19 @@ float roomRadius(float y) {
   shade *= mix(1.0, 0.1, smoothstep(uRoomY.x - 0.005, uRoomY.x + 0.06, p.y));
   vec3 lamp = uRoomLampColor * fall * ndl * shade;
   reflectedLight.directDiffuse += lamp * BRDF_Lambert(diffuseColor.rgb) * ao;
-  // Daylight through the doorway: the reveal and the floor and walls just inside get the sky.
+  // Daylight through the doorway: the reveal and the floor and walls just inside get the sky, and
+  // the reveal no corner shade (it would read as a black frame against the day).
   float spill = 1.0 - smoothstep(0.12, 0.75, distance(p, uRoomDoor));
-  float sky = mix(uRoomSky, 1.0, spill) * mix(1.0, 0.45, loft) * ao;
+  float sky = mix(uRoomSky, 1.0, spill) * mix(1.0, 0.45, loft) * mix(ao, 1.0, spill);
   reflectedLight.indirectDiffuse *= sky;
   reflectedLight.indirectSpecular *= sky;
+  // Inside, the fill is the lamp's light come back off the warm walls, not the blue sky: a little
+  // of it everywhere, less in the loft, which only the stairwell lets it into.
+  reflectedLight.indirectDiffuse += uRoomLampColor * 0.06 * mix(1.0, 0.35, loft) * ao * BRDF_Lambert(diffuseColor.rgb);
 }`
       );
   };
-  mat.customProgramCacheKey = () => 'rocket_round_room_light_v1';
+  mat.customProgramCacheKey = () => 'rocket_round_room_light_v2';
 }
 
 /**
@@ -259,7 +263,7 @@ export function buildRoundRoom(
     uRoomRadY: { value: new THREE.Vector4(0, 0.3, CEIL, LOFT_CEIL) },
     uRoomRad: { value: new THREE.Vector4(wallR(0), wallR(0.3), wallR(CEIL), wallR(LOFT_CEIL)) },
     uRoomDoor: { value: doorPoint(0, 0, -WALL, new THREE.Vector3()) },
-    uRoomSky: { value: 0.42 },
+    uRoomSky: { value: 0.28 },
   };
   const roomMat = (mat: THREE.MeshStandardMaterial) => {
     applyRoomLight(mat, u);
