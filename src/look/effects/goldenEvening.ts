@@ -3,7 +3,7 @@
 // the moss goes deep and damp, the timber warm. Effect files import only types (see Layer in ../layer.ts).
 import type { Layer } from '../layer';
 import autumnLeaf from './goldenEvening/autumnLeaf.glsl?raw';
-import roofAlbedo from './goldenEvening/roofAlbedo.glsl?raw';
+import roofColor from './goldenEvening/roofColor.glsl?raw';
 
 type Vec3 = [number, number, number];
 
@@ -43,8 +43,8 @@ export default {
   // crimson ivy would be a fourth hue on the cottage and the modern house.
   'foliage.ivyLeaf': { tint: { color: 0x7d6a2c, amount: 0.4 } },
 
-  // The roof moss is the roof's vertex colour: its emerald eaves go olive in the low light.
-  'surface.roof': { albedo: roofAlbedo },
+  // The roofs' emerald eaves (their vertex tint) go olive in the low light.
+  'surface.roof': { color: roofColor },
 
   // Damp moss: deeper and darker on every stone top and roof.
   'moss.color': [0.1, 0.15, 0.03],

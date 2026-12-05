@@ -27,6 +27,11 @@ export const surface = area<TriplanarSurface>()({
         float roofVColLuma = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
         vec3 roofTint = mix(vec3(roofVColLuma), diffuseColor.rgb, 0.42) * 1.48;
         diffuseColor.rgb = roofTint * pbrAlb;`,
+    // The slot for an effect that shifts the roof colour without a copy of the albedo above. It
+    // runs after it; in scope: `diffuseColor.rgb` (the roof colour), `pbrAlb` (the texture,
+    // pbr.mossyRoof: the moss that makes the roofs green), `roofTint` (the vertex tint: emerald or
+    // golden eaves), `pbrHeight`, `wp` (world position). Empty: nothing is inserted.
+    color: '',
   },
 });
 
@@ -35,7 +40,7 @@ export type SurfaceId = keyof typeof surface;
 /**
  * The moss on every triplanar material (stone tops, roof slabs; linear RGB). A material that
  * differs gives `triplanar.mossTint`, a multiplier, so one change here reaches all of them.
- * The bright green roof moss is not this: it is the roof's vertex colour (surface.roof.albedo).
+ * The bright green roof moss is not this: it is the roof texture (pbr.mossyRoof `moss`).
  */
 export const moss = area<[number, number, number]>()({
   'moss.color': [0.16, 0.24, 0.05],

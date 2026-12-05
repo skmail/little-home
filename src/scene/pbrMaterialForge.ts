@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { look } from '../look/layer';
-import type { pbr } from '../look/atlas/pbr';
+import type { MossyRoofLook, PbrId, PbrTexture } from '../look/atlas/pbr';
 
 /**
  * Procedural Substance-Grade Seamless PBR Material Forge (100% procedural, zero external assets!).
@@ -611,7 +611,7 @@ export function forgeStoneFlagstone(S: number): RawPBRMaterialData {
  * - Layered weathered thatch/shingle strands underneath thick billowy tufted velvet moss
  * - Deep emerald-shadow hollows, golden-olive sunlit moss ridges, tiny scattered dried twigs & needles!
  */
-export function forgeMossyRoof(S: number): RawPBRMaterialData {
+export function forgeMossyRoof(S: number, { moss }: MossyRoofLook): RawPBRMaterialData {
   const albedo = new Uint8Array(S * S * 4);
   const pack = new Uint8Array(S * S * 4);
   const height = new Float32Array(S * S);
@@ -657,9 +657,9 @@ export function forgeMossyRoof(S: number): RawPBRMaterialData {
 
       // Rich organic multi-tone woodland moss (deep dark emerald roots -> lush moss green -> golden-chartreuse sunlit crests!)
       const crest = clamp01(moundMoss * 0.45 + tuftRidged * 0.35 + velvetMicro * 0.20);
-      const mr = (0.045 + crest * 0.23 + fuzzyTip * 0.04) * (0.85 + macroMoss * 0.30);
-      const mg = (0.092 + crest * 0.30 + fuzzyTip * 0.05) * (0.88 + macroMoss * 0.25);
-      const mb = (0.018 + crest * 0.050 + fuzzyTip * 0.012);
+      const mr = (moss.hollow[0] + crest * moss.crest[0] + fuzzyTip * moss.tip[0]) * (0.85 + macroMoss * 0.30);
+      const mg = (moss.hollow[1] + crest * moss.crest[1] + fuzzyTip * moss.tip[1]) * (0.88 + macroMoss * 0.25);
+      const mb = (moss.hollow[2] + crest * moss.crest[2] + fuzzyTip * moss.tip[2]);
 
       let r = tr + (mr - tr) * mossCoverage;
       let g = tg + (mg - tg) * mossCoverage;
@@ -1020,6 +1020,12 @@ export function forgeNaturalStone(S: number): RawPBRMaterialData {
   return { size: S, albedo, normal: normalBytes, pack };
 }
 
+/** Forges one set (an atlas entry, look/atlas/pbr.ts) with the values of its entry. */
+export function forgePbrSet(id: PbrId): RawPBRMaterialData {
+  const t = look(id) as unknown as PbrTexture<unknown>;
+  return t.generator(t.size, t.params);
+}
+
 /** The PBR sets in two halves that can run in separate workers (stone ~280 ms, wood ~210 ms, measured
  * 2026-12-04). Progress counts the six forges of the whole collection. */
 export type PBRHalf = 'stone' | 'wood';
@@ -1028,27 +1034,22 @@ export function forgeProceduralPBRHalfRaw(
   half: PBRHalf,
   onStep?: (completed: number, total: number, label: string) => void
 ): Partial<RawPBRCollection> {
-  // Each set is an atlas entry (look/atlas/pbr.ts), so an effect can wrap its generator.
-  const forge = (id: keyof typeof pbr) => {
-    const t = look(id);
-    return t.generator(t.size);
-  };
   if (half === 'stone') {
     onStep?.(0, 6, 'Forging fieldstone PBR…');
-    const stoneWall = forge('pbr.stoneWall');
+    const stoneWall = forgePbrSet('pbr.stoneWall');
     onStep?.(1, 6, 'Forging limestone flagstones…');
-    const stoneFlagstone = forge('pbr.stoneFlagstone');
+    const stoneFlagstone = forgePbrSet('pbr.stoneFlagstone');
     onStep?.(2, 6, 'Forging weathered rock…');
-    const naturalStone = forge('pbr.naturalStone');
+    const naturalStone = forgePbrSet('pbr.naturalStone');
     onStep?.(3, 6, 'Forging mossy thatch roof…');
     return { stoneWall, stoneFlagstone, naturalStone };
   }
   onStep?.(3, 6, 'Forging mossy thatch roof…');
-  const mossyRoof = forge('pbr.mossyRoof');
+  const mossyRoof = forgePbrSet('pbr.mossyRoof');
   onStep?.(4, 6, 'Forging aged oak planks…');
-  const agedWood = forge('pbr.agedWood');
+  const agedWood = forgePbrSet('pbr.agedWood');
   onStep?.(5, 6, 'Forging rough-hewn timber…');
-  const timberBeam = forge('pbr.timberBeam');
+  const timberBeam = forgePbrSet('pbr.timberBeam');
   onStep?.(6, 6, 'PBR materials ready');
   return { mossyRoof, agedWood, timberBeam };
 }

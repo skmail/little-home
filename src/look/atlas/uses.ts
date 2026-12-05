@@ -78,6 +78,7 @@ export const lambertUses = area<Use<LambertWoodId | LambertMetalId | MatteId>>()
   'trackProps.matte': { material: 'matte.tinted' }, // batched railway prop paint
   'train.wood': { material: 'wood.tintedCoach' }, // cab, coach and boxcar wood
   'train.matte': { material: 'matte.tinted' }, // velvet, curtains, coal
+  'modern.roofGarden': { material: 'matte.sedum' }, // the modern house's green-roof tufts
 });
 
 export type LambertUseId = keyof typeof lambertUses;

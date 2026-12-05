@@ -124,6 +124,8 @@ export interface TriplanarSurface {
   dampWeight: number;
   /** GLSL: puts the blended texture albedo `pbrAlb` into `diffuseColor.rgb`. */
   albedo: string;
+  /** GLSL run right after `albedo`, to shift the colour it made (see surface.roof). Empty or absent: nothing is inserted. */
+  color?: string;
 }
 
 /** A float as GLSL text: GLSL ES 3 has no int-to-float conversion, so 1 must be written 1.0. */
@@ -341,7 +343,7 @@ export function applyTriplanarPBR(
         // Apply genuine baked micro-cavity AO cleanly inside mortar joints, fracture cracks, and thatch hollows
         pbrAlb *= mix(0.62, 1.06, pbrCavAO);
 
-        ${surface.albedo}
+        ${surface.albedo}${surface.color ? `\n        ${surface.color}` : ''}
 
         // Exact sign-invariant World-Space Triplanar Normal Mapping from Sobel tangent-space normal maps (weight-culled!)
         vec3 gAccum = vec3(0.0);

@@ -5,7 +5,7 @@ import { duskLight, environmentLight, exposure, lamps, lightRigs, nightLight, sh
 import { matte } from './atlas/matte';
 import { lambertMetal, metal } from './atlas/metal';
 import { outlines } from './atlas/outline';
-import { pbr } from './atlas/pbr';
+import { mossyRoofPbr, pbr } from './atlas/pbr';
 import { addedPasses, lens, post } from './atlas/post';
 import { roof } from './atlas/roof';
 import { stone } from './atlas/stone';
@@ -28,6 +28,7 @@ export type Atlas = typeof glslChunks &
   typeof addedPasses &
   typeof lens &
   typeof pbr &
+  typeof mossyRoofPbr &
   typeof paintedTextures &
   typeof rubbleTextures &
   typeof leafClusterTexture &

@@ -13,7 +13,7 @@ import { buildHouseRaven, type RavenPerch } from './raven';
 import { type PaintCanvas, toHtmlCanvas } from './paintCanvas';
 import { takePaint } from './paintBake';
 import { mergeIndexed, mergePart } from './mergeParts';
-import { standardMaterial, triplanarMaterial } from '../look/material';
+import { lambertMaterial, standardMaterial, triplanarMaterial } from '../look/material';
 
 export interface ModernBuildingHandle {
   group: THREE.Group;
@@ -1696,15 +1696,12 @@ export function* buildModernBuilding(
   // =========================================================================
   const rng = mulberry32(44091);
   const foliageGeo = track(createCrossedLeafGeo(0.115));
-  const foliageMat = track(
-    new THREE.MeshLambertMaterial({
-      color: 0xffffff,
-      map: textures.leafCluster,
-      alphaTest: 0.30,
-      alphaToCoverage: true,
-      side: THREE.FrontSide,
-    })
-  );
+  // The green-roof tufts: their green is the leaf map times the instance colours below (measured
+  // 2026-12-05); the look entry (matte.sedum) can pull the map to grey and set the hue.
+  const foliageMat = track(lambertMaterial('modern.roofGarden', { map: textures.leafCluster }));
+  foliageMat.alphaTest = 0.30;
+  foliageMat.alphaToCoverage = true;
+  foliageMat.side = THREE.FrontSide;
 
   const tuftMatrices: THREE.Matrix4[] = [];
   const tuftColors: THREE.Color[] = [];

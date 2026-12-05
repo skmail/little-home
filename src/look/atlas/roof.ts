@@ -1,5 +1,6 @@
-// Roof materials: slab roofs over the forged mossy roof set. The vertex colour of each roof
-// (golden or emerald eaves) tints them through surface.roof.
+// Roof materials: slab roofs over the forged mossy roof set. Their green is that set's moss
+// (pbr.mossyRoof `moss`, measured 2026-12-05); the vertex colour of each roof (golden or emerald
+// eaves) tints it at part strength through surface.roof, which has a slot (`color`) for a shift.
 import { area } from '../layer';
 import type { TriplanarMaterial } from './surface';
 

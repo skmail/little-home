@@ -8,8 +8,8 @@ import tonemap from './granite/tonemap.glsl?raw';
 export default {
   // Wrap the default generator: the same rock, its colour pulled toward a cool pale grey.
   'pbr.naturalStone': {
-    generator: (size, base) => {
-      const t = base!(size);
+    generator: (size, params, base) => {
+      const t = base!(size, params);
       const a = t.albedo;
       const stride = a.length / (size * size);
       for (let i = 0; i < a.length; i += stride) {
