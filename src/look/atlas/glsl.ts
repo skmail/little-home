@@ -12,6 +12,9 @@ import gradeExposure from '../glsl/grade/exposure.glsl?raw';
 import gradeWater from '../glsl/grade/water.glsl?raw';
 import gradeTonemap from '../glsl/grade/tonemap.glsl?raw';
 import gradeGrain from '../glsl/grade/grain.glsl?raw';
+import foliageTranslucency from '../glsl/foliage/translucency.glsl?raw';
+import waterSkyReflection from '../glsl/water/skyReflection.glsl?raw';
+import volumetricDensity from '../glsl/volumetric/density.glsl?raw';
 
 export const glslChunks = area<string>()({
   'glsl.lensCoc': LENS_COC_GLSL,
@@ -34,4 +37,20 @@ export const glslChunks = area<string>()({
   // `geometryNormal`, `geometryViewDir` (view space), `material.diffuseColor`, `reflectedLight`.
   // Empty by default, and then the chunk is not touched: programs stay as three builds them.
   'glsl.lighting.direct': '',
+  // Every foliage material (src/scene/wind.ts: leaves, needles, grass, ferns, flowers, ivy, and the
+  // swaying trunks and branches), right after three multiplies in the map and vertex colours.
+  // In scope: `diffuseColor` (rgb, a), `uFoliageSSS` (the material's translucency: 0 on bark,
+  // 0.14-0.28 on leaves). Empty by default, and then nothing is inserted.
+  'glsl.foliage.color': '',
+  // Every foliage material, after the lights: sunlight through thin leaves (backlit translucency, a
+  // wrap scatter, a cuticle glint). Scales with the material's `uFoliageSSS`.
+  'glsl.foliage.translucency': foliageTranslucency,
+  // The river (src/scene/water.ts), after three's lights: declares `vec3 skyReflCol`, the sky colour
+  // the water reflects where the screen-space reflection finds nothing (and its base). In scope:
+  // `uNight` (0 day .. 1 night).
+  'glsl.water.skyReflection': waterSkyReflection,
+  // The volumetric pass (post.volumetric), once per raymarch step: declares `fogDens` (fog that
+  // dims what is behind it) and `shaftDens` (sunlit air that scatters god rays). In scope: `wp`
+  // (world position), `lit` (0 in the sun's shadow .. 1), `islandMask`, `uTime`, `fogWisp3D(p, t)`.
+  'glsl.volumetric.density': volumetricDensity,
 });

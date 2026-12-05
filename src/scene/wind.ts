@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { glsl } from '../look/layer';
 
 /**
  * Shared GPU Wind Flow System (zero CPU allocations per frame!).
@@ -65,6 +66,9 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
   mat.userData.windCanopy = canopyMode === 1.0;
   // Read by foliageSprings.ts to simulate each plant's push spring with the same parameters.
   mat.userData.windPush = { pushScale, anchorY, canopy: canopyMode === 1.0, radial: radialPush === 1.0, crownPivot: opts.crownPivot ?? 'self' };
+
+  // Look chunks (src/look/atlas/glsl.ts), resolved once here at build.
+  const colorSlot = glsl('#include "glsl.foliage.color"');
 
   const prevCompile = mat.onBeforeCompile;
   mat.onBeforeCompile = (shader, renderer) => {
@@ -279,6 +283,8 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
       );
 
     shader.fragmentShader = shader.fragmentShader
+      // The slot is inserted only when an effect fills it, so the default program is unchanged.
+      .replace('#include <color_fragment>', colorSlot === '' ? '#include <color_fragment>' : `#include <color_fragment>\n${colorSlot}`)
       .replace(
         '#include <common>',
         `#include <common>
@@ -287,32 +293,12 @@ export function applyWindSway<T extends THREE.MeshStandardMaterial | THREE.MeshL
       )
       .replace(
         '#include <lights_fragment_end>',
-        `#include <lights_fragment_end>
+        glsl(`#include <lights_fragment_end>
         ${isStandard ? `
         // Botanical specular control: diffuses harsh white GGX forward-angle glare when orbiting behind trees toward the sun!
         reflectedLight.directSpecular *= uFoliageSpec;
         reflectedLight.indirectSpecular *= mix(0.24, 1.0, uFoliageSpec);` : ''}
-        // Sun-view backlit chlorophyll subsurface translucency + soft wrap scatter through thin leaves, ferns & petals!
-        if (uFoliageSSS > 0.001) {
-          float sunLum = dot(reflectedLight.directDiffuse, vec3(0.30, 0.58, 0.12));
-          vec3 sssTint = diffuseColor.rgb * vec3(1.22, 1.38, 0.44);
-          float sssTerm = 0.22 + 0.58 * smoothstep(0.02, 0.45, sunLum);
-          #if NUM_DIR_LIGHTS > 0
-            vec3 sunDirV = directionalLights[0].direction;
-            float backView = pow(clamp(dot(geometryViewDir, -sunDirV), 0.0, 1.0), 2.8);
-            float wrapBack = clamp((-dot(geometryNormal, sunDirV) + 0.45) / 1.45, 0.0, 1.0);
-            float rimScatter = pow(1.0 - abs(dot(geometryNormal, geometryViewDir)), 2.2) * 0.32;
-            vec3 sunLightTint = directionalLights[0].color * 0.28;
-            reflectedLight.directDiffuse += sssTint * (sssTerm + (backView * 0.95 + wrapBack * 0.35 + rimScatter) * sunLightTint) * uFoliageSSS;
-            // Subtle tactile waxy botanical cuticle highlight + soft grazing leaf sheen so 3D curved blades feel alive!
-            vec3 halfV = normalize(sunDirV + geometryViewDir);
-            float cuticleGlint = pow(clamp(dot(geometryNormal, halfV), 0.0, 1.0), 18.0) * 0.16;
-            float fresnelSheen = pow(1.0 - clamp(abs(dot(geometryNormal, geometryViewDir)), 0.0, 1.0), 3.2) * 0.11;
-            reflectedLight.directSpecular += directionalLights[0].color * (cuticleGlint + fresnelSheen) * uFoliageSSS * 0.85;
-          #else
-            reflectedLight.directDiffuse += sssTint * sssTerm * uFoliageSSS;
-          #endif
-        }`
+        #include "glsl.foliage.translucency"`)
       );
   };
   // All parameters are shader uniforms -> share ONE compiled GPU program per material class!

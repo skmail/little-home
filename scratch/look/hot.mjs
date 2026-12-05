@@ -1,4 +1,4 @@
-// Proves the look hot swap (docs/plan.md steps 2-6) in the real app on its own Vite dev server: each
+// Proves the look hot swap (docs/plan.md steps 2-7) in the real app on its own Vite dev server: each
 // case edits one look file, waits for the "[look] hot swap" line, checks the live object (GPU
 // uniform, material value, texture bytes) and the programs compiled, then restores the file and
 // waits for the swap back. Fails when the page navigates more than once (a reload) or a check fails.
@@ -107,7 +107,14 @@ const state = (page) =>
     window.__SCENE__.traverse((o) => o.isDirectionalLight && o.castShadow && (sun = o.intensity));
     const fragOf = (p) => gl.getAttachedShaders(p.program).find((x) => gl.getShaderParameter(x, gl.SHADER_TYPE) === gl.FRAGMENT_SHADER);
     const lightingProbe = progs.filter((p) => gl.getShaderSource(fragOf(p)).includes('// hot probe lighting')).length;
-    return { sun, lightingProbe, maxProgramId: Math.max(...progs.map((p) => p.id)), programs: progs.length, graniteCool: loc ? gl.getUniform(grade.program, loc) : null, stones, standards, roofs, lambertColors, tinted };
+    // Step 7: the broadleaf canopy's leaf texture (its material is the 0xe6dad0 Lambert), and the lens pass's aperture.
+    let leafTex = null;
+    for (const m of lamberts) if (m.color.getHex() === 0xe6dad0 && m.map) leafTex = m.map;
+    let leafSum = 0;
+    if (leafTex) for (let i = 0; i < leafTex.image.data.length; i += 13) leafSum += leafTex.image.data[i];
+    const leaf = leafTex && { version: leafTex.version, sum: leafSum };
+    const aperture = (window.__COMPOSER__?.passes ?? []).map((p) => p.uniforms?.uAperture?.value).find((v) => v !== undefined) ?? null;
+    return { leaf, aperture, sun, lightingProbe, maxProgramId: Math.max(...progs.map((p) => p.id)), programs: progs.length, graniteCool: loc ? gl.getUniform(grade.program, loc) : null, stones, standards, roofs, lambertColors, tinted };
   }, TINTS);
 
 async function openPage(query) {
@@ -187,6 +194,14 @@ try {
   await hotCase(plain, 'lighting slot text (glsl.lighting.direct)', 'atlas/glsl.ts', "'glsl.lighting.direct': ''", "'glsl.lighting.direct': '// hot probe lighting'", (b, a, c, s) =>
     s.includes('glsl.lighting.direct (1 rebuilt)') && c >= 10 && b.lightingProbe === 0 && a.lightingProbe >= 10 && a.programs <= b.programs + 2
       ? true : `compiled ${c}, programs with the probe ${b.lightingProbe} -> ${a.lightingProbe}, programs ${b.programs} -> ${a.programs}`);
+  // Step 7: a texture generator's look value (the leaf sheen) repaints the live leaf map from the
+  // main thread, and a pass value (the lens aperture) reaches the pass's uniform on the next frame.
+  await hotCase(plain, 'texture value (texture.leafCluster sheen 245 -> 200)', 'atlas/texture.ts', 'sheen: [235, 245, 165]', 'sheen: [235, 200, 165]', (b, a, c, s) =>
+    s.includes('texture.leafCluster (1 rebuilt)') && c === 0 && b.leaf && a.leaf.version > b.leaf.version && a.leaf.sum !== b.leaf.sum
+      ? true : `compiled ${c}, leaf ${JSON.stringify(b.leaf)} -> ${JSON.stringify(a.leaf)}`);
+  await hotCase(plain, 'pass value (post.lens aperture 0.064 -> 0.05)', 'atlas/post.ts', "'post.lens': { aperture: 0.064", "'post.lens': { aperture: 0.05", (b, a, c, s) =>
+    s.includes('post.lens (1 rebuilt)') && c === 0 && Math.abs(b.aperture - a.aperture - 0.014) < 1e-6
+      ? true : `compiled ${c}, uAperture ${b.aperture} -> ${a.aperture}`);
   await plain.context().close();
 
   // Step 5b, in the train scene: a Lambert wood value (trestle struts and the fence share one

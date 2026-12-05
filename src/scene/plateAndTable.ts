@@ -38,16 +38,18 @@ export function buildPlateAndTable(
   // table is an unlit shader: an analytic disc shadow (fit to the reference shadow edge) plus
   // occlusion that deepens toward the plate. This costs one cheap full-screen-ish quad and no shadow map.
   const exposure = look('light.exposure');
+  const top = look('table.top');
   const P = SCENE_PARAMS.tableShadow;
-  const dayLit = linearForDisplay(193, 180, 164, exposure);
-  const dayShade = linearForDisplay(112, 113, 113, exposure);
-  const dayDeep = linearForDisplay(44, 43, 38, exposure);
-  const duskLit = linearForDisplay(86, 68, 80, exposure);
-  const duskShade = linearForDisplay(42, 36, 48, exposure);
-  const duskDeep = linearForDisplay(18, 16, 22, exposure);
-  const nightLit = linearForDisplay(16, 23, 38, exposure);
-  const nightShade = linearForDisplay(8, 12, 22, exposure);
-  const nightDeep = linearForDisplay(3, 5, 10, exposure);
+  const linear = (hex: number) => linearForDisplay((hex >> 16) & 255, (hex >> 8) & 255, hex & 255, exposure);
+  const dayLit = linear(top.day.lit);
+  const dayShade = linear(top.day.shade);
+  const dayDeep = linear(top.day.deep);
+  const duskLit = linear(top.dusk.lit);
+  const duskShade = linear(top.dusk.shade);
+  const duskDeep = linear(top.dusk.deep);
+  const nightLit = linear(top.night.lit);
+  const nightShade = linear(top.night.shade);
+  const nightDeep = linear(top.night.deep);
 
   const tableGeo = track(new THREE.PlaneGeometry(160, 160));
   tableGeo.rotateX(-Math.PI / 2);

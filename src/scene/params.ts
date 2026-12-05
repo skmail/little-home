@@ -42,9 +42,6 @@ export const SCENE_PARAMS = {
   plate: {
     outerRadius: 10.0,
     innerWellRadius: 8.58,
-    rimHeight: 0.64,
-    baseHeight: 0.0,
-    wellHeight: 0.13,
     baseColor: 0xe6eaf0,
   },
 
@@ -60,6 +57,5 @@ export const SCENE_PARAMS = {
     center: [-2.15, 2.05] as [number, number],
     radius: 10.1,
     softness: 1.15,
-    tint: [0.56, 0.6, 0.655] as [number, number, number],
   },
 };

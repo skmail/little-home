@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { FullScreenQuad, Pass } from 'three/examples/jsm/postprocessing/Pass.js';
+import { look, watchLook } from './look/layer';
+import type { LensLook } from './look/atlas/post';
 
 // Warm vintage 6-bladed hexagonal depth-of-field lens with a focus band.
 //
@@ -247,6 +249,8 @@ export class LensBlurPass extends Pass {
   private hasPrevCamPos = false;
   private motionSmooth = 0;
   private readonly tmpVec = new THREE.Vector3();
+  /** The look (atlas entry post.lens), read once; the frame eases from it at low camera angles. */
+  private lens: LensLook;
 
   constructor(
     camera: THREE.PerspectiveCamera,
@@ -270,6 +274,8 @@ export class LensBlurPass extends Pass {
     this.snapFocus = snapFocus;
     this.camera = camera;
     this.needsSwap = false;
+    this.lens = look('post.lens');
+    if (import.meta.hot) watchLook(() => look('post.lens'), (l) => (this.lens = l));
 
     const focusOpts = {
       type: THREE.HalfFloatType,
@@ -289,8 +295,8 @@ export class LensBlurPass extends Pass {
       uCamPos: { value: new THREE.Vector3() },
       uCamFwd: { value: new THREE.Vector3(0, 0, -1) },
       uHeroDist: { value: heroDist },
-      uAperture: { value: 0.064 },
-      uFocusRange: { value: 0.27 },
+      uAperture: { value: this.lens.aperture },
+      uFocusRange: { value: this.lens.focusRange },
       uMaxCoc: { value: MAX_COC },
       uDofStrength: { value: strength },
       uCamMotion: { value: 0.0 },
@@ -993,8 +999,8 @@ export class LensBlurPass extends Pass {
     // Gentle low-angle focal cushion (preserves full 6-bladed hex bokeh while keeping eye-level subjects clean!)
     const camElev = Math.abs(this.uniforms.uCamFwd.value.y);
     const lowAngleFactor = 1.0 - Math.min(1.0, Math.max(0.0, (camElev - 0.10) / 0.30));
-    this.uniforms.uFocusRange.value = 0.27 + lowAngleFactor * 0.08;
-    this.uniforms.uAperture.value = 0.064 - lowAngleFactor * 0.006;
+    this.uniforms.uFocusRange.value = this.lens.focusRange + lowAngleFactor * 0.08;
+    this.uniforms.uAperture.value = this.lens.aperture - lowAngleFactor * 0.006;
 
     this.focus.uniforms.uOrbitFocusDist.value = orbitDist;
     this.focus.uniforms.tPrev.value = this.focusRead.texture;

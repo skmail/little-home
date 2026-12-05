@@ -1,5 +1,15 @@
 import * as THREE from 'three';
 import { fbm2D, mulberry32, ridged2D } from './noise';
+import { look } from '../look/layer';
+import type {
+  BladeDetailLook,
+  FernFrondLook,
+  FoliageAtlasLook,
+  LeafClusterLook,
+  ProceduralTexture,
+  RubbleStoneLook,
+  TextureId,
+} from '../look/atlas/texture';
 import {
   collectPBRTransferables,
   forgeProceduralPBRHalfRaw,
@@ -98,6 +108,11 @@ function makeCanvas(w: number, h: number): [AnyCanvas, AnyCtx2D] {
   return [c, ctx];
 }
 
+/** A canvas colour from a look value (sRGB bytes). */
+function rgb(c: readonly [number, number, number]): string {
+  return `rgb(${c[0]}, ${c[1]}, ${c[2]})`;
+}
+
 /**
  * Dilates RGB from opaque texels into adjacent transparent (alpha=0) texels so GPU mipmaps
  * and bilinear filtering never bleed black (0,0,0) fringes into alpha-cutout foliage edges.
@@ -188,40 +203,102 @@ function hydrateRawTexture(raw: RawTextureData, maxAniso = 8): THREE.DataTexture
  * ~0.65 s and ~0.5 s one after another. Each part returns the same bytes as the whole did.
  */
 export type TexturePart = 'masonry' | 'roofTimber' | 'nature' | 'pbr' | 'pbrWood';
-type MasonryKeys = 'plateColor' | 'stoneColor' | 'stoneBump' | 'castleStoneColor' | 'castleStoneBump';
-type RoofTimberKeys = 'roofColor' | 'roofBump' | 'woodColor' | 'woodBump' | 'beamWoodColor' | 'beamWoodBump';
-type NatureKeys = 'limestoneBlockColor' | 'limestoneBlockBump' | 'soilColor' | 'soilBump' | 'terrainDetail' | 'rockColor' | 'rockBump' | 'leafCluster' | 'pineBough' | 'spruceWhorl' | 'fernFrond' | 'flowerPetal' | 'mushroomAtlas' | 'bladeDetail' | 'foliage3DAtlas' | 'smokeSprite';
 /** One worker's share: any of the maps, and any of the PBR sets (the PBR collection comes in halves). */
 export type RawTexturePart = Partial<Omit<RawProceduralTextureBundle, 'pbr'>> & { pbr?: Partial<RawPBRCollection> };
+
+/** What a texture generator returns: its colour map, and a bump map for the textures that have one. */
+export interface TextureMaps {
+  map: RawTextureData;
+  bump?: RawTextureData;
+}
+
+type MapKey = Exclude<keyof RawProceduralTextureBundle, 'pbr'>;
+
+/**
+ * Each texture of the canvas parts: its atlas entry (look/atlas/texture.ts), the set keys its maps
+ * fill, and the loader label shown when it starts (if a new stage starts there).
+ */
+interface PartTexture {
+  id: TextureId;
+  map: MapKey;
+  bump?: MapKey;
+  stage?: [number, string];
+}
+
+export const TEXTURE_PARTS: Record<'masonry' | 'roofTimber' | 'nature', PartTexture[]> = {
+  masonry: [
+    { id: 'texture.plateGlaze', map: 'plateColor', stage: [0.02, 'Glazing stoneware plate…'] },
+    { id: 'texture.fieldstone', map: 'stoneColor', bump: 'stoneBump', stage: [0.08, 'Carving fieldstone masonry…'] },
+    { id: 'texture.castleStone', map: 'castleStoneColor', bump: 'castleStoneBump' },
+  ],
+  roofTimber: [
+    { id: 'texture.slateShingle', map: 'roofColor', bump: 'roofBump', stage: [0.2, 'Weaving mossy roof shingles…'] },
+    { id: 'texture.oakPlank', map: 'woodColor', bump: 'woodBump', stage: [0.28, 'Graining weathered oak timber…'] },
+    { id: 'texture.beamWood', map: 'beamWoodColor', bump: 'beamWoodBump' },
+  ],
+  nature: [
+    { id: 'texture.limestoneBlock', map: 'limestoneBlockColor', bump: 'limestoneBlockBump', stage: [0.35, 'Sculpting limestone & cliff rock…'] },
+    { id: 'texture.soilSection', map: 'soilColor', bump: 'soilBump' },
+    { id: 'texture.terrainDetail', map: 'terrainDetail' },
+    { id: 'texture.cliffRock', map: 'rockColor', bump: 'rockBump' },
+    { id: 'texture.leafCluster', map: 'leafCluster', stage: [0.46, 'Drawing forest canopy & ferns…'] },
+    { id: 'texture.pineBough', map: 'pineBough' },
+    { id: 'texture.spruceWhorl', map: 'spruceWhorl' },
+    { id: 'texture.fernFrond', map: 'fernFrond' },
+    { id: 'texture.flowerPetal', map: 'flowerPetal' },
+    { id: 'texture.mushroom', map: 'mushroomAtlas' },
+    { id: 'texture.bladeDetail', map: 'bladeDetail' },
+    { id: 'texture.foliageAtlas', map: 'foliage3DAtlas' },
+    { id: 'texture.smokePuff', map: 'smokeSprite' },
+  ],
+};
+
+/** Runs one texture's generator, with the values of its atlas entry. */
+export function drawTexture(id: TextureId): TextureMaps {
+  const t = look(id) as unknown as ProceduralTexture<unknown>;
+  return t.generator(t.params);
+}
+
+function generateCanvasPartRaw(
+  part: keyof typeof TEXTURE_PARTS,
+  onProgress?: (pct: number, label: string) => void
+): RawTexturePart {
+  const out: RawTexturePart = {};
+  for (const t of TEXTURE_PARTS[part]) {
+    if (t.stage) onProgress?.(...t.stage);
+    const maps = drawTexture(t.id);
+    out[t.map] = maps.map;
+    if (t.bump) {
+      if (!maps.bump) throw new Error(`${t.id}: the generator returned no bump map`);
+      out[t.bump] = maps.bump;
+    }
+  }
+  return out;
+}
 
 export function generateTexturePartRaw(
   part: TexturePart,
   onProgress?: (pct: number, label: string) => void
 ): RawTexturePart {
-  if (part === 'masonry') return generateMasonryRaw(onProgress);
-  if (part === 'roofTimber') return generateRoofTimberRaw(onProgress);
-  if (part === 'nature') return generateNatureRaw(onProgress);
-  return generatePBRPartRaw(part === 'pbr' ? 'stone' : 'wood', onProgress);
+  if (part === 'pbr' || part === 'pbrWood') return generatePBRPartRaw(part === 'pbr' ? 'stone' : 'wood', onProgress);
+  return generateCanvasPartRaw(part, onProgress);
 }
 
 export function generateProceduralTexturesRaw(
   onProgress?: (pct: number, label: string) => void
 ): RawProceduralTextureBundle {
   return {
-    ...generateMasonryRaw(onProgress),
-    ...generateRoofTimberRaw(onProgress),
-    ...generateNatureRaw(onProgress),
+    ...generateCanvasPartRaw('masonry', onProgress),
+    ...generateCanvasPartRaw('roofTimber', onProgress),
+    ...generateCanvasPartRaw('nature', onProgress),
     pbr: forgeProceduralPBRRaw((done, total, label) => onProgress?.(0.58 + (done / total) * 0.42, label)),
-  };
+  } as RawProceduralTextureBundle;
 }
 
-function generateMasonryRaw(
-  onProgress?: (pct: number, label: string) => void
-): Pick<RawProceduralTextureBundle, MasonryKeys> {
-  onProgress?.(0.02, 'Glazing stoneware plate…');
 
-  // 1. Ceramic stoneware plate: off-white glaze with grey kiln smudges, fine veins and specks.
-  // No shading is baked in; the light rig shades the rim.
+/** 1. Ceramic stoneware plate: off-white glaze with grey kiln smudges, fine veins and specks.
+ * No shading is baked in; the light rig shades the rim. */
+export function drawPlateGlaze(): TextureMaps {
   const [plateC, plateCtx] = makeCanvas(512, 512);
   {
     const img = plateCtx.createImageData(512, 512);
@@ -251,170 +328,163 @@ function generateMasonryRaw(
     }
     plateCtx.putImageData(img, 0, 0);
   }
-  const plateColor = packCanvasRaw(plateC, { srgb: true });
-  onProgress?.(0.08, 'Carving fieldstone masonry…');
-
-  // 2. Organic Hand-Laid Fieldstone & Medieval Rubble Masonry (proportional bevels, Voronoi-irregular stones, natural limestone palette — ZERO wedgy zebra artifacts!)
-  function buildRubbleStone(seed: number, baseBright: number, warmShift: number, rows: number, mortarLuma = 84): [AnyCanvas, AnyCanvas] {
-    const S = 512;
-    const [c, ctx] = makeCanvas(S, S);
-    const [bc, bctx] = makeCanvas(S, S);
-    const img = ctx.createImageData(S, S);
-    const bImg = bctx.createImageData(S, S);
-
-    // Pre-generate seamless irregular coursed cobble/fieldstone grid (variable stone widths & heights!)
-    const rng = mulberry32(seed);
-    interface StoneRow { cuts: number[]; tones: number[]; warms: number[]; heights: number[]; mossFlags: number[]; yJitters: number[]; }
-    const courseData: StoneRow[] = [];
-    for (let r = 0; r < rows; r++) {
-      const cuts: number[] = [0];
-      const tones: number[] = [];
-      const warms: number[] = [];
-      const heights: number[] = [];
-      const mossFlags: number[] = [];
-      const yJitters: number[] = [];
-      let x = 0;
-      const startOff = rng() * 0.35;
-      while (x < 0.90) {
-        // Organic mix of squarish cobbles & slightly longer dressed stones (matches reference cottage & chimney rubble!)
-        const w = (0.72 + rng() * 0.98) / rows * 1.18;
-        x = Math.min(1.0, x + w);
-        cuts.push(x);
-        // Natural European limestone: bright warm cream-ivory mixed with medium gray-taupe & occasional dark ironstone!
-        const isDarkAccent = rng() < 0.13;
-        const tone = isDarkAccent ? (baseBright - 58 + rng() * 24) : (baseBright + (rng() - 0.36) * 54);
-        tones.push(tone);
-        warms.push((rng() - 0.38) * 18 + warmShift);
-        heights.push(172 + (rng() - 0.45) * 60);
-        mossFlags.push(rng() < 0.14 ? 0.45 + rng() * 0.45 : 0);
-        yJitters.push((rng() - 0.5) * 0.14);
-      }
-      courseData.push({ cuts: cuts.map(v => (v + startOff) % 1), tones, warms, heights, mossFlags, yJitters });
-    }
-
-    const rowUnit = 1.0 / rows;
-
-    for (let py = 0; py < S; py++) {
-      const v0 = py / S;
-      for (let px = 0; px < S; px++) {
-        const u0 = px / S;
-        // Subtle organic rock-edge perturbation proportional to stone size (never distorts into wedges!)
-        const angU = u0 * Math.PI * 2;
-        const angV = v0 * Math.PI * 2;
-        const wx = Math.cos(angU) * 1.8, wy = Math.sin(angU) * 1.8;
-        const wz = Math.cos(angV) * 1.8, ww = Math.sin(angV) * 1.8;
-        const warpU = (fbm2D(wx * 3.0 + 4.1, wz * 3.0 + wy * 2.0, 3, seed + 11) - 0.5) * rowUnit * 0.18;
-        const warpV = (fbm2D(wy * 3.0 - 2.3, ww * 3.0 + wx * 2.0, 3, seed + 23) - 0.5) * rowUnit * 0.20;
-
-        const u = ((u0 + warpU) % 1 + 1) % 1;
-        const v = ((v0 + warpV) % 1 + 1) % 1;
-
-        const rowF = v * rows;
-        const rowIdx = Math.floor(rowF) % rows;
-        const rowLocal = rowF - Math.floor(rowF);
-        const row = courseData[rowIdx];
-
-        let bestIdx = 0;
-        let distToJointU = 1.0;
-        let spanU = 0.1;
-        let relU = 0.5;
-        const nStones = row.tones.length;
-        for (let k = 0; k < nStones; k++) {
-          const a = row.cuts[k];
-          const b = row.cuts[(k + 1) % nStones];
-          const span = ((b - a) % 1 + 1) % 1;
-          const rel = ((u - a) % 1 + 1) % 1;
-          if (rel <= span + 1e-6) {
-            bestIdx = k;
-            spanU = Math.max(0.01, span);
-            relU = rel / spanU;
-            distToJointU = Math.min(rel, span - rel);
-            break;
-          }
-        }
-
-        // Convert both horizontal & vertical edge distances into stone-height units (0..0.5)!
-        const du = distToJointU / rowUnit;
-        const dv = Math.min(rowLocal, 1.0 - rowLocal);
-        // Smooth rounded-corner cobble SDF (eliminates razor-sharp wedgy corners!)
-        const cornerR = 0.18;
-        const qx = Math.max(0, cornerR - du);
-        const qy = Math.max(0, cornerR - dv);
-        const edgeDist = Math.min(du, dv) - Math.max(0, Math.hypot(qx, qy) - cornerR) * 0.55;
-
-        // Crisp proportional mortar joint (8% of stone height) + smooth domed cobble bevel (18%)!
-        const mortarW = 0.075;
-        const bevelW = 0.19;
-        const stoneMask = Math.max(0, Math.min(1, (edgeDist - mortarW) / bevelW));
-        const bevel = stoneMask * stoneMask * (3 - 2 * stoneMask);
-        const dome = Math.sin(Math.PI * Math.max(0, Math.min(1, relU))) * Math.sin(Math.PI * rowLocal);
-
-        // Fine porous limestone grain & subtle weathering
-        const micro = fbm2D(u0 * 44.0 + bestIdx * 3.1, v0 * 44.0 + rowIdx * 2.7, 3, seed + 71);
-        const pit = ridged2D(u0 * 78.0, v0 * 78.0, 2, seed + 89);
-        const chiselShade = (0.5 - rowLocal) * 16 + dome * 22 + (micro - 0.5) * 32 + (pit - 0.5) * 16;
-
-        // Soft recessed sandy-gray lime mortar (authentic depth without harsh black zebra bars!)
-        const mortarGrain = (pit - 0.5) * 16;
-        const mR = mortarLuma + 6 + mortarGrain;
-        const mG = mortarLuma + 4 + mortarGrain;
-        const mB = mortarLuma - 3 + mortarGrain;
-
-        const tone = row.tones[bestIdx];
-        const warm = row.warms[bestIdx];
-        const mossPatch = Math.max(0, fbm2D(u0 * 6.5 + 2.1, v0 * 6.5 - 1.3, 3, seed + 173) - 0.62) * 2.0 + row.mossFlags[bestIdx] * 0.18;
-        const mossK = Math.min(0.45, mossPatch * 0.42);
-
-        let sR = tone + warm + chiselShade;
-        let sG = tone + warm * 0.55 + chiselShade;
-        let sB = tone - warm * 0.45 + chiselShade * 0.92;
-
-        // Subtle dusty olive lichen clinging to occasional weathered stones
-        sR = sR * (1 - mossK * 0.42) + 74 * mossK * 0.42;
-        sG = sG * (1 - mossK * 0.26) + 88 * mossK * 0.26;
-        sB = sB * (1 - mossK * 0.54) + 38 * mossK * 0.54;
-
-        const r = mR * (1 - bevel) + sR * bevel;
-        const g = mG * (1 - bevel) + sG * bevel;
-        const b = mB * (1 - bevel) + sB * bevel;
-
-        const idx = (py * S + px) * 4;
-        img.data[idx] = Math.max(18, Math.min(248, r));
-        img.data[idx + 1] = Math.max(18, Math.min(246, g));
-        img.data[idx + 2] = Math.max(16, Math.min(238, b));
-        img.data[idx + 3] = 255;
-
-        const hVal = 22 + bevel * (row.heights[bestIdx] + dome * 42 + (micro - 0.5) * 44 + (pit - 0.5) * 24);
-        const bh = Math.max(0, Math.min(255, hVal));
-        bImg.data[idx] = bh;
-        bImg.data[idx + 1] = bh;
-        bImg.data[idx + 2] = bh;
-        bImg.data[idx + 3] = 255;
-      }
-    }
-    ctx.putImageData(img, 0, 0);
-    bctx.putImageData(bImg, 0, 0);
-    return [c, bc];
-  }
-
-  // Fine organic European limestone fieldstone rubble (20 courses for cottage/chimney, 18 for castle/bridge!)
-  const [stoneC, stoneBC] = buildRubbleStone(4242, 168, 12, 20, 74);
-  const [castleStoneC, castleStoneBC] = buildRubbleStone(7171, 154, 7, 18, 72);
-  const stoneColor = packCanvasRaw(stoneC, { repeat: [1, 1], srgb: true });
-  const stoneBump = packCanvasRaw(stoneBC, { repeat: [1, 1], srgb: false });
-  const castleStoneColor = packCanvasRaw(castleStoneC, { repeat: [1, 1], srgb: true });
-  const castleStoneBump = packCanvasRaw(castleStoneBC, { repeat: [1, 1], srgb: false });
-  return { plateColor, stoneColor, stoneBump, castleStoneColor, castleStoneBump };
+  return { map: packCanvasRaw(plateC, { srgb: true }) };
 }
 
-/** The roof shingles and oak timber: a part of their own so they paint beside the masonry (the
- * masonry worker was the loader's longest at ~590 ms, measured 2026-12-04). */
-function generateRoofTimberRaw(
-  onProgress?: (pct: number, label: string) => void
-): Pick<RawProceduralTextureBundle, RoofTimberKeys> {
-  onProgress?.(0.20, 'Weaving mossy roof shingles…');
+/** 2. Organic Hand-Laid Fieldstone & Medieval Rubble Masonry (proportional bevels, Voronoi-irregular stones, natural limestone palette — ZERO wedgy zebra artifacts!) */
+function buildRubbleStone(seed: number, baseBright: number, warmShift: number, rows: number, mortarLuma = 84): [AnyCanvas, AnyCanvas] {
+  const S = 512;
+  const [c, ctx] = makeCanvas(S, S);
+  const [bc, bctx] = makeCanvas(S, S);
+  const img = ctx.createImageData(S, S);
+  const bImg = bctx.createImageData(S, S);
 
-  // 3. Detailed Overlapping Weathered Slate Roof Shingles + Fibrous Moss Tufts (no blurry Perlin clouds!)
+  // Pre-generate seamless irregular coursed cobble/fieldstone grid (variable stone widths & heights!)
+  const rng = mulberry32(seed);
+  interface StoneRow { cuts: number[]; tones: number[]; warms: number[]; heights: number[]; mossFlags: number[]; yJitters: number[]; }
+  const courseData: StoneRow[] = [];
+  for (let r = 0; r < rows; r++) {
+    const cuts: number[] = [0];
+    const tones: number[] = [];
+    const warms: number[] = [];
+    const heights: number[] = [];
+    const mossFlags: number[] = [];
+    const yJitters: number[] = [];
+    let x = 0;
+    const startOff = rng() * 0.35;
+    while (x < 0.90) {
+      // Organic mix of squarish cobbles & slightly longer dressed stones (matches reference cottage & chimney rubble!)
+      const w = (0.72 + rng() * 0.98) / rows * 1.18;
+      x = Math.min(1.0, x + w);
+      cuts.push(x);
+      // Natural European limestone: bright warm cream-ivory mixed with medium gray-taupe & occasional dark ironstone!
+      const isDarkAccent = rng() < 0.13;
+      const tone = isDarkAccent ? (baseBright - 58 + rng() * 24) : (baseBright + (rng() - 0.36) * 54);
+      tones.push(tone);
+      warms.push((rng() - 0.38) * 18 + warmShift);
+      heights.push(172 + (rng() - 0.45) * 60);
+      mossFlags.push(rng() < 0.14 ? 0.45 + rng() * 0.45 : 0);
+      yJitters.push((rng() - 0.5) * 0.14);
+    }
+    courseData.push({ cuts: cuts.map(v => (v + startOff) % 1), tones, warms, heights, mossFlags, yJitters });
+  }
+
+  const rowUnit = 1.0 / rows;
+
+  for (let py = 0; py < S; py++) {
+    const v0 = py / S;
+    for (let px = 0; px < S; px++) {
+      const u0 = px / S;
+      // Subtle organic rock-edge perturbation proportional to stone size (never distorts into wedges!)
+      const angU = u0 * Math.PI * 2;
+      const angV = v0 * Math.PI * 2;
+      const wx = Math.cos(angU) * 1.8, wy = Math.sin(angU) * 1.8;
+      const wz = Math.cos(angV) * 1.8, ww = Math.sin(angV) * 1.8;
+      const warpU = (fbm2D(wx * 3.0 + 4.1, wz * 3.0 + wy * 2.0, 3, seed + 11) - 0.5) * rowUnit * 0.18;
+      const warpV = (fbm2D(wy * 3.0 - 2.3, ww * 3.0 + wx * 2.0, 3, seed + 23) - 0.5) * rowUnit * 0.20;
+
+      const u = ((u0 + warpU) % 1 + 1) % 1;
+      const v = ((v0 + warpV) % 1 + 1) % 1;
+
+      const rowF = v * rows;
+      const rowIdx = Math.floor(rowF) % rows;
+      const rowLocal = rowF - Math.floor(rowF);
+      const row = courseData[rowIdx];
+
+      let bestIdx = 0;
+      let distToJointU = 1.0;
+      let spanU = 0.1;
+      let relU = 0.5;
+      const nStones = row.tones.length;
+      for (let k = 0; k < nStones; k++) {
+        const a = row.cuts[k];
+        const b = row.cuts[(k + 1) % nStones];
+        const span = ((b - a) % 1 + 1) % 1;
+        const rel = ((u - a) % 1 + 1) % 1;
+        if (rel <= span + 1e-6) {
+          bestIdx = k;
+          spanU = Math.max(0.01, span);
+          relU = rel / spanU;
+          distToJointU = Math.min(rel, span - rel);
+          break;
+        }
+      }
+
+      // Convert both horizontal & vertical edge distances into stone-height units (0..0.5)!
+      const du = distToJointU / rowUnit;
+      const dv = Math.min(rowLocal, 1.0 - rowLocal);
+      // Smooth rounded-corner cobble SDF (eliminates razor-sharp wedgy corners!)
+      const cornerR = 0.18;
+      const qx = Math.max(0, cornerR - du);
+      const qy = Math.max(0, cornerR - dv);
+      const edgeDist = Math.min(du, dv) - Math.max(0, Math.hypot(qx, qy) - cornerR) * 0.55;
+
+      // Crisp proportional mortar joint (8% of stone height) + smooth domed cobble bevel (18%)!
+      const mortarW = 0.075;
+      const bevelW = 0.19;
+      const stoneMask = Math.max(0, Math.min(1, (edgeDist - mortarW) / bevelW));
+      const bevel = stoneMask * stoneMask * (3 - 2 * stoneMask);
+      const dome = Math.sin(Math.PI * Math.max(0, Math.min(1, relU))) * Math.sin(Math.PI * rowLocal);
+
+      // Fine porous limestone grain & subtle weathering
+      const micro = fbm2D(u0 * 44.0 + bestIdx * 3.1, v0 * 44.0 + rowIdx * 2.7, 3, seed + 71);
+      const pit = ridged2D(u0 * 78.0, v0 * 78.0, 2, seed + 89);
+      const chiselShade = (0.5 - rowLocal) * 16 + dome * 22 + (micro - 0.5) * 32 + (pit - 0.5) * 16;
+
+      // Soft recessed sandy-gray lime mortar (authentic depth without harsh black zebra bars!)
+      const mortarGrain = (pit - 0.5) * 16;
+      const mR = mortarLuma + 6 + mortarGrain;
+      const mG = mortarLuma + 4 + mortarGrain;
+      const mB = mortarLuma - 3 + mortarGrain;
+
+      const tone = row.tones[bestIdx];
+      const warm = row.warms[bestIdx];
+      const mossPatch = Math.max(0, fbm2D(u0 * 6.5 + 2.1, v0 * 6.5 - 1.3, 3, seed + 173) - 0.62) * 2.0 + row.mossFlags[bestIdx] * 0.18;
+      const mossK = Math.min(0.45, mossPatch * 0.42);
+
+      let sR = tone + warm + chiselShade;
+      let sG = tone + warm * 0.55 + chiselShade;
+      let sB = tone - warm * 0.45 + chiselShade * 0.92;
+
+      // Subtle dusty olive lichen clinging to occasional weathered stones
+      sR = sR * (1 - mossK * 0.42) + 74 * mossK * 0.42;
+      sG = sG * (1 - mossK * 0.26) + 88 * mossK * 0.26;
+      sB = sB * (1 - mossK * 0.54) + 38 * mossK * 0.54;
+
+      const r = mR * (1 - bevel) + sR * bevel;
+      const g = mG * (1 - bevel) + sG * bevel;
+      const b = mB * (1 - bevel) + sB * bevel;
+
+      const idx = (py * S + px) * 4;
+      img.data[idx] = Math.max(18, Math.min(248, r));
+      img.data[idx + 1] = Math.max(18, Math.min(246, g));
+      img.data[idx + 2] = Math.max(16, Math.min(238, b));
+      img.data[idx + 3] = 255;
+
+      const hVal = 22 + bevel * (row.heights[bestIdx] + dome * 42 + (micro - 0.5) * 44 + (pit - 0.5) * 24);
+      const bh = Math.max(0, Math.min(255, hVal));
+      bImg.data[idx] = bh;
+      bImg.data[idx + 1] = bh;
+      bImg.data[idx + 2] = bh;
+      bImg.data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  bctx.putImageData(bImg, 0, 0);
+  return [c, bc];
+}
+
+/** Hand-laid rubble masonry in one of two looks (see texture.fieldstone and texture.castleStone). */
+export function drawRubbleStone(p: RubbleStoneLook): TextureMaps {
+  const [c, bc] = buildRubbleStone(p.seed, p.brightness, p.warmShift, p.rows, p.mortarLuma);
+  return {
+    map: packCanvasRaw(c, { repeat: [1, 1], srgb: true }),
+    bump: packCanvasRaw(bc, { repeat: [1, 1], srgb: false }),
+  };
+}
+
+/** 3. Detailed Overlapping Weathered Slate Roof Shingles + Fibrous Moss Tufts (no blurry Perlin clouds!) */
+export function drawSlateShingles(): TextureMaps {
   const [roofC, roofCtx] = makeCanvas(512, 512);
   const [roofBC, roofBCtx] = makeCanvas(512, 512);
   {
@@ -493,11 +563,14 @@ function generateRoofTimberRaw(
     roofCtx.putImageData(img, 0, 0);
     roofBCtx.putImageData(bImg, 0, 0);
   }
-  const roofColor = packCanvasRaw(roofC, { repeat: [1, 1], srgb: true });
-  const roofBump = packCanvasRaw(roofBC, { repeat: [1, 1], srgb: false });
-  onProgress?.(0.28, 'Graining weathered oak timber…');
+  return {
+    map: packCanvasRaw(roofC, { repeat: [1, 1], srgb: true }),
+    bump: packCanvasRaw(roofBC, { repeat: [1, 1], srgb: false }),
+  };
+}
 
-  // 4. High-Detail Weathered Oak Timber Planks + Damp Green Algae/Moss Patina (color + bump!)
+/** 4. High-Detail Weathered Oak Timber Planks + Damp Green Algae/Moss Patina (color + bump!) */
+export function drawOakPlanks(): TextureMaps {
   const [woodC, woodCtx] = makeCanvas(512, 512);
   const [woodBC, woodBCtx] = makeCanvas(512, 512);
   {
@@ -566,10 +639,14 @@ function generateRoofTimberRaw(
     woodCtx.putImageData(img, 0, 0);
     woodBCtx.putImageData(bImg, 0, 0);
   }
-  const woodColor = packCanvasRaw(woodC, { srgb: true });
-  const woodBump = packCanvasRaw(woodBC, { srgb: false });
+  return {
+    map: packCanvasRaw(woodC, { srgb: true }),
+    bump: packCanvasRaw(woodBC, { srgb: false }),
+  };
+}
 
-  // 4a. Continuous Solid Timber Beam Wood (horizontal fibers along U, ZERO plank seams -> bargeboards, lintels, beams!)
+/** 4a. Continuous Solid Timber Beam Wood (horizontal fibers along U, ZERO plank seams -> bargeboards, lintels, beams!) */
+export function drawBeamWood(): TextureMaps {
   const [beamC, beamCtx] = makeCanvas(256, 256);
   const [beamBC, beamBCtx] = makeCanvas(256, 256);
   {
@@ -615,17 +692,14 @@ function generateRoofTimberRaw(
     beamCtx.putImageData(img, 0, 0);
     beamBCtx.putImageData(bImg, 0, 0);
   }
-  const beamWoodColor = packCanvasRaw(beamC, { srgb: true });
-  const beamWoodBump = packCanvasRaw(beamBC, { srgb: false });
-  return { roofColor, roofBump, woodColor, woodBump, beamWoodColor, beamWoodBump };
+  return {
+    map: packCanvasRaw(beamC, { srgb: true }),
+    bump: packCanvasRaw(beamBC, { srgb: false }),
+  };
 }
 
-function generateNatureRaw(
-  onProgress?: (pct: number, label: string) => void
-): Pick<RawProceduralTextureBundle, NatureKeys> {
-  onProgress?.(0.35, 'Sculpting limestone & cliff rock…');
-
-  // 4b. Fine-Grained Dressed Weathered Limestone Surface (specifically for individual 3D stone blocks — NO black cliff-crack blotches!)
+/** 4b. Fine-Grained Dressed Weathered Limestone Surface (specifically for individual 3D stone blocks — NO black cliff-crack blotches!) */
+export function drawLimestoneBlock(): TextureMaps {
   const [lsC, lsCtx] = makeCanvas(512, 512);
   const [lsBC, lsBCtx] = makeCanvas(512, 512);
   {
@@ -673,10 +747,14 @@ function generateNatureRaw(
     lsCtx.putImageData(img, 0, 0);
     lsBCtx.putImageData(bImg, 0, 0);
   }
-  const limestoneBlockColor = packCanvasRaw(lsC, { repeat: [1, 1], srgb: true });
-  const limestoneBlockBump = packCanvasRaw(lsBC, { repeat: [1, 1], srgb: false });
+  return {
+    map: packCanvasRaw(lsC, { repeat: [1, 1], srgb: true }),
+    bump: packCanvasRaw(lsBC, { repeat: [1, 1], srgb: false }),
+  };
+}
 
-  // 5. High-Frequency Craggy Soil & Roots Cutout Cross-Section (color + bump -> lifts soil Gx from 3.1 to >6.5!)
+/** 5. High-Frequency Craggy Soil & Roots Cutout Cross-Section (color + bump -> lifts soil Gx from 3.1 to >6.5!) */
+export function drawSoilSection(): TextureMaps {
   const [soilC, soilCtx] = makeCanvas(512, 256);
   const [soilBC, soilBCtx] = makeCanvas(512, 256);
   {
@@ -723,10 +801,14 @@ function generateNatureRaw(
     soilCtx.putImageData(img, 0, 0);
     soilBCtx.putImageData(bImg, 0, 0);
   }
-  const soilColor = packCanvasRaw(soilC, { repeat: [11, 1], srgb: true });
-  const soilBump = packCanvasRaw(soilBC, { repeat: [11, 1], srgb: false });
+  return {
+    map: packCanvasRaw(soilC, { repeat: [11, 1], srgb: true }),
+    bump: packCanvasRaw(soilBC, { repeat: [11, 1], srgb: false }),
+  };
+}
 
-  // 6. High-Frequency Terrain Micro-Detail Texture (pebbles, soil grain & dark turf crevices)
+/** 6. High-Frequency Terrain Micro-Detail Texture (pebbles, soil grain & dark turf crevices) */
+export function drawTerrainDetail(): TextureMaps {
   const [tdC, tdCtx] = makeCanvas(512, 512);
   {
     const img = tdCtx.createImageData(512, 512);
@@ -744,9 +826,11 @@ function generateNatureRaw(
     }
     tdCtx.putImageData(img, 0, 0);
   }
-  const terrainDetail = packCanvasRaw(tdC, { repeat: [9, 9], srgb: true });
+  return { map: packCanvasRaw(tdC, { repeat: [9, 9], srgb: true }) };
+}
 
-  // 7. Fractured Stratified Granite & Limestone Cliff Rock (sharp cleavage cracks, strata ledges, mineral grain!)
+/** 7. Fractured Stratified Granite & Limestone Cliff Rock (sharp cleavage cracks, strata ledges, mineral grain!) */
+export function drawCliffRock(): TextureMaps {
   const [rkC, rkCtx] = makeCanvas(512, 512);
   const [rkBC, rkBCtx] = makeCanvas(512, 512);
   {
@@ -796,11 +880,14 @@ function generateNatureRaw(
     rkCtx.putImageData(img, 0, 0);
     rkBCtx.putImageData(bImg, 0, 0);
   }
-  const rockColor = packCanvasRaw(rkC, { repeat: [1, 1], srgb: true });
-  const rockBump = packCanvasRaw(rkBC, { repeat: [1, 1], srgb: false });
-  onProgress?.(0.46, 'Drawing forest canopy & ferns…');
+  return {
+    map: packCanvasRaw(rkC, { repeat: [1, 1], srgb: true }),
+    bump: packCanvasRaw(rkBC, { repeat: [1, 1], srgb: false }),
+  };
+}
 
-  // 8. PHOTOGRAPHIC 512x512 BOTANICAL LEAF-TWIG SPRAY (real woody twigs, serrated ovate leaves, venation & cast micro-AO!)
+/** 8. PHOTOGRAPHIC 512x512 BOTANICAL LEAF-TWIG SPRAY (real woody twigs, serrated ovate leaves, venation & cast micro-AO!) */
+export function drawLeafCluster(p: LeafClusterLook): TextureMaps {
   const [leafC, leafCtx] = makeCanvas(512, 512);
   {
     leafCtx.clearRect(0, 0, 512, 512);
@@ -864,9 +951,9 @@ function generateNatureRaw(
 
       // Rich base-to-tip & half-blade lighting gradient (gives each individual leaf real 3D folded volume!)
       const jitter = (rng() - 0.5) * 18;
-      const baseR = Math.round(Math.max(18, Math.min(235, 38 + tone * 116 + jitter)));
-      const baseG = Math.round(Math.max(26, Math.min(248, 56 + tone * 134 + jitter * 0.9)));
-      const baseB = Math.round(Math.max(14, Math.min(180, 20 + tone * 58 + jitter * 0.5)));
+      const baseR = Math.round(Math.max(18, Math.min(235, p.shade[0] + tone * (p.sun[0] - p.shade[0]) + jitter)));
+      const baseG = Math.round(Math.max(26, Math.min(248, p.shade[1] + tone * (p.sun[1] - p.shade[1]) + jitter * 0.9)));
+      const baseB = Math.round(Math.max(14, Math.min(180, p.shade[2] + tone * (p.sun[2] - p.shade[2]) + jitter * 0.5)));
 
       const grad = leafCtx.createLinearGradient(0, -wid * 0.6, len, wid * 0.6);
       grad.addColorStop(0.0, `rgb(${Math.round(baseR * 0.68)},${Math.round(baseG * 0.72)},${Math.round(baseB * 0.66)})`);
@@ -884,7 +971,7 @@ function generateNatureRaw(
       leafCtx.fillRect(0, 0, len, wid * 1.2);
       // Warm sunlit upper-edge translucency sheen on upper-tier leaves
       if (tone > 0.45) {
-        leafCtx.fillStyle = `rgba(235, 245, 165, ${(0.08 + (tone - 0.45) * 0.14).toFixed(3)})`;
+        leafCtx.fillStyle = `rgba(${p.sheen[0]}, ${p.sheen[1]}, ${p.sheen[2]}, ${(0.08 + (tone - 0.45) * 0.14).toFixed(3)})`;
         leafCtx.fillRect(len * 0.18, -wid * 1.1, len * 0.85, wid * 0.95);
       }
       leafCtx.restore();
@@ -996,9 +1083,11 @@ function generateNatureRaw(
 
     bleedTransparentRGB(leafC, 6);
   }
-  const leafCluster = packCanvasRaw(leafC, { srgb: true, clamp: true });
+  return { map: packCanvasRaw(leafC, { srgb: true, clamp: true }) };
+}
 
-  // 9. HIGH-CONTRAST FEATHERY SPRUCE/PINE BOUGH (dark shaded interior + crisp fine needles + RGB bleed!)
+/** 9. HIGH-CONTRAST FEATHERY SPRUCE/PINE BOUGH (dark shaded interior + crisp fine needles + RGB bleed!) */
+export function drawPineBough(): TextureMaps {
   const [pineC, pineCtx] = makeCanvas(256, 256);
   {
     pineCtx.clearRect(0, 0, 256, 256);
@@ -1037,11 +1126,13 @@ function generateNatureRaw(
     }
     bleedTransparentRGB(pineC, 4);
   }
-  const pineBough = packCanvasRaw(pineC, { srgb: true, clamp: true });
+  return { map: packCanvasRaw(pineC, { srgb: true, clamp: true }) };
+}
 
-  // 9b. Spruce whorl seen from above: 11 boughs of uneven length, each with forward-swept side twigs
-  // that carry fine needles. Drawn at 1024 px so single needles still resolve in close-up views.
-  // Gaps between boughs are transparent, which gives each tier a feathered outline.
+/** 9b. Spruce whorl seen from above: 11 boughs of uneven length, each with forward-swept side twigs
+ * that carry fine needles. Drawn at 1024 px so single needles still resolve in close-up views.
+ * Gaps between boughs are transparent, which gives each tier a feathered outline. */
+export function drawSpruceWhorl(): TextureMaps {
   const [spruceC, spruceCtx] = makeCanvas(1024, 1024);
   {
     const ctx = spruceCtx;
@@ -1117,9 +1208,11 @@ function generateNatureRaw(
     }
     bleedTransparentRGB(spruceC, 3);
   }
-  const spruceWhorl = packCanvasRaw(spruceC, { srgb: true, clamp: true });
+  return { map: packCanvasRaw(spruceC, { srgb: true, clamp: true }) };
+}
 
-  // 9b. High-Resolution 512x512 Bipinnate Woodland Lady-Fern Frond (delicate rounded pinnules, dark rachis & venation!)
+/** 9b. High-Resolution 512x512 Bipinnate Woodland Lady-Fern Frond (delicate rounded pinnules, dark rachis & venation!) */
+export function drawFernFrond(p: FernFrondLook): TextureMaps {
   const [fernC, fernCtx] = makeCanvas(512, 512);
   {
     const W = 512, H = 512;
@@ -1128,9 +1221,9 @@ function generateNatureRaw(
 
     // Tapered organic central rachis stem (dark chestnut-olive at base -> fresh bright chartreuse at tip)
     const stemGrad = fernCtx.createLinearGradient(0, H, 0, 12);
-    stemGrad.addColorStop(0.0, 'rgb(54, 62, 26)');
-    stemGrad.addColorStop(0.45, 'rgb(96, 132, 42)');
-    stemGrad.addColorStop(1.0, 'rgb(158, 198, 64)');
+    stemGrad.addColorStop(0.0, rgb(p.stem[0]));
+    stemGrad.addColorStop(0.45, rgb(p.stem[1]));
+    stemGrad.addColorStop(1.0, rgb(p.stem[2]));
     fernCtx.strokeStyle = stemGrad;
     fernCtx.lineCap = 'round';
     for (let y = H - 6; y > 16; y -= 6) {
@@ -1159,9 +1252,9 @@ function generateNatureRaw(
         const ny = dx * side;
 
         const fresh = Math.pow(t, 1.25);
-        const baseR = Math.round(68 + fresh * 74 + (fRng() - 0.5) * 14);
-        const baseG = Math.round(112 + fresh * 78 + (fRng() - 0.5) * 16);
-        const baseB = Math.round(32 + fresh * 24 + (fRng() - 0.5) * 8);
+        const baseR = Math.round(p.old[0] + fresh * (p.fresh[0] - p.old[0]) + (fRng() - 0.5) * 14);
+        const baseG = Math.round(p.old[1] + fresh * (p.fresh[1] - p.old[1]) + (fRng() - 0.5) * 16);
+        const baseB = Math.round(p.old[2] + fresh * (p.fresh[2] - p.old[2]) + (fRng() - 0.5) * 8);
 
         // Delicate pinna midrib stalk
         fernCtx.strokeStyle = `rgb(${Math.round(baseR * 0.84)},${Math.round(baseG * 0.90)},${Math.round(baseB * 0.78)})`;
@@ -1210,12 +1303,14 @@ function generateNatureRaw(
     }
     bleedTransparentRGB(fernC, 5);
   }
-  const fernFrond = packCanvasRaw(fernC, { srgb: true, clamp: true });
+  return { map: packCanvasRaw(fernC, { srgb: true, clamp: true }) };
+}
 
-  // 9d. High-Resolution 512x512 Botanical Flower Petal, Stamen & Spire Floret Atlas:
-  //   - Left half  (u 0.00..0.50, v 0.00..1.00): Silky ruffled obovate wildflower petal (translucent radiating veins, soft apical cleft, shaded nectar throat)
-  //   - Top-right  (u 0.50..1.00, v 0.50..1.00): Stippled golden pollen disc + fine radiating botanical anther filaments
-  //   - Bot-right  (u 0.50..1.00, v 0.00..0.50): Open-lipped speckled foxglove/lupine floret petal with ruffled margin & throat spots
+/** 9d. High-Resolution 512x512 Botanical Flower Petal, Stamen & Spire Floret Atlas:
+ *   - Left half  (u 0.00..0.50, v 0.00..1.00): Silky ruffled obovate wildflower petal (translucent radiating veins, soft apical cleft, shaded nectar throat)
+ *   - Top-right  (u 0.50..1.00, v 0.50..1.00): Stippled golden pollen disc + fine radiating botanical anther filaments
+ *   - Bot-right  (u 0.50..1.00, v 0.00..0.50): Open-lipped speckled foxglove/lupine floret petal with ruffled margin & throat spots */
+export function drawFlowerPetals(): TextureMaps {
   const [petalC, petalCtx] = makeCanvas(512, 512);
   {
     const pRng = mulberry32(88421);
@@ -1369,9 +1464,11 @@ function generateNatureRaw(
 
     bleedTransparentRGB(petalC, 5);
   }
-  const flowerPetal = packCanvasRaw(petalC, { srgb: true, clamp: true });
+  return { map: packCanvasRaw(petalC, { srgb: true, clamp: true }) };
+}
 
-  // 9e. 256x256 Woodland Fungi / Toadstool Atlas (top half = speckled organic cap, bottom-left = radial gills, bottom-right = fibrous stalk)
+/** 9e. 256x256 Woodland Fungi / Toadstool Atlas (top half = speckled organic cap, bottom-left = radial gills, bottom-right = fibrous stalk) */
+export function drawMushrooms(): TextureMaps {
   const [mushC, mushCtx] = makeCanvas(256, 256);
   {
     const mRng = mulberry32(51903);
@@ -1437,21 +1534,23 @@ function generateNatureRaw(
       mushCtx.stroke();
     }
   }
-  const mushroomAtlas = packCanvasRaw(mushC, { srgb: true, clamp: true });
+  return { map: packCanvasRaw(mushC, { srgb: true, clamp: true }) };
+}
 
-  // 9f. 256x256 Fibrous Botanical Blade & Velvet Cattail Texture:
-  //   - Left half  (u 0..0.5): Parallel chlorophyll veins + central vascular midrib for grass, sedge, stems & basal leaves
-  //   - Right half (u 0.5..1.0): Dense velvety fuzzy seed-fluff micro-grain for dark-espresso cattail heads
+/** 9f. 256x256 Fibrous Botanical Blade & Velvet Cattail Texture:
+ *   - Left half  (u 0..0.5): Parallel chlorophyll veins + central vascular midrib for grass, sedge, stems & basal leaves
+ *   - Right half (u 0.5..1.0): Dense velvety fuzzy seed-fluff micro-grain for dark-espresso cattail heads */
+export function drawBladeDetail(p: BladeDetailLook): TextureMaps {
   const [bladeC, bladeCtx] = makeCanvas(256, 256);
   {
     const bRng = mulberry32(30917);
     // Left half: smooth botanical blade base with subtle midrib highlight & parallel veins
     const bGrad = bladeCtx.createLinearGradient(0, 0, 128, 0);
-    bGrad.addColorStop(0.00, 'rgb(196, 206, 184)');
-    bGrad.addColorStop(0.42, 'rgb(228, 236, 214)');
-    bGrad.addColorStop(0.50, 'rgb(252, 255, 236)');
-    bGrad.addColorStop(0.58, 'rgb(228, 236, 214)');
-    bGrad.addColorStop(1.00, 'rgb(196, 206, 184)');
+    bGrad.addColorStop(0.00, rgb(p.blade[0]));
+    bGrad.addColorStop(0.42, rgb(p.blade[1]));
+    bGrad.addColorStop(0.50, rgb(p.blade[2]));
+    bGrad.addColorStop(0.58, rgb(p.blade[1]));
+    bGrad.addColorStop(1.00, rgb(p.blade[0]));
     bladeCtx.fillStyle = bGrad;
     bladeCtx.fillRect(0, 0, 128, 256);
     for (let i = 0; i < 42; i++) {
@@ -1475,13 +1574,15 @@ function generateNatureRaw(
       bladeCtx.fillRect(x, y, 2.2, 1.5);
     }
   }
-  const bladeDetail = packCanvasRaw(bladeC, { srgb: true, clamp: true });
+  return { map: packCanvasRaw(bladeC, { srgb: true, clamp: true }) };
+}
 
-  // 9g. 512x512 Botanical 3D Single-Leaf, Hosta, Fern-Pinna & Woody-Twig Atlas (alpha-cutout with edge-bled RGB!):
-  //   - Top-Left  (u 0.00..0.50, v 0.50..1.00): Single finely serrated ovate beech/hazel leaf (14 teeth, midrib, lateral veins)
-  //   - Top-Right (u 0.50..1.00, v 0.50..1.00): Smooth curved cordate-ovate ribbed woodland hosta leaf (zero polygon corners!)
-  //   - Bot-Left  (u 0.00..0.50, v 0.00..0.50): Feathered individual fern pinna with 9 pairs of rounded sub-pinnules (for 3D bipinnate ferns!)
-  //   - Bot-Right (u 0.50..1.00, v 0.00..0.50): Solid opaque dark fibrous woody shrub twig bark with pale lenticels
+/** 9g. 512x512 Botanical 3D Single-Leaf, Hosta, Fern-Pinna & Woody-Twig Atlas (alpha-cutout with edge-bled RGB!):
+ *   - Top-Left  (u 0.00..0.50, v 0.50..1.00): Single finely serrated ovate beech/hazel leaf (14 teeth, midrib, lateral veins)
+ *   - Top-Right (u 0.50..1.00, v 0.50..1.00): Smooth curved cordate-ovate ribbed woodland hosta leaf (zero polygon corners!)
+ *   - Bot-Left  (u 0.00..0.50, v 0.00..0.50): Feathered individual fern pinna with 9 pairs of rounded sub-pinnules (for 3D bipinnate ferns!)
+ *   - Bot-Right (u 0.50..1.00, v 0.00..0.50): Solid opaque dark fibrous woody shrub twig bark with pale lenticels */
+export function drawFoliageAtlas(p: FoliageAtlasLook): TextureMaps {
   const [f3dC, f3dCtx] = makeCanvas(512, 512);
   {
     const lRng = mulberry32(94127);
@@ -1524,10 +1625,10 @@ function generateNatureRaw(
     f3dCtx.closePath();
 
     const bladeGrad = f3dCtx.createLinearGradient(128, 248, 128, 8);
-    bladeGrad.addColorStop(0.00, 'rgb(138, 162, 108)');
-    bladeGrad.addColorStop(0.32, 'rgb(184, 206, 146)');
-    bladeGrad.addColorStop(0.78, 'rgb(214, 232, 166)');
-    bladeGrad.addColorStop(1.00, 'rgb(232, 244, 178)');
+    bladeGrad.addColorStop(0.00, rgb(p.leaf[0]));
+    bladeGrad.addColorStop(0.32, rgb(p.leaf[1]));
+    bladeGrad.addColorStop(0.78, rgb(p.leaf[2]));
+    bladeGrad.addColorStop(1.00, rgb(p.leaf[3]));
     f3dCtx.fillStyle = bladeGrad;
     f3dCtx.fill();
     f3dCtx.clip();
@@ -1594,10 +1695,10 @@ function generateNatureRaw(
     f3dCtx.closePath();
 
     const hGrad = f3dCtx.createLinearGradient(384, 248, 384, 8);
-    hGrad.addColorStop(0.00, 'rgb(88, 122, 68)');
-    hGrad.addColorStop(0.45, 'rgb(126, 164, 92)');
-    hGrad.addColorStop(0.88, 'rgb(154, 188, 108)');
-    hGrad.addColorStop(1.00, 'rgb(174, 204, 122)');
+    hGrad.addColorStop(0.00, rgb(p.hosta[0]));
+    hGrad.addColorStop(0.45, rgb(p.hosta[1]));
+    hGrad.addColorStop(0.88, rgb(p.hosta[2]));
+    hGrad.addColorStop(1.00, rgb(p.hosta[3]));
     f3dCtx.fillStyle = hGrad;
     f3dCtx.fill();
     f3dCtx.clip();
@@ -1648,8 +1749,8 @@ function generateNatureRaw(
         f3dCtx.translate(128, y + (side === 1 ? -4 : 0));
         f3dCtx.rotate(ang - Math.PI * 0.5);
         const sg = f3dCtx.createLinearGradient(0, 0, subLen, 0);
-        sg.addColorStop(0.0, `rgb(${Math.round(112 * sh)},${Math.round(146 * sh)},${Math.round(64 * sh)})`);
-        sg.addColorStop(1.0, `rgb(${Math.round(196 * sh)},${Math.round(224 * sh)},${Math.round(112 * sh)})`);
+        sg.addColorStop(0.0, `rgb(${Math.round(p.pinna[0][0] * sh)},${Math.round(p.pinna[0][1] * sh)},${Math.round(p.pinna[0][2] * sh)})`);
+        sg.addColorStop(1.0, `rgb(${Math.round(p.pinna[1][0] * sh)},${Math.round(p.pinna[1][1] * sh)},${Math.round(p.pinna[1][2] * sh)})`);
         f3dCtx.fillStyle = sg;
         f3dCtx.beginPath();
         f3dCtx.moveTo(-2, -subW * 0.55);
@@ -1663,7 +1764,7 @@ function generateNatureRaw(
     f3dCtx.restore();
 
     // --- D) BOTTOM-RIGHT (x 256..512, y 256..512 => UV u 0.5..1.0, v 0.0..0.5): Solid Opaque Woody Shrub Bark ---
-    f3dCtx.fillStyle = 'rgb(142, 114, 88)';
+    f3dCtx.fillStyle = rgb(p.twig);
     f3dCtx.fillRect(256, 256, 256, 256);
     for (let i = 0; i < 120; i++) {
       const bx = 256 + lRng() * 256;
@@ -1682,10 +1783,11 @@ function generateNatureRaw(
 
     bleedTransparentRGB(f3dC, 5);
   }
-  const foliage3DAtlas = packCanvasRaw(f3dC, { srgb: true, clamp: true });
+  return { map: packCanvasRaw(f3dC, { srgb: true, clamp: true }) };
+}
 
-
-  // 10. Soft Wispy Smoke Puff Sprite
+/** 10. Soft Wispy Smoke Puff Sprite */
+export function drawSmokePuff(): TextureMaps {
   const [smC, smCtx] = makeCanvas(128, 128);
   {
     const img = smCtx.createImageData(128, 128);
@@ -1706,9 +1808,9 @@ function generateNatureRaw(
     }
     smCtx.putImageData(img, 0, 0);
   }
-  const smokeSprite = packCanvasRaw(smC, { srgb: true, clamp: true });
-  return { limestoneBlockColor, limestoneBlockBump, soilColor, soilBump, terrainDetail, rockColor, rockBump, leafCluster, pineBough, spruceWhorl, fernFrond, flowerPetal, mushroomAtlas, bladeDetail, foliage3DAtlas, smokeSprite };
+  return { map: packCanvasRaw(smC, { srgb: true, clamp: true }) };
 }
+
 
 function generatePBRPartRaw(
   half: PBRHalf,
@@ -1754,6 +1856,15 @@ export function collectTextureBundleTransferables(bundle: RawTexturePart): Trans
   const out: Transferable[] = bundle.pbr ? collectPBRTransferables(bundle.pbr) : [];
   for (const m of rawMaps) if (m) out.push(m.data.buffer);
   return out;
+}
+
+/** Dev only (look hot swap): new bytes into a live map, so every material that samples it updates. */
+export function refillTexture(tex: THREE.Texture, raw: RawTextureData): void {
+  // GPU storage is sized once; a new size needs new storage.
+  const img = tex.image as { width: number; height: number };
+  if (img.width !== raw.width || img.height !== raw.height) tex.dispose();
+  tex.image = { data: raw.data, width: raw.width, height: raw.height };
+  tex.needsUpdate = true;
 }
 
 export function hydrateProceduralTextures(

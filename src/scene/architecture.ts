@@ -32,6 +32,7 @@ import type { ProceduralTextureSet } from './textures';
 import { getControlMode, type SceneVariant } from './params';
 import { mergeIndexed, mergePart } from './mergeParts';
 import { standardMaterial, triplanarMaterial } from '../look/material';
+import { look } from '../look/layer';
 
 export interface SmokePlumeConfig {
   origin: THREE.Vector3;
@@ -1791,6 +1792,7 @@ function* buildArchitectureSteps(
   scene.add(tailStonesInst);
 
   let villageGlow: THREE.PointLight | null = null;
+  const hearth = look('light.hearthGlow');
   if (!isNonClassic) {
   // True bulged coopered wooden barrels (LatheGeometry curved stave belly + recessed top lid + 3 forged iron hoops!)
   const barrelProfile = [
@@ -1903,7 +1905,7 @@ function* buildArchitectureSteps(
   scene.add(logInst);
 
   // Subtle warm village courtyard hearth spill (strictly off/whisper-soft in Day so rocking-chair villager never glows; cozy at night!)
-  villageGlow = new THREE.PointLight(0xffa442, 0.04, 3.0, 2);
+  villageGlow = new THREE.PointLight(hearth.color, hearth.intensity, hearth.distance, 2);
   villageGlow.position.set(-2.15, 1.88, 0.95);
   scene.add(villageGlow);
   } // end if (!isModern) village props & yard
@@ -2893,9 +2895,9 @@ function* buildArchitectureSteps(
         wheelGroup.rotation.x -= dt * 1.15;
         windowGlowUniforms.uTime.value = time;
         if (villageGlow) {
-          const baseGlow = 0.04 + nightAmt * 2.35;
+          const baseGlow = hearth.intensity + nightAmt * hearth.night.intensity;
           villageGlow.intensity = baseGlow * (1.0 + Math.sin(time * 2.2) * 0.025 + Math.cos(time * 3.5) * 0.012);
-          villageGlow.distance = 3.2 + nightAmt * 2.4;
+          villageGlow.distance = hearth.distance + nightAmt * hearth.night.distance;
         }
       }
       for (const fn of modernUpdaters) fn(time, dt);

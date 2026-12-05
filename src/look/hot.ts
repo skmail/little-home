@@ -5,7 +5,8 @@
 // drops this module.
 import { beginLookSwap, endLookSwap, look, watchLook } from './layer';
 import { pbr } from './atlas/pbr';
-import { refillPBRSet, type ForgedPBRCollection, type RawPBRCollection } from '../scene/pbrMaterialForge';
+import { refillPBRSet, type RawPBRCollection } from '../scene/pbrMaterialForge';
+import { drawTexture, refillTexture, TEXTURE_PARTS, type ProceduralTextureSet } from '../scene/textures';
 
 const LOOK_MODULE = /^\/src\/look\/(atlas|effects)\//;
 
@@ -27,10 +28,20 @@ export function installLookHotSwap(hot: NonNullable<ImportMeta['hot']>): void {
   });
 }
 
-/** A changed texture generator runs again here, on the main thread, into the live textures. */
-export function watchPbrTextures(sets: ForgedPBRCollection): void {
+/** A changed texture generator or value runs the generator again here, on the main thread, into the live textures. */
+export function watchTextures(set: ProceduralTextureSet): void {
   for (const id of Object.keys(pbr) as (keyof typeof pbr)[]) {
-    const set = sets[id.slice('pbr.'.length) as keyof RawPBRCollection];
-    watchLook(() => look(id), (t) => refillPBRSet(set, t.generator(t.size)));
+    const pbrSet = set.pbr[id.slice('pbr.'.length) as keyof RawPBRCollection];
+    watchLook(() => look(id), (t) => refillPBRSet(pbrSet, t.generator(t.size)));
+  }
+  for (const t of Object.values(TEXTURE_PARTS).flat()) {
+    watchLook(
+      () => look(t.id),
+      () => {
+        const maps = drawTexture(t.id);
+        refillTexture(set[t.map], maps.map);
+        if (t.bump && maps.bump) refillTexture(set[t.bump], maps.bump);
+      }
+    );
   }
 }

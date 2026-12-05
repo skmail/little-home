@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { WATER_BACKDROP_UNIFORMS } from '../waterPass';
 import { WATER_SIM_UNIFORMS } from '../waterSimPass';
+import { glsl, look } from '../look/layer';
 
 // Reworked Physical Water Surface Material driven by Real-Time GPU 2D Shallow-Water Simulation:
 //   - Live 256x256 RGBA16F wave heightfield & velocity field (`tWaterSim`) drives vertex swell,
@@ -18,13 +19,8 @@ import { WATER_SIM_UNIFORMS } from '../waterSimPass';
 //   aFlow    float  1 flowing river/race .. 0 still sheltered pool
 //   aRiverUV vec2   (lateral offset, distance along the flow) in world units (used for waterfall strand flow)
 
-export const WATER_PARAMS = {
-  deep: 0x043344,     // deep alpine sapphire-emerald abyss
-  mid: 0x0b818c,      // crystal jewel-turquoise river body
-  shallow: 0x56d8c6,  // sunlit clear aquamarine shallows
-  foam: 0xf7fcfc,     // crisp aerated ivory seafoam
-  roughness: 0.028,
-  bump: 0.14,         // quiet, silky, natural liquid-glass micro-ripples (zero stripes or chop!)
+// The look (colours, ripple strength, gloss) is the atlas entry water.river; these are the motion.
+const WATER_PARAMS = {
   flowSpeed: 0.36,    // calm, natural flowing river drift
   fallSpeed: 2.65,    // natural smooth falling waterfall flow
 };
@@ -51,6 +47,7 @@ export interface WaterMaterial {
 }
 
 export function createWaterMaterial(clipRadius: number): WaterMaterial {
+  const w = look('water.river');
   const uniforms = {
     uTime: WATER_ENV_UNIFORMS.uWaterTime,
     uNight: WATER_ENV_UNIFORMS.uWaterNight,
@@ -69,20 +66,20 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
     uWaterSimBounds: WATER_SIM_UNIFORMS.uWaterSimBounds,
     uHasWaterSim: WATER_SIM_UNIFORMS.uHasWaterSim,
     uFallScroll: { value: 0 },
-    uDeep: { value: new THREE.Color(WATER_PARAMS.deep) },
-    uMid: { value: new THREE.Color(WATER_PARAMS.mid) },
-    uShallow: { value: new THREE.Color(WATER_PARAMS.shallow) },
-    uFoam: { value: new THREE.Color(WATER_PARAMS.foam) },
-    uBump: { value: WATER_PARAMS.bump },
+    uDeep: { value: new THREE.Color(w.deep) },
+    uMid: { value: new THREE.Color(w.mid) },
+    uShallow: { value: new THREE.Color(w.shallow) },
+    uFoam: { value: new THREE.Color(w.foam) },
+    uBump: { value: w.bump },
     uFlowSpeed: { value: WATER_PARAMS.flowSpeed },
     uClipRadius: { value: clipRadius },
   };
 
   const material = new THREE.MeshStandardMaterial({
     color: 0xffffff,
-    roughness: WATER_PARAMS.roughness,
+    roughness: w.roughness,
     metalness: 0.0,
-    envMapIntensity: 1.55,
+    envMapIntensity: w.envMapIntensity,
     transparent: true,
     // Water composites its own refracted riverbed from tWaterBackdrop, so writing depth prevents
     // downstream waterfall faces & plunge pools from X-ray drawing on top of upstream water!
@@ -93,6 +90,177 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
     polygonOffsetUnits: -1.5,
     side: THREE.DoubleSide,
   });
+
+  // Reflection, refraction and underwater optics, after three's lights. Resolved once, at build.
+  const lightsPatch = glsl(`#include <lights_fragment_end>
+        {
+          // 1. Physical Water Fresnel (IOR 1.333 -> F0 = 0.02, rich atmospheric alpine reflection!)
+          vec3 vDirW = normalize(vViewPosition);
+          float ndotv = clamp(dot(normal, vDirW), 0.0, 1.0);
+          float fresnel = (0.022 + 0.978 * pow(1.0 - ndotv, 4.6)) * (1.0 - foam * 0.94);
+          #include "glsl.water.skyReflection"
+
+          // 2. ARTIFACT-FREE DEPTH-GUARDED LIQUID REFRACTION + 8-STEP BINARY-REFINED SOFT SSR!
+          if (uHasWaterBackdrop > 0.5) {
+            float clearWaterMask = (1.0 - foam) * (1.0 - vFall * 0.55);
+            vec3 litWaterBody = (reflectedLight.directDiffuse + reflectedLight.indirectDiffuse);
+
+            // A) Perspective-Exact Smooth Depth-Guarded Liquid Refraction:
+            //    Scales cleanly by 1 / viewZ so submerged rocks stay razor-sharp at every zoom distance (close OR far!)
+            float thickScale = smoothstep(0.018, 0.18, wPhysThick) * (0.28 + 0.72 * smoothstep(0.08, 0.52, wPhysThick));
+            float perspScale = clamp(4.6 / max(wFragViewZ, 1.8), 0.12, 1.35);
+            float refrStrength = 0.0068 * thickScale * perspScale * clearWaterMask * waterBumpFade * mix(0.70, 1.05, flowMask);
+            vec2 rawRefr = vec2(wAnalyticGrad.x, wAnalyticGrad.y) * refrStrength;
+            vec2 refrDir = rawRefr / (1.0 + length(rawRefr) * 95.0);
+
+            // Tight physical optical dispersion (0.95 / 1.05 -> crisp rock edges without blurry RGB double-vision!)
+            vec2 uvA = clamp(wScreenUv + refrDir * 0.95, vec2(0.002), vec2(0.998));
+            vec2 uvB = clamp(wScreenUv + refrDir * 1.05, vec2(0.002), vec2(0.998));
+            vec4 tapA = texture2D(tWaterBackdrop, uvA);
+            vec4 tapB = texture2D(tWaterBackdrop, uvB);
+
+            // Accept shoreline backdrop smoothly (wCenterTap.a ~ wFragViewZ) and ONLY reject true foreground occluders
+            // sticking noticeably in front of the water -> eliminates the bright cyan 1px flickering shoreline halo!
+            float okC = smoothstep(wFragViewZ - 0.12, wFragViewZ - 0.015, wCenterTap.a);
+            float okA = smoothstep(wFragViewZ - 0.01, wFragViewZ + 0.085, tapA.a);
+            float okB = smoothstep(wFragViewZ - 0.01, wFragViewZ + 0.085, tapB.a);
+
+            vec3 safeBase = mix(litWaterBody, wCenterTap.rgb, okC);
+            vec3 colA = mix(safeBase, tapA.rgb, okA);
+            vec3 colB = mix(safeBase, tapB.rgb, okB);
+            vec3 refrCol = vec3(colA.r, mix(colA.g, colB.g, 0.45), colB.b);
+
+            float refrViewZ = mix(wFragViewZ + dEff, mix(wCenterTap.a, tapA.a, okA), max(okC, okA));
+            float refrThick = (refrViewZ > uWaterCamNear + 0.05 && refrViewZ < uWaterCamFar * 0.90)
+              ? max(0.0, refrViewZ - wFragViewZ)
+              : wPhysThick;
+            // Anchor optical depth cleanly to 0 at bank contact so water dissolves seamlessly into wet soil/rock!
+            float optDepth = min(max(refrThick * 0.88, dEff * 0.65), dEff * 1.35 + vFall * 0.6);
+
+            // Spectral RGB Beer-Lambert Transmittance through the actual refracted riverbed!
+            vec3 glassTrans = exp(-optDepth * vec3(3.55, 1.18, 0.74));
+            float bodyBlend = clamp((1.0 - glassTrans.g) * 0.70 + aeratedVeil * 0.58 * modelEdge + vFall * 0.78, 0.0, 0.94);
+            vec3 refrAtten = refrCol * glassTrans * mix(vec3(1.0), vec3(0.32, 0.42, 0.54), uNight);
+            vec3 transmitted = mix(refrAtten, litWaterBody, bodyBlend);
+
+            // B) Continuous Zero-Crossing Secant SSR (smoothly faded across waterfall brink -> zero horizontal seam!)
+            vec3 ssrCol = skyReflCol;
+            float ssrVis = 0.0;
+            float ssrFallFade = 1.0 - smoothstep(0.02, 0.48, vFall);
+            if (clearWaterMask > 0.14 && ssrFallFade > 0.01 && uNight < 0.92) {
+              vec3 fragViewPos = -vViewPosition;
+              vec2 ssrGrad = simGrad * 0.18 + cap.yz * 0.36;
+              vec3 simRippleW = vec3(ssrGrad.x, 0.0, ssrGrad.y) * (uBump * 0.48 * waterBumpFade);
+              vec3 simViewN = normalize((viewMatrix * vec4(normalize(vec3(-simRippleW.x, 1.0, -simRippleW.z)), 0.0)).xyz);
+              vec3 viewRefl = reflect(normalize(fragViewPos), simViewN);
+              // Only march rays heading away from or gently along the camera (skip rays pointing straight back at camera)
+              if (viewRefl.z < 0.35) {
+                float marchSpan = mix(3.2, 2.4, flowMask);
+                vec2 prevUv = wScreenUv;
+                float prevDz = -0.02;
+
+                for (int s = 1; s <= 8; s++) {
+                  float frac = float(s) / 8.0;
+                  float tRay = marchSpan * frac * frac + 0.06;
+                  vec3 rayPos = fragViewPos + viewRefl * tRay;
+                  float rayZ = -rayPos.z;
+                  if (rayZ <= uWaterCamNear + 0.05 || rayZ >= uWaterCamFar * 0.88) break;
+
+                  vec4 clipP = uWaterProj * vec4(rayPos, 1.0);
+                  vec2 rayUv = (clipP.xy / max(clipP.w, 1e-4)) * 0.5 + 0.5;
+                  if (rayUv.x < 0.008 || rayUv.x > 0.992 || rayUv.y < 0.008 || rayUv.y > 0.992) break;
+
+                  vec4 hitTap = texture2D(tWaterBackdrop, rayUv);
+                  if (hitTap.a < uWaterCamNear + 0.08 || hitTap.a > uWaterCamFar * 0.82) {
+                    prevUv = rayUv;
+                    prevDz = -0.05;
+                    continue;
+                  }
+
+                  float dz = rayZ - hitTap.a;
+                  float maxJump = 0.34 + frac * 0.42;
+                  // Genuine continuous zero-crossing from air (prevDz <= 0) into surface (dz > 0)!
+                  if (prevDz <= 0.0 && dz > 0.0 && dz < maxJump) {
+                    float alpha = clamp(-prevDz / max(dz - prevDz, 1e-4), 0.0, 1.0);
+                    vec2 finalUv = mix(prevUv, rayUv, alpha);
+
+                    // 3-tap soft liquid reflection filter + orthogonal thin-beam depth-cliff rejection
+                    vec2 bOff = uWaterInvRes * (2.2 + frac * 2.6);
+                    vec4 tM = texture2D(tWaterBackdrop, finalUv);
+                    vec4 t1 = texture2D(tWaterBackdrop, clamp(finalUv + vec2(bOff.x, 0.0), vec2(0.004), vec2(0.996)));
+                    vec4 t2 = texture2D(tWaterBackdrop, clamp(finalUv + vec2(0.0, bOff.y), vec2(0.004), vec2(0.996)));
+                    float dSpan = max(abs(t1.a - tM.a), abs(t2.a - tM.a));
+                    float thinReject = 1.0 - smoothstep(0.14, 0.44, dSpan);
+                    vec3 softRefl = tM.rgb * 0.50 + (t1.rgb + t2.rgb) * 0.25;
+
+                    float edgeFade = smoothstep(0.008, 0.09, finalUv.x) * (1.0 - smoothstep(0.91, 0.992, finalUv.x))
+                                   * smoothstep(0.008, 0.09, finalUv.y) * (1.0 - smoothstep(0.91, 0.992, finalUv.y));
+                    float distFade = 1.0 - smoothstep(0.45, 1.0, frac);
+                    float entryConf = 1.0 - smoothstep(maxJump * 0.55, maxJump, dz);
+                    ssrCol = min(softRefl, vec3(2.8)) * mix(vec3(0.92, 0.96, 0.98), vec3(0.80, 0.86, 0.95), uNight);
+                    ssrVis = edgeFade * distFade * entryConf * thinReject * ssrFallFade;
+                    break;
+                  }
+                  prevUv = rayUv;
+                  prevDz = dz;
+                }
+              }
+            }
+
+            // C) Energy-Conserving Physical Fresnel Composite (gracefully fades reflection at 0..6cm wet bank edge!)
+            vec3 litFoam = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse;
+            vec3 reflRadiance = mix(skyReflCol * mix(0.62, 0.36, uNight), ssrCol, ssrVis);
+            float ssrGain = ssrVis * mix(0.18, 0.12, flowMask) * clearWaterMask * (1.0 - uNight);
+            float reflWeight = clamp(fresnel * mix(1.04, 0.82, flowMask) * mix(1.0, 0.28, uNight) + ssrGain, 0.0, mix(0.68, 0.56, flowMask)) * modelEdge;
+            vec3 clearComposite = mix(transmitted, reflRadiance, reflWeight);
+
+            reflectedLight.directDiffuse = mix(clearComposite, litFoam, foam);
+            reflectedLight.indirectDiffuse = vec3(0.0);
+            reflectedLight.indirectSpecular *= (0.28 + 0.72 * foam);
+          } else {
+            reflectedLight.indirectSpecular += skyReflCol * fresnel * mix(0.85, 0.65, uNight);
+          }
+
+          // 3. Crisp Sun Sparkle Glints on Live Travelling Wave Crests (zero night white hotspots!)
+          vec3 vWorldDirL = normalize(cameraPosition - vWorldPos);
+          vec3 reflDir = reflect(-vWorldDirL, worldWaterN);
+          float sunAlignW = max(dot(reflDir, normalize(uSunDir)), 0.0);
+          float broadGlint = pow(sunAlignW, 95.0) * 0.48;
+          float diamondSparkle = pow(sunAlignW, 520.0) * 2.35;
+          vec3 glintCol = vec3(1.50, 1.38, 1.12);
+          reflectedLight.directSpecular += glintCol * (broadGlint + diamondSparkle) * (1.0 - foam * 0.86) * waterBumpFade * modelEdge * (1.0 - uNight);
+          reflectedLight.directSpecular *= mix(1.0, 0.38, uNight) * modelEdge;
+
+          // 4. Backlit Aquamarine-Emerald Subsurface Volume Scatter (glows cleanly through wave crests & falls!)
+          float backLit = pow(max(dot(vWorldDirL, -normalize(uSunDir)), 0.0), 2.4) * 0.62 + 0.38;
+          float crestLift = clamp(simH * 1.2 + 0.45, 0.2, 1.1);
+          float subScatter = (smoothstep(0.02, 0.26, dEff) * (0.42 + 0.58 * spectralTrans.g) * crestLift + vFall * 0.80) * (1.0 - foam * 0.82);
+          vec3 sssCol = mix(vec3(0.035, 0.22, 0.21), vec3(0.008, 0.032, 0.064), uNight);
+          reflectedLight.indirectDiffuse += sssCol * subScatter * backLit;
+
+          // 5. Night: gentle warm lantern spill near the mill
+          if (uNight > 0.02) {
+            vec3 toMillLantern = vec3(-1.55, 1.75, 0.35) - vWorldPos;
+            float lanternDiff = smoothstep(3.2, 0.5, length(toMillLantern)) * 0.08;
+            reflectedLight.directDiffuse += vec3(1.45, 0.72, 0.22) * lanternDiff * uNight * (1.0 - foam * 0.55);
+          }
+
+          // 6. Double-Sided Underwater Underside (Snell's Window + Total Internal Reflection!)
+          if (!gl_FrontFacing) {
+            vec3 underN = normalize(vec3(wAnalyticGrad.x * 0.35, -1.0, wAnalyticGrad.y * 0.35));
+            float cosUnder = clamp(dot(vWorldDirL, underN), 0.0, 1.0);
+            float snellMask = smoothstep(0.54, 0.80, cosUnder);
+            vec3 snellSky = mix(vec3(0.52, 0.88, 0.90), vec3(0.07, 0.16, 0.28), uNight);
+            vec3 tirCol = mix(vec3(0.03, 0.26, 0.30), vec3(0.01, 0.05, 0.10), uNight);
+            float rippleCaustic = smoothstep(0.25, 0.88, frothMask) * (0.45 + 0.55 * snellMask);
+            vec3 underCol = mix(tirCol, snellSky, snellMask) + mix(vec3(0.20, 0.48, 0.46), vec3(0.04, 0.09, 0.16), uNight) * rippleCaustic * 0.42;
+            reflectedLight.directDiffuse = underCol;
+            reflectedLight.indirectDiffuse = vec3(0.0);
+            reflectedLight.directSpecular *= 0.25;
+            reflectedLight.indirectSpecular *= 0.20;
+            diffuseColor.a = mix(0.84, 0.52, snellMask) * modelEdge * frontRimFade;
+          }
+        }`);
 
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
@@ -531,178 +699,7 @@ export function createWaterMaterial(clipRadius: number): WaterMaterial {
           normal = normalize(normal - viewRipple);
         }`
       )
-      .replace(
-        '#include <lights_fragment_end>',
-        `#include <lights_fragment_end>
-        {
-          // 1. Physical Water Fresnel (IOR 1.333 -> F0 = 0.02, rich atmospheric alpine reflection!)
-          vec3 vDirW = normalize(vViewPosition);
-          float ndotv = clamp(dot(normal, vDirW), 0.0, 1.0);
-          float fresnel = (0.022 + 0.978 * pow(1.0 - ndotv, 4.6)) * (1.0 - foam * 0.94);
-          vec3 skyReflCol = mix(vec3(0.42, 0.66, 0.78), vec3(0.06, 0.13, 0.28), uNight);
-
-          // 2. ARTIFACT-FREE DEPTH-GUARDED LIQUID REFRACTION + 8-STEP BINARY-REFINED SOFT SSR!
-          if (uHasWaterBackdrop > 0.5) {
-            float clearWaterMask = (1.0 - foam) * (1.0 - vFall * 0.55);
-            vec3 litWaterBody = (reflectedLight.directDiffuse + reflectedLight.indirectDiffuse);
-
-            // A) Perspective-Exact Smooth Depth-Guarded Liquid Refraction:
-            //    Scales cleanly by 1 / viewZ so submerged rocks stay razor-sharp at every zoom distance (close OR far!)
-            float thickScale = smoothstep(0.018, 0.18, wPhysThick) * (0.28 + 0.72 * smoothstep(0.08, 0.52, wPhysThick));
-            float perspScale = clamp(4.6 / max(wFragViewZ, 1.8), 0.12, 1.35);
-            float refrStrength = 0.0068 * thickScale * perspScale * clearWaterMask * waterBumpFade * mix(0.70, 1.05, flowMask);
-            vec2 rawRefr = vec2(wAnalyticGrad.x, wAnalyticGrad.y) * refrStrength;
-            vec2 refrDir = rawRefr / (1.0 + length(rawRefr) * 95.0);
-
-            // Tight physical optical dispersion (0.95 / 1.05 -> crisp rock edges without blurry RGB double-vision!)
-            vec2 uvA = clamp(wScreenUv + refrDir * 0.95, vec2(0.002), vec2(0.998));
-            vec2 uvB = clamp(wScreenUv + refrDir * 1.05, vec2(0.002), vec2(0.998));
-            vec4 tapA = texture2D(tWaterBackdrop, uvA);
-            vec4 tapB = texture2D(tWaterBackdrop, uvB);
-
-            // Accept shoreline backdrop smoothly (wCenterTap.a ~ wFragViewZ) and ONLY reject true foreground occluders
-            // sticking noticeably in front of the water -> eliminates the bright cyan 1px flickering shoreline halo!
-            float okC = smoothstep(wFragViewZ - 0.12, wFragViewZ - 0.015, wCenterTap.a);
-            float okA = smoothstep(wFragViewZ - 0.01, wFragViewZ + 0.085, tapA.a);
-            float okB = smoothstep(wFragViewZ - 0.01, wFragViewZ + 0.085, tapB.a);
-
-            vec3 safeBase = mix(litWaterBody, wCenterTap.rgb, okC);
-            vec3 colA = mix(safeBase, tapA.rgb, okA);
-            vec3 colB = mix(safeBase, tapB.rgb, okB);
-            vec3 refrCol = vec3(colA.r, mix(colA.g, colB.g, 0.45), colB.b);
-
-            float refrViewZ = mix(wFragViewZ + dEff, mix(wCenterTap.a, tapA.a, okA), max(okC, okA));
-            float refrThick = (refrViewZ > uWaterCamNear + 0.05 && refrViewZ < uWaterCamFar * 0.90)
-              ? max(0.0, refrViewZ - wFragViewZ)
-              : wPhysThick;
-            // Anchor optical depth cleanly to 0 at bank contact so water dissolves seamlessly into wet soil/rock!
-            float optDepth = min(max(refrThick * 0.88, dEff * 0.65), dEff * 1.35 + vFall * 0.6);
-
-            // Spectral RGB Beer-Lambert Transmittance through the actual refracted riverbed!
-            vec3 glassTrans = exp(-optDepth * vec3(3.55, 1.18, 0.74));
-            float bodyBlend = clamp((1.0 - glassTrans.g) * 0.70 + aeratedVeil * 0.58 * modelEdge + vFall * 0.78, 0.0, 0.94);
-            vec3 refrAtten = refrCol * glassTrans * mix(vec3(1.0), vec3(0.32, 0.42, 0.54), uNight);
-            vec3 transmitted = mix(refrAtten, litWaterBody, bodyBlend);
-
-            // B) Continuous Zero-Crossing Secant SSR (smoothly faded across waterfall brink -> zero horizontal seam!)
-            vec3 ssrCol = skyReflCol;
-            float ssrVis = 0.0;
-            float ssrFallFade = 1.0 - smoothstep(0.02, 0.48, vFall);
-            if (clearWaterMask > 0.14 && ssrFallFade > 0.01 && uNight < 0.92) {
-              vec3 fragViewPos = -vViewPosition;
-              vec2 ssrGrad = simGrad * 0.18 + cap.yz * 0.36;
-              vec3 simRippleW = vec3(ssrGrad.x, 0.0, ssrGrad.y) * (uBump * 0.48 * waterBumpFade);
-              vec3 simViewN = normalize((viewMatrix * vec4(normalize(vec3(-simRippleW.x, 1.0, -simRippleW.z)), 0.0)).xyz);
-              vec3 viewRefl = reflect(normalize(fragViewPos), simViewN);
-              // Only march rays heading away from or gently along the camera (skip rays pointing straight back at camera)
-              if (viewRefl.z < 0.35) {
-                float marchSpan = mix(3.2, 2.4, flowMask);
-                vec2 prevUv = wScreenUv;
-                float prevDz = -0.02;
-
-                for (int s = 1; s <= 8; s++) {
-                  float frac = float(s) / 8.0;
-                  float tRay = marchSpan * frac * frac + 0.06;
-                  vec3 rayPos = fragViewPos + viewRefl * tRay;
-                  float rayZ = -rayPos.z;
-                  if (rayZ <= uWaterCamNear + 0.05 || rayZ >= uWaterCamFar * 0.88) break;
-
-                  vec4 clipP = uWaterProj * vec4(rayPos, 1.0);
-                  vec2 rayUv = (clipP.xy / max(clipP.w, 1e-4)) * 0.5 + 0.5;
-                  if (rayUv.x < 0.008 || rayUv.x > 0.992 || rayUv.y < 0.008 || rayUv.y > 0.992) break;
-
-                  vec4 hitTap = texture2D(tWaterBackdrop, rayUv);
-                  if (hitTap.a < uWaterCamNear + 0.08 || hitTap.a > uWaterCamFar * 0.82) {
-                    prevUv = rayUv;
-                    prevDz = -0.05;
-                    continue;
-                  }
-
-                  float dz = rayZ - hitTap.a;
-                  float maxJump = 0.34 + frac * 0.42;
-                  // Genuine continuous zero-crossing from air (prevDz <= 0) into surface (dz > 0)!
-                  if (prevDz <= 0.0 && dz > 0.0 && dz < maxJump) {
-                    float alpha = clamp(-prevDz / max(dz - prevDz, 1e-4), 0.0, 1.0);
-                    vec2 finalUv = mix(prevUv, rayUv, alpha);
-
-                    // 3-tap soft liquid reflection filter + orthogonal thin-beam depth-cliff rejection
-                    vec2 bOff = uWaterInvRes * (2.2 + frac * 2.6);
-                    vec4 tM = texture2D(tWaterBackdrop, finalUv);
-                    vec4 t1 = texture2D(tWaterBackdrop, clamp(finalUv + vec2(bOff.x, 0.0), vec2(0.004), vec2(0.996)));
-                    vec4 t2 = texture2D(tWaterBackdrop, clamp(finalUv + vec2(0.0, bOff.y), vec2(0.004), vec2(0.996)));
-                    float dSpan = max(abs(t1.a - tM.a), abs(t2.a - tM.a));
-                    float thinReject = 1.0 - smoothstep(0.14, 0.44, dSpan);
-                    vec3 softRefl = tM.rgb * 0.50 + (t1.rgb + t2.rgb) * 0.25;
-
-                    float edgeFade = smoothstep(0.008, 0.09, finalUv.x) * (1.0 - smoothstep(0.91, 0.992, finalUv.x))
-                                   * smoothstep(0.008, 0.09, finalUv.y) * (1.0 - smoothstep(0.91, 0.992, finalUv.y));
-                    float distFade = 1.0 - smoothstep(0.45, 1.0, frac);
-                    float entryConf = 1.0 - smoothstep(maxJump * 0.55, maxJump, dz);
-                    ssrCol = min(softRefl, vec3(2.8)) * mix(vec3(0.92, 0.96, 0.98), vec3(0.80, 0.86, 0.95), uNight);
-                    ssrVis = edgeFade * distFade * entryConf * thinReject * ssrFallFade;
-                    break;
-                  }
-                  prevUv = rayUv;
-                  prevDz = dz;
-                }
-              }
-            }
-
-            // C) Energy-Conserving Physical Fresnel Composite (gracefully fades reflection at 0..6cm wet bank edge!)
-            vec3 litFoam = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse;
-            vec3 reflRadiance = mix(skyReflCol * mix(0.62, 0.36, uNight), ssrCol, ssrVis);
-            float ssrGain = ssrVis * mix(0.18, 0.12, flowMask) * clearWaterMask * (1.0 - uNight);
-            float reflWeight = clamp(fresnel * mix(1.04, 0.82, flowMask) * mix(1.0, 0.28, uNight) + ssrGain, 0.0, mix(0.68, 0.56, flowMask)) * modelEdge;
-            vec3 clearComposite = mix(transmitted, reflRadiance, reflWeight);
-
-            reflectedLight.directDiffuse = mix(clearComposite, litFoam, foam);
-            reflectedLight.indirectDiffuse = vec3(0.0);
-            reflectedLight.indirectSpecular *= (0.28 + 0.72 * foam);
-          } else {
-            reflectedLight.indirectSpecular += skyReflCol * fresnel * mix(0.85, 0.65, uNight);
-          }
-
-          // 3. Crisp Sun Sparkle Glints on Live Travelling Wave Crests (zero night white hotspots!)
-          vec3 vWorldDirL = normalize(cameraPosition - vWorldPos);
-          vec3 reflDir = reflect(-vWorldDirL, worldWaterN);
-          float sunAlignW = max(dot(reflDir, normalize(uSunDir)), 0.0);
-          float broadGlint = pow(sunAlignW, 95.0) * 0.48;
-          float diamondSparkle = pow(sunAlignW, 520.0) * 2.35;
-          vec3 glintCol = vec3(1.50, 1.38, 1.12);
-          reflectedLight.directSpecular += glintCol * (broadGlint + diamondSparkle) * (1.0 - foam * 0.86) * waterBumpFade * modelEdge * (1.0 - uNight);
-          reflectedLight.directSpecular *= mix(1.0, 0.38, uNight) * modelEdge;
-
-          // 4. Backlit Aquamarine-Emerald Subsurface Volume Scatter (glows cleanly through wave crests & falls!)
-          float backLit = pow(max(dot(vWorldDirL, -normalize(uSunDir)), 0.0), 2.4) * 0.62 + 0.38;
-          float crestLift = clamp(simH * 1.2 + 0.45, 0.2, 1.1);
-          float subScatter = (smoothstep(0.02, 0.26, dEff) * (0.42 + 0.58 * spectralTrans.g) * crestLift + vFall * 0.80) * (1.0 - foam * 0.82);
-          vec3 sssCol = mix(vec3(0.035, 0.22, 0.21), vec3(0.008, 0.032, 0.064), uNight);
-          reflectedLight.indirectDiffuse += sssCol * subScatter * backLit;
-
-          // 5. Night: gentle warm lantern spill near the mill
-          if (uNight > 0.02) {
-            vec3 toMillLantern = vec3(-1.55, 1.75, 0.35) - vWorldPos;
-            float lanternDiff = smoothstep(3.2, 0.5, length(toMillLantern)) * 0.08;
-            reflectedLight.directDiffuse += vec3(1.45, 0.72, 0.22) * lanternDiff * uNight * (1.0 - foam * 0.55);
-          }
-
-          // 6. Double-Sided Underwater Underside (Snell's Window + Total Internal Reflection!)
-          if (!gl_FrontFacing) {
-            vec3 underN = normalize(vec3(wAnalyticGrad.x * 0.35, -1.0, wAnalyticGrad.y * 0.35));
-            float cosUnder = clamp(dot(vWorldDirL, underN), 0.0, 1.0);
-            float snellMask = smoothstep(0.54, 0.80, cosUnder);
-            vec3 snellSky = mix(vec3(0.52, 0.88, 0.90), vec3(0.07, 0.16, 0.28), uNight);
-            vec3 tirCol = mix(vec3(0.03, 0.26, 0.30), vec3(0.01, 0.05, 0.10), uNight);
-            float rippleCaustic = smoothstep(0.25, 0.88, frothMask) * (0.45 + 0.55 * snellMask);
-            vec3 underCol = mix(tirCol, snellSky, snellMask) + mix(vec3(0.20, 0.48, 0.46), vec3(0.04, 0.09, 0.16), uNight) * rippleCaustic * 0.42;
-            reflectedLight.directDiffuse = underCol;
-            reflectedLight.indirectDiffuse = vec3(0.0);
-            reflectedLight.directSpecular *= 0.25;
-            reflectedLight.indirectSpecular *= 0.20;
-            diffuseColor.a = mix(0.84, 0.52, snellMask) * modelEdge * frontRimFade;
-          }
-        }`
-      );
+      .replace('#include <lights_fragment_end>', lightsPatch);
   };
   material.customProgramCacheKey = () => 'water_sim_glass_v13';
 

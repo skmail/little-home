@@ -131,3 +131,25 @@ export const environmentLight = area<EnvironmentLight>()({
     rim: { color: [2.2, 2.45, 2.75], position: [2, 18, -12] },
   },
 });
+
+/**
+ * A warm practical light (lantern, brazier, hearth): a point light with its day values and what full
+ * night adds to them. Code keeps the place, the decay, the night ramp and the candle flicker.
+ */
+export interface Lamp {
+  color: number;
+  intensity: number;
+  distance: number;
+  night: { intensity: number; distance: number };
+}
+
+export const lamps = area<Lamp>()({
+  'light.villageLantern': { color: 0xffa042, intensity: 0.08, distance: 2.6, night: { intensity: 3.85, distance: 3.4 } },
+  'light.castleBrazier': { color: 0xff8c30, intensity: 1.25, distance: 1.95, night: { intensity: 3.65, distance: 3.6 } },
+  'light.frontLantern': { color: 0xff9c40, intensity: 0.0, distance: 4.4, night: { intensity: 2.35, distance: 0.0 } },
+  'light.millLantern': { color: 0xff983b, intensity: 0.0, distance: 4.4, night: { intensity: 1.85, distance: 0.0 } },
+  // The courtyard hearth's spill (architecture.ts): whisper-soft by day, so the villager never glows.
+  'light.hearthGlow': { color: 0xffa442, intensity: 0.04, distance: 3.2, night: { intensity: 2.35, distance: 2.4 } },
+});
+
+export type LampId = keyof typeof lamps;

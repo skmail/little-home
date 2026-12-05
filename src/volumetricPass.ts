@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { FullScreenQuad, Pass } from 'three/examples/jsm/postprocessing/Pass.js';
+import { glsl, look, watchLook } from './look/layer';
 
 /**
  * Custom WebGL2 Post-Processing Pass (NOT available in Three.js):
@@ -65,10 +66,14 @@ export class VolumetricAndLocalExposurePass extends Pass {
       uVolTexel: { value: this.texelSize },
     };
 
-    // Pass 1: Quarter-res 12-step 3D Shadow-Map Raymarch (R) + Linear Depth (G) + HDR Log2-Luminance (B)
+    // Pass 1: Quarter-res 12-step 3D Shadow-Map Raymarch (R) + Linear Depth (G) + HDR Log2-Luminance (B).
+    // The shader is the atlas entry post.volumetric (src/look/glsl/volumetric/); an effect's uniforms
+    // get new wrappers, so the pass never writes into the effect.
+    const vol = look('post.volumetric');
     this.volMat = new THREE.ShaderMaterial({
       glslVersion: THREE.GLSL3,
       uniforms: {
+        ...Object.fromEntries(Object.entries(vol.uniforms).map(([k, u]) => [k, { value: u.value }])),
         tDepth: { value: null },
         tDiffuse: { value: null },
         tShadowMap: { value: null },
@@ -86,165 +91,28 @@ export class VolumetricAndLocalExposurePass extends Pass {
         uHasShadow: { value: 0.0 },
       },
       vertexShader: FULLSCREEN_VERT_GLSL3,
-      fragmentShader: /* glsl */ `
-        precision highp float;
-        precision highp sampler2DShadow;
-
-        uniform sampler2D tDepth;
-        uniform sampler2D tDiffuse;
-        uniform sampler2DShadow tShadowMap;
-        uniform mat4 uShadowMatrix;
-        uniform vec3 uCamPos;
-        uniform vec3 uCamFwd;
-        uniform vec3 uCamRight;
-        uniform vec3 uCamUp;
-        uniform float uTanHalfFov;
-        uniform float uAspect;
-        uniform float uCamNear;
-        uniform float uCamFar;
-        uniform vec2 uTexelSize;
-        uniform float uTime;
-        uniform float uHasShadow;
-        in vec2 vUv;
-        out vec4 fragColor;
-
-        float linearViewZ(vec2 uv) {
-          float ndc = texture(tDepth, clamp(uv, vec2(0.001), vec2(0.999))).x * 2.0 - 1.0;
-          return 2.0 * uCamNear * uCamFar / (uCamFar + uCamNear - ndc * (uCamFar - uCamNear));
-        }
-
-        // Clean periodic 2x2 Bayer dither -> completely erased into silk by our 7x7 separable bilateral blur (zero shimmer!)
-        float bayer2x2(vec2 p) {
-          vec2 c = mod(floor(p), 2.0);
-          return (c.x * 2.0 + c.y * 3.0 - c.x * c.y * 2.0) * 0.25 + 0.125;
-        }
-
-        // Fast 2-octave animated 3D drifting fog-bank noise (0 texture fetches -> organic patchy mist ribbons!)
-        float fogWisp3D(vec3 p, float t) {
-          vec3 q1 = p * 0.62 + vec3(t * 0.085, -t * 0.022, t * 0.060);
-          float n1 = sin(q1.x + cos(q1.z * 1.18 + q1.y * 0.72)) * cos(q1.z * 0.94 - sin(q1.x * 1.08 - q1.y * 0.58));
-          vec3 q2 = p * 1.38 - vec3(t * 0.115, t * 0.035, -t * 0.085);
-          float n2 = sin(q2.x * 1.12 + q2.y * 0.88) * cos(q2.z * 1.04 - q2.y * 0.76);
-          return clamp(0.5 + 0.36 * n1 + 0.22 * n2, 0.0, 1.0);
-        }
-
-        void main() {
-          float z = linearViewZ(vUv);
-
-          // 1. Quarter-res anti-aliased HDR log2-luminance for UE5 Local Exposure (B channel)
-          vec2 ho = uTexelSize * 0.35;
-          vec3 cAvg = 0.25 * (
-            texture(tDiffuse, clamp(vUv + vec2(-ho.x, -ho.y), vec2(0.001), vec2(0.999))).rgb +
-            texture(tDiffuse, clamp(vUv + vec2( ho.x, -ho.y), vec2(0.001), vec2(0.999))).rgb +
-            texture(tDiffuse, clamp(vUv + vec2(-ho.x,  ho.y), vec2(0.001), vec2(0.999))).rgb +
-            texture(tDiffuse, clamp(vUv + vec2( ho.x,  ho.y), vec2(0.001), vec2(0.999))).rgb
-          );
-          float luma = max(dot(max(cAvg, vec3(0.0)), vec3(0.2126, 0.7152, 0.0722)), 1e-4);
-          float logL = clamp(log2(luma), -9.0, 5.0);
-
-          // 2. True 3D Heterogeneous Volumetric Fog (A) + Shadow-Map God Rays (R)
-          //    Distinct spatial density zones:
-          //      - Dense billowing waterfall plunge spray (upper & lower cascades)
-          //      - Medium-dense cool river-canyon ground mist
-          //      - Patchy drifting morning mist banks in the shaded spruce pine hollow
-          //      - Crisp clear alpine air around the elevated steam train & upper viaduct!
-          float litScatter = 0.0;
-          float fogOpacity = 0.0;
-          if (uHasShadow > 0.5) {
-            vec2 ndc = vUv * 2.0 - 1.0;
-            vec3 viewRay = normalize(uCamFwd + uCamRight * (ndc.x * uTanHalfFov * uAspect) + uCamUp * (ndc.y * uTanHalfFov));
-            float cosRay = max(dot(viewRay, uCamFwd), 1e-4);
-            float sceneDist = z / cosRay;
-
-            // Analytic ray-sphere intersection with diorama atmospheric volume (center (0, 2.2, 0), R = 9.2)
-            // Skips ~40% empty studio backdrop pixels with 0 shadow fetches & focuses all 16 steps inside the valley!
-            vec3 oc = uCamPos - vec3(0.0, 2.2, 0.0);
-            float b = dot(oc, viewRay);
-            float c = dot(oc, oc) - 9.2 * 9.2;
-            float disc = b * b - c;
-            if (disc > 0.0) {
-              float sq = sqrt(disc);
-              float tEntry = max(uCamNear + 0.08, -b - sq);
-              float tExit = min(sceneDist, min(-b + sq, tEntry + 15.0));
-              float marchSpan = tExit - tEntry;
-              if (marchSpan > 0.08) {
-                const int STEPS = 16;
-                float stepLen = marchSpan / float(STEPS);
-                float dither = bayer2x2(gl_FragCoord.xy);
-                float opticalDepth = 0.0;
-                float rayScatterAcc = 0.0;
-
-                for (int i = 0; i < STEPS; i++) {
-                  float t = tEntry + (float(i) + dither) * stepLen;
-                  vec3 wp = uCamPos + viewRay * t;
-                  if (wp.y < 0.05 || wp.y > 6.8) continue;
-
-                  float rXZ = length(wp.xz);
-                  float islandMask = 1.0 - smoothstep(6.7, 8.55, rXZ);
-                  if (islandMask < 0.01) continue;
-
-                  // Real 3D hardware shadow-map visibility test (cuts live shafts & cools shaded fog pockets!)
-                  vec4 sc = uShadowMatrix * vec4(wp, 1.0);
-                  vec3 sc3 = sc.xyz / sc.w;
-                  float lit = 1.0;
-                  if (sc3.x > 0.002 && sc3.x < 0.998 && sc3.y > 0.002 && sc3.y < 0.998 && sc3.z > 0.0 && sc3.z <= 1.0) {
-                    lit = texture(tShadowMap, vec3(sc3.xy, sc3.z - 0.0018));
-                  }
-
-                  float wisp = fogWisp3D(wp, uTime);
-                  float patchBank = smoothstep(0.36, 0.86, wisp);
-
-                  // Zone 1 (Highest density): Tight sculpted spray plumes hugging upper & lower waterfall plunge pools
-                  vec3 dUpFall = (wp - vec3(2.75, 0.88, -4.55)) * vec3(0.86, 1.38, 0.86);
-                  vec3 dLoFall = (wp - vec3(0.45, 0.72,  4.65)) * vec3(0.88, 1.42, 0.88);
-                  float fallSpray = (exp(-dot(dUpFall, dUpFall)) + exp(-dot(dLoFall, dLoFall))) * (0.55 + 0.65 * wisp);
-
-                  // Zone 2 (Medium-high density): Cool low-lying river gorge mist pooling beneath stone bridge & low trestle
-                  float riverX = 1.65 - wp.z * 0.24;
-                  float riverBand = exp(-pow((wp.x - riverX) * 0.64, 2.0)) * exp(-max(wp.y - 0.45, 0.0) * 1.95);
-                  float riverFog = riverBand * (0.35 + 0.65 * patchBank);
-
-                  // Zone 3 (Patchy medium density): Distinct drifting morning fog ribbons in shaded spruce pine hollow
-                  float pineZone = smoothstep(0.3, -2.5, wp.x) * smoothstep(2.9, -0.8, wp.z);
-                  float pineFloor = exp(-max(wp.y - 0.80, 0.0) * 1.75);
-                  float pineMist = pineZone * pineFloor * patchBank * (0.85 + 0.55 * (1.0 - lit));
-
-                  // Zone 4 (Ultra-thin clear air): Rapid altitude clearing keeps elevated train, viaduct & crag razor-clear!
-                  float baseAir = exp(-max(wp.y - 0.65, 0.0) * 1.55) * (0.014 + 0.026 * patchBank);
-
-                  // Combined heterogeneous fog density (denser in cool shade hollows, clean & crisp in sunlit high air!)
-                  float shadeCool = 1.0 + (1.0 - lit) * 0.42;
-                  float fogDens = islandMask * (
-                    fallSpray * 0.140 +
-                    riverFog  * 0.085 +
-                    pineMist  * 0.095 +
-                    baseAir   * 0.055
-                  ) * shadeCool;
-
-                  // Sunbeam shaft density reaches through tall pines & viaduct arches without washing out the mountain
-                  float shaftDens = islandMask * exp(-max(wp.y - 1.15, 0.0) * 0.42)
-                                  * (0.48 + 0.52 * patchBank + fallSpray * 0.55 + riverBand * 0.45);
-
-                  float curT = exp(-opticalDepth);
-                  opticalDepth += fogDens * stepLen;
-                  rayScatterAcc += lit * shaftDens * curT * stepLen;
-                }
-
-                // Strictly keep dense fog on diorama terrain/geometry (never smear milky clouds onto empty studio sky!)
-                float geomMask = 1.0 - smoothstep(uCamFar * 0.72, uCamFar * 0.88, z);
-                // Physically bounded Beer-Lambert fog opacity (A) & sunlit volumetric in-scattering (R)
-                fogOpacity = clamp(1.0 - exp(-opticalDepth), 0.0, 0.46) * geomMask;
-                litScatter = (1.0 - exp(-rayScatterAcc * 0.14)) * (0.25 + 0.75 * geomMask);
-              }
-            }
-          }
-
-          fragColor = vec4(litScatter, z / uCamFar, logL, fogOpacity);
-        }
-      `,
+      fragmentShader: glsl(vol.fragmentShader),
       depthWrite: false,
       depthTest: false,
     });
+    if (import.meta.hot) {
+      // Hot swap: new uniform values go on the live uniforms; new text recompiles this one program.
+      const volMat = this.volMat;
+      watchLook(
+        () => {
+          const v = look('post.volumetric');
+          return { uniforms: v.uniforms, fragmentShader: glsl(v.fragmentShader) };
+        },
+        ({ uniforms, fragmentShader }) => {
+          for (const [name, u] of Object.entries(uniforms)) volMat.uniforms[name] = { value: u.value };
+          if (fragmentShader !== volMat.fragmentShader) {
+            volMat.dispose();
+            volMat.fragmentShader = fragmentShader;
+            volMat.needsUpdate = true;
+          }
+        }
+      );
+    }
 
     // Pass 2 & 3: Separable 7-tap Dual Cross-Bilateral Blur:
     //   - R channel (God Rays): depth-preserving bilateral Gaussian (velvety shafts, crisp silhouette occlusion!)

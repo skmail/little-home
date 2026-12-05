@@ -1,21 +1,38 @@
 // The whole atlas. The main thread imports this file once (main.ts), which registers every area.
 import { glslChunks } from './atlas/glsl';
-import { duskLight, environmentLight, exposure, lightRigs, nightLight, shadowLook } from './atlas/light';
+import { duskLight, environmentLight, exposure, lamps, lightRigs, nightLight, shadowLook } from './atlas/light';
 import { matte } from './atlas/matte';
 import { lambertMetal, metal } from './atlas/metal';
 import { outlines } from './atlas/outline';
 import { pbr } from './atlas/pbr';
-import { addedPasses, post } from './atlas/post';
+import { addedPasses, lens, post } from './atlas/post';
 import { roof } from './atlas/roof';
 import { stone } from './atlas/stone';
 import { surface } from './atlas/surface';
+import { table } from './atlas/table';
+import {
+  bladeDetailTexture,
+  fernFrondTexture,
+  foliageAtlasTexture,
+  leafClusterTexture,
+  paintedTextures,
+  rubbleTextures,
+} from './atlas/texture';
 import { lambertUses, standardUses, trackPropTints, trainTints, triplanarUses } from './atlas/uses';
 import { lambertWood, wood } from './atlas/wood';
+import { water } from './atlas/water';
 
 export type Atlas = typeof glslChunks &
   typeof post &
   typeof addedPasses &
+  typeof lens &
   typeof pbr &
+  typeof paintedTextures &
+  typeof rubbleTextures &
+  typeof leafClusterTexture &
+  typeof fernFrondTexture &
+  typeof bladeDetailTexture &
+  typeof foliageAtlasTexture &
   typeof surface &
   typeof stone &
   typeof roof &
@@ -35,4 +52,7 @@ export type Atlas = typeof glslChunks &
   typeof shadowLook &
   typeof exposure &
   typeof environmentLight &
-  typeof outlines;
+  typeof lamps &
+  typeof outlines &
+  typeof water &
+  typeof table;

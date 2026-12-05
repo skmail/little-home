@@ -3,9 +3,9 @@ import * as THREE from 'three';
 import { SCENE_PARAMS, type SceneVariant } from './params';
 import type { ProceduralTextureSet } from './textures';
 import { createProceduralTexturesAsync } from './textureLoader';
-import { watchPbrTextures } from '../look/hot';
+import { watchTextures } from '../look/hot';
 import { look, watchLook } from '../look/layer';
-import type { EnvironmentLight, Vec3 } from '../look/atlas/light';
+import type { EnvironmentLight, LampId, Vec3 } from '../look/atlas/light';
 import { installLightingSlot } from '../look/lighting';
 import { addOutlineHulls } from '../look/outline';
 import { sculptJobsForVariant } from './sculptJobs';
@@ -143,7 +143,7 @@ export async function buildSceneAsync(
   const textures = await createProceduralTexturesAsync((workerPct, label) => {
     onProgress?.(Math.round(3 + workerPct * 51), label);
   }, maxAnisotropy);
-  if (import.meta.hot) watchPbrTextures(textures.pbr);
+  if (import.meta.hot) watchTextures(textures);
 
   onProgress?.(56, 'Lighting stoneware studio…');
   await maybeYield();
@@ -235,19 +235,24 @@ async function assembleBuiltScene(
   // On train scene, warm bounce is folded into studio PMREM HDRI + warm hemisphere ground bounce (-33% direct BRDF cost!)
   if (!isTrain) scene.add(warmBounce);
 
-  const villageLantern = new THREE.PointLight(0xffa042, isNonClassic ? 0.0 : 0.08, 2.6, 2.0);
+  // The village's practical lights (classic scene): colour and strength are atlas entries (light.*Lantern, light.castleBrazier).
+  const lampLight = (id: LampId) => {
+    const l = look(id);
+    return new THREE.PointLight(l.color, l.intensity, l.distance, 2.0);
+  };
+  const villageLantern = lampLight('light.villageLantern');
   villageLantern.position.set(-3.22, 1.84, 0.42);
   if (!isNonClassic) scene.add(villageLantern);
 
-  const castleBrazier = new THREE.PointLight(0xff8c30, isNonClassic ? 0.0 : 1.25, 1.95, 2.0);
+  const castleBrazier = lampLight('light.castleBrazier');
   castleBrazier.position.set(6.32, 3.05, -1.02);
   if (!isNonClassic) scene.add(castleBrazier);
 
-  const frontLantern = new THREE.PointLight(0xff9c40, 0.0, 4.4, 2.0);
+  const frontLantern = lampLight('light.frontLantern');
   frontLantern.position.set(-3.82, 1.88, 2.76);
   if (!isNonClassic) scene.add(frontLantern);
 
-  const millLantern = new THREE.PointLight(0xff983b, 0.0, 4.4, 2.0);
+  const millLantern = lampLight('light.millLantern');
   millLantern.position.set(-1.56, 1.82, 0.34);
   if (!isNonClassic) scene.add(millLantern);
 
@@ -421,8 +426,18 @@ function createLightingController(parts: {
   // CINEMA EASED DAY <-> SUNSET <-> MOONLIT NIGHT LIGHTING CONTROLLER
   // The values are atlas entries: the scene's day rig, light.dusk and light.night.
   // =========================================================================
-  const readRig = () => ({ day: look(`light.${variant}`), dusk: look('light.dusk'), night: look('light.night') });
-  let { day: L, night: N } = readRig();
+  const readRig = () => ({
+    day: look(`light.${variant}`),
+    dusk: look('light.dusk'),
+    night: look('light.night'),
+    lamps: {
+      village: look('light.villageLantern'),
+      brazier: look('light.castleBrazier'),
+      front: look('light.frontLantern'),
+      mill: look('light.millLantern'),
+    },
+  });
+  let { day: L, night: N, lamps } = readRig();
 
   const bgDay = new THREE.Color();
   const bgDusk = new THREE.Color();
@@ -448,7 +463,11 @@ function createLightingController(parts: {
   const bounceNightCol = new THREE.Color();
 
   const setRig = (r: ReturnType<typeof readRig>) => {
-    ({ day: L, night: N } = r);
+    ({ day: L, night: N, lamps } = r);
+    villageLantern.color.set(lamps.village.color);
+    castleBrazier.color.set(lamps.brazier.color);
+    frontLantern.color.set(lamps.front.color);
+    millLantern.color.set(lamps.mill.color);
     const D = r.dusk;
     bgDay.set(L.background);
     bgDusk.set(D.background);
@@ -531,14 +550,17 @@ function createLightingController(parts: {
     const f3 = Math.sin(time * 1.9 + 2.6) * 0.026 + Math.cos(time * 3.3) * 0.014;
 
     if (!isModern) {
-      villageLantern.intensity = (0.08 + warmEase * 3.85) * (1.0 + f1);
-      villageLantern.distance = 2.6 + warmEase * 3.4;
+      const { village, brazier, front, mill } = lamps;
+      villageLantern.intensity = (village.intensity + warmEase * village.night.intensity) * (1.0 + f1);
+      villageLantern.distance = village.distance + warmEase * village.night.distance;
 
-      castleBrazier.intensity = (1.25 + warmEase * 3.65) * (1.0 + f2);
-      castleBrazier.distance = 1.95 + warmEase * 3.6;
+      castleBrazier.intensity = (brazier.intensity + warmEase * brazier.night.intensity) * (1.0 + f2);
+      castleBrazier.distance = brazier.distance + warmEase * brazier.night.distance;
 
-      frontLantern.intensity = warmEase * 2.35 * (1.0 + f3);
-      millLantern.intensity = warmEase * 1.85 * (1.0 + f1);
+      frontLantern.intensity = (front.intensity + warmEase * front.night.intensity) * (1.0 + f3);
+      frontLantern.distance = front.distance + warmEase * front.night.distance;
+      millLantern.intensity = (mill.intensity + warmEase * mill.night.intensity) * (1.0 + f1);
+      millLantern.distance = mill.distance + warmEase * mill.night.distance;
     }
 
     // 5. Windows, Water Optics, Forest Moonbeams & Fireflies

@@ -81,6 +81,14 @@ const values = async (browser, dist, name) => {
     const ivy = new Set();
     sc.traverse((o) => [o.material].flat().forEach((m) => { const u = m && r.properties.get(m).uniforms?.uIvySunDir; if (u) ivy.add(JSON.stringify(v3(u.value))); }));
     rig.push(`light ivySun=${[...ivy].join(',') || 'none'}`);
+    // Step 7: look uniforms of shader-patched and shader materials (water body, table, foliage
+    // translucency) and of the post passes (lens). Time-driven uniforms are left out.
+    const LOOKU = ['uDeep', 'uMid', 'uShallow', 'uFoam', 'uBump', 'uLit', 'uShade', 'uFoliageSSS', 'uFoliageSpec', 'uAperture', 'uFocusRange', 'uMaxCoc', 'uDofStrength'];
+    const uset = new Set();
+    const addU = (who, u) => { for (const k of LOOKU) if (u?.[k]) uset.add(`light uniform ${who} ${k}=${JSON.stringify(val(u[k].value))}`); };
+    sc.traverse((o) => [o.material].flat().forEach((m) => m && addU(m.type, m.isShaderMaterial ? m.uniforms : r.properties.get(m).uniforms)));
+    passes.forEach((p, i) => { addU(`pass${i}`, p.uniforms); addU(`pass${i}`, p.material?.uniforms); });
+    rig.push(...uset);
     return std.concat(lam, vcols, rig, [...mats].map((m) => {
       const u = r.properties.get(m).uniforms ?? {};
       const tri = Object.keys(u)

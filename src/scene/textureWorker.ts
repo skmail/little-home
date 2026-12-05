@@ -5,6 +5,7 @@ import {
 } from './textures';
 import { loadLayers } from '../look/layer';
 import '../look/atlas/pbr';
+import '../look/atlas/texture';
 
 /** Generates one part of the procedural texture set (the loader runs one worker per part). */
 self.onmessage = async (e: MessageEvent<{ type: string; part: TexturePart; effects: string[] }>) => {
