@@ -6,6 +6,7 @@ import { WATER_ENV_UNIFORMS } from './scene/water';
 import { FoliageSprings, replaceSectionPlants } from './foliageSprings';
 import { TRAIN_BODY, TRAIN_CAR_STRIDE, TRAIN_WALKER } from './scene/trainContact';
 import { afterNextFrame } from './frameYield';
+import { moverRootOf, walkerMoverOf } from './scene/walkerMover';
 
 export type FoliageType = 'grass' | 'fern' | 'flower' | 'reed' | 'bush' | 'pine';
 
@@ -80,6 +81,15 @@ interface TriCollider {
   minX: number; maxX: number;
   minY: number; maxY: number;
   minZ: number; maxZ: number;
+}
+
+/** A moving part's solid (scene/walkerMover.ts): its local triangles, put where the part is now. */
+interface MoverCollider {
+  obj: THREE.Object3D;
+  local: Float32Array;
+  tris: TriCollider[];
+  /** The world matrix the tris were made for. */
+  at: Float32Array;
 }
 
 interface CylCollider {
@@ -213,6 +223,93 @@ function closestPointOnTriangle(
 }
 
 /**
+ * Pushes the walker's capsule (feet `pos`, spheres at `sampleYs` between capBot and capTop) out of a
+ * wall triangle, horizontally. Floors and ceilings (steep normals up or down) are not walls.
+ * Returns whether it touched.
+ */
+function pushOutOfTri(
+  tri: TriCollider,
+  pos: THREE.Vector3,
+  radius: number,
+  capBot: number,
+  capTop: number,
+  sampleYs: readonly number[],
+  tmpClosest: THREE.Vector3
+): boolean {
+  if (Math.abs(tri.ny) > 0.62) return false;
+  if (tri.maxY < capBot || tri.minY > capTop) return false;
+  if (tri.maxX < pos.x - radius || tri.minX > pos.x + radius || tri.maxZ < pos.z - radius || tri.minZ > pos.z + radius) {
+    return false;
+  }
+
+  let bestDistSq = radius * radius;
+  let bestDx = 0;
+  let bestDz = 0;
+  let found = false;
+  for (let si = 0; si < sampleYs.length; si++) {
+    const sy = sampleYs[si];
+    if (sy < tri.minY - radius || sy > tri.maxY + radius) continue;
+    closestPointOnTriangle(
+      pos.x, sy, pos.z,
+      tri.ax, tri.ay, tri.az,
+      tri.bx, tri.by, tri.bz,
+      tri.cx, tri.cy, tri.cz,
+      tmpClosest
+    );
+    const dx = pos.x - tmpClosest.x;
+    const dy = sy - tmpClosest.y;
+    const dz = pos.z - tmpClosest.z;
+    const dSq = dx * dx + dy * dy + dz * dz;
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq;
+      bestDx = dx;
+      bestDz = dz;
+      found = true;
+    }
+  }
+  if (!found) return false;
+
+  const horizLen = Math.hypot(bestDx, bestDz);
+  const pen = radius - Math.sqrt(bestDistSq) + 0.0015;
+  if (horizLen > 1e-5) {
+    pos.x += (bestDx / horizLen) * pen;
+    pos.z += (bestDz / horizLen) * pen;
+  } else {
+    const nLen = Math.hypot(tri.nx, tri.nz);
+    if (nLen > 1e-4) {
+      pos.x += (tri.nx / nLen) * pen;
+      pos.z += (tri.nz / nLen) * pen;
+    }
+  }
+  return true;
+}
+
+/** A collider triangle with its unit normal and bounds; null for a degenerate one. */
+function makeTri(
+  ax: number, ay: number, az: number,
+  bx: number, by: number, bz: number,
+  cx: number, cy: number, cz: number
+): TriCollider | null {
+  const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+  const e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
+  let nx = e1y * e2z - e1z * e2y;
+  let ny = e1z * e2x - e1x * e2z;
+  let nz = e1x * e2y - e1y * e2x;
+  const len = Math.hypot(nx, ny, nz);
+  if (len < 1e-6) return null;
+  nx /= len;
+  ny /= len;
+  nz /= len;
+  return {
+    ax, ay, az, bx, by, bz, cx, cy, cz,
+    nx, ny, nz,
+    minX: Math.min(ax, bx, cx), maxX: Math.max(ax, bx, cx),
+    minY: Math.min(ay, by, cy), maxY: Math.max(ay, by, cy),
+    minZ: Math.min(az, bz, cz), maxZ: Math.max(az, bz, cz),
+  };
+}
+
+/**
  * Spatial-hashed 3D mesh + instanced cylinder collider world built directly from the live Three.js scene.
  * Supports exact capsule wall sliding, auto-stepping up stairs/bridges/stepping stones, and ceiling checks.
  */
@@ -222,6 +319,7 @@ class ColliderWorld {
   private readonly tris: TriCollider[] = [];
   private readonly cyls: CylCollider[] = [];
   private readonly cylGrid = new Map<number, number[]>();
+  private readonly movers: MoverCollider[] = [];
   private readonly queryMark = new Int32Array(262144);
   private markGen = 1;
 
@@ -237,6 +335,8 @@ class ColliderWorld {
 
     const addMesh = (obj: THREE.Mesh) => {
       if (!obj.visible) return;
+      // A moving part is collided where it is now (its solid), never baked where it stood at load.
+      if (moverRootOf(obj)) return;
       let p: THREE.Object3D | null = obj.parent;
       while (p) {
         if (!p.visible) return;
@@ -340,6 +440,13 @@ class ColliderWorld {
       const meshes: THREE.Mesh[] = [];
       root.traverse((obj) => {
         if (obj instanceof THREE.Mesh) meshes.push(obj);
+        const mover = walkerMoverOf(obj);
+        if (mover) {
+          const g = mover.solid.index ? mover.solid.toNonIndexed() : mover.solid;
+          const local = Float32Array.from(g.attributes.position.array);
+          if (g !== mover.solid) g.dispose();
+          this.movers.push({ obj, local, tris: [], at: new Float32Array(16).fill(NaN) });
+        }
       });
       for (const mesh of meshes) {
         addMesh(mesh);
@@ -353,34 +460,35 @@ class ColliderWorld {
     bx: number, by: number, bz: number,
     cx: number, cy: number, cz: number
   ): void {
-    const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
-    const e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
-    let nx = e1y * e2z - e1z * e2y;
-    let ny = e1z * e2x - e1x * e2z;
-    let nz = e1x * e2y - e1y * e2x;
-    const len = Math.hypot(nx, ny, nz);
-    if (len < 1e-6) return;
-    nx /= len;
-    ny /= len;
-    nz /= len;
-
-    const minX = Math.min(ax, bx, cx);
-    const maxX = Math.max(ax, bx, cx);
-    const minY = Math.min(ay, by, cy);
-    const maxY = Math.max(ay, by, cy);
-    const minZ = Math.min(az, bz, cz);
-    const maxZ = Math.max(az, bz, cz);
-
+    const tri = makeTri(ax, ay, az, bx, by, bz, cx, cy, cz);
     // Skip geometry completely outside the walkable diorama radius
-    if (maxX < -9.2 || minX > 9.2 || maxZ < -9.2 || minZ > 9.2 || maxY < -0.5) return;
-
+    if (!tri || tri.maxX < -9.2 || tri.minX > 9.2 || tri.maxZ < -9.2 || tri.minZ > 9.2 || tri.maxY < -0.5) return;
     const tIdx = this.tris.length;
-    this.tris.push({
-      ax, ay, az, bx, by, bz, cx, cy, cz,
-      nx, ny, nz,
-      minX, maxX, minY, maxY, minZ, maxZ,
-    });
-    this.insertTri(tIdx, minX, maxX, minZ, maxZ);
+    this.tris.push(tri);
+    this.insertTri(tIdx, tri.minX, tri.maxX, tri.minZ, tri.maxZ);
+  }
+
+  /** Puts each mover's solid where the mover is now (only when it moved since the last time). */
+  private placeMovers(): void {
+    for (const m of this.movers) {
+      m.obj.updateWorldMatrix(true, false);
+      const e = m.obj.matrixWorld.elements;
+      let same = true;
+      for (let k = 0; k < 16; k++) if (m.at[k] !== e[k]) same = false;
+      if (same) continue;
+      m.at.set(e);
+      m.tris.length = 0;
+      const l = m.local;
+      const w = (k: number): [number, number, number] => [
+        e[0] * l[k] + e[4] * l[k + 1] + e[8] * l[k + 2] + e[12],
+        e[1] * l[k] + e[5] * l[k + 1] + e[9] * l[k + 2] + e[13],
+        e[2] * l[k] + e[6] * l[k + 1] + e[10] * l[k + 2] + e[14],
+      ];
+      for (let k = 0; k + 8 < l.length; k += 9) {
+        const tri = makeTri(...w(k), ...w(k + 3), ...w(k + 6));
+        if (tri) m.tris.push(tri);
+      }
+    }
   }
 
   get triangleCount(): number {
@@ -575,6 +683,7 @@ class ColliderWorld {
   resolveHorizontal(pos: THREE.Vector3, radius: number, height: number): boolean {
     const tmpClosest = new THREE.Vector3();
     let hitAny = false;
+    this.placeMovers();
     const capBot = pos.y + STEP_HEIGHT;
     const capTop = pos.y + height - 0.04;
     // Sample 3 vertical spheres along the player's torso capsule for crisp wall/railing/door-frame blocking
@@ -603,63 +712,19 @@ class ColliderWorld {
               if (this.queryMark[tIdx] === mark) continue;
               this.queryMark[tIdx] = mark;
             }
-            const tri = this.tris[tIdx];
-            // Skip flat walkable floors & overhead ceilings (only block walls / steep barriers!)
-            if (Math.abs(tri.ny) > 0.62) continue;
-            if (tri.maxY < capBot || tri.minY > capTop) continue;
-            if (
-              tri.maxX < pos.x - radius ||
-              tri.minX > pos.x + radius ||
-              tri.maxZ < pos.z - radius ||
-              tri.minZ > pos.z + radius
-            ) {
-              continue;
-            }
-
-            let bestDistSq = radius * radius;
-            let bestDx = 0;
-            let bestDz = 0;
-            let found = false;
-
-            for (let si = 0; si < sampleYs.length; si++) {
-              const sy = sampleYs[si];
-              if (sy < tri.minY - radius || sy > tri.maxY + radius) continue;
-              closestPointOnTriangle(
-                pos.x, sy, pos.z,
-                tri.ax, tri.ay, tri.az,
-                tri.bx, tri.by, tri.bz,
-                tri.cx, tri.cy, tri.cz,
-                tmpClosest
-              );
-              const dx = pos.x - tmpClosest.x;
-              const dy = sy - tmpClosest.y;
-              const dz = pos.z - tmpClosest.z;
-              const dSq = dx * dx + dy * dy + dz * dz;
-              if (dSq < bestDistSq) {
-                bestDistSq = dSq;
-                bestDx = dx;
-                bestDz = dz;
-                found = true;
-              }
-            }
-
-            if (found) {
-              const horizLen = Math.hypot(bestDx, bestDz);
-              const dist = Math.sqrt(bestDistSq);
-              const pen = radius - dist + 0.0015;
-              if (horizLen > 1e-5) {
-                pos.x += (bestDx / horizLen) * pen;
-                pos.z += (bestDz / horizLen) * pen;
-              } else {
-                const nLen = Math.hypot(tri.nx, tri.nz);
-                if (nLen > 1e-4) {
-                  pos.x += (tri.nx / nLen) * pen;
-                  pos.z += (tri.nz / nLen) * pen;
-                }
-              }
+            if (pushOutOfTri(this.tris[tIdx], pos, radius, capBot, capTop, sampleYs, tmpClosest)) {
               iterHit = true;
               hitAny = true;
             }
+          }
+        }
+      }
+      // Moving parts (door leaves), where they are now.
+      for (const m of this.movers) {
+        for (const tri of m.tris) {
+          if (pushOutOfTri(tri, pos, radius, capBot, capTop, sampleYs, tmpClosest)) {
+            iterHit = true;
+            hitAny = true;
           }
         }
       }
@@ -1247,9 +1312,33 @@ export function createFirstPersonController(
     }
   };
 
+  // A click uses what is in reach (a door: scene/walkerMover.ts): under the crosshair when the
+  // pointer is locked, else under the pointer (touch, drag look), if it did not drag.
+  const USE_REACH = 1.0;
+  const CLICK_SLOP_PX = 6;
+  const useRay = new THREE.Raycaster();
+  useRay.far = USE_REACH;
+  const useNdc = new THREE.Vector2();
+  let clickFrom: { x: number; y: number } | null = null;
+  const useAt = (ndcX: number, ndcY: number) => {
+    // The dev picker (dev/objectPicker.ts) takes the scene's clicks while it marks.
+    if (domElement.dataset.picking) return;
+    const movers: THREE.Object3D[] = [];
+    scene.traverse((o) => {
+      if (walkerMoverOf(o)) movers.push(o);
+    });
+    if (!movers.length) return;
+    useRay.setFromCamera(useNdc.set(ndcX, ndcY), camera);
+    const hit = useRay.intersectObjects(movers, true)[0];
+    const root = hit ? moverRootOf(hit.object) : null;
+    if (root) walkerMoverOf(root)!.use();
+  };
+
   const onPointerDown = (e: PointerEvent) => {
     if (e.button !== 0) return;
     opts.onUserInteract?.();
+    if (pointerLocked) useAt(0, 0);
+    else clickFrom = { x: e.clientX, y: e.clientY };
     if (!pointerLocked) {
       if (e.pointerType === 'mouse' && typeof domElement.requestPointerLock === 'function') {
         try {
@@ -1267,8 +1356,13 @@ export function createFirstPersonController(
     }
   };
 
-  const onPointerUp = () => {
+  const onPointerUp = (e: PointerEvent) => {
     isDragging = false;
+    if (clickFrom && Math.hypot(e.clientX - clickFrom.x, e.clientY - clickFrom.y) <= CLICK_SLOP_PX) {
+      const r = domElement.getBoundingClientRect();
+      useAt(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+    }
+    clickFrom = null;
   };
 
   const onKeyDown = (e: KeyboardEvent) => {

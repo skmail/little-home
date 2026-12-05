@@ -15,6 +15,13 @@ export const metal = area<StandardMaterial>()({
   'metal.agedSteel': { color: 0x62584e, roughness: 0.62, metalness: 0.44, envMapIntensity: 0.54 },
   // Rusted sheet iron (its rust maps come from the call).
   'metal.rustedSheet': { color: 0x7a543c, roughness: 0.86, metalness: 0.22, envMapIntensity: 0.44, normalScale: 0.38 },
+  // Matte painted bulkhead steel, warm putty over the hatch-steel slate (its maps come from the
+  // call): the walls of the rocket's entry nooks. Matte like every new surface: no sheen indoors.
+  'metal.matteBulkhead': { color: 0xffe0bc, roughness: 0.9, metalness: 0, envMapIntensity: 0.4, normalScale: 0.32 },
+  // The same paint, dark and worn: trim, reveals, stringers and lamp bodies in the nooks.
+  'metal.matteBulkheadTrim': { color: 0x9a8670, roughness: 0.88, metalness: 0, envMapIntensity: 0.4, normalScale: 0.4 },
+  // Rusted deck plate (the fin rust maps come from the call): nook floors and stair treads.
+  'metal.matteDeckRust': { color: 0xc89a78, roughness: 0.92, metalness: 0, envMapIntensity: 0.4, normalScale: 0.45 },
   // Dark anodized steel.
   'metal.anodizedSteel': { color: 0x222524, roughness: 0.34, metalness: 0.72, envMapIntensity: 0.85 },
   // White base for metal tinted by vertex colours: batched prop metal.

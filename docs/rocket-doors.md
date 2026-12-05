@@ -8,6 +8,6 @@ Agreed 2026-12-05 with the user:
 
 ## Steps
 
-- [ ] 1. Front entry door: leaf on its own hinge pivot, an opening in the hull behind it, the lit nook, click to open and close, walker collision follows the door. Landed and shown to the user before step 2.
+- [x] 1. Front entry door: leaf on its own hinge pivot, an opening in the hull behind it, the lit nook, click to open and close, walker collision follows the door. Landed and shown to the user before step 2.
 - [ ] 2. The other three hatches, on the same code, each with a nook that fits behind its landing.
 - [ ] 3. Proof: closed and open shots at walking distance, walk-in probe, flicker probe, draw calls and triangles before → after.

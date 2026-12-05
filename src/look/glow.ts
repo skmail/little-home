@@ -64,3 +64,29 @@ export function lampLight(id: LampId, light: THREE.PointLight | THREE.SpotLight)
   }
   return at;
 }
+
+/**
+ * Puts a lamp entry on shader uniforms, for a lamp a material shades itself instead of a three.js
+ * light: `color` gets colour times level, `range` the distance, at night blend `e`. Dev: a new entry
+ * goes on the live uniforms.
+ */
+export function lampUniforms(id: LampId, color: { value: THREE.Color }, range: { value: number }): (e: number) => void {
+  let l = look(id);
+  let night = 0;
+  const at = (e: number) => {
+    night = e;
+    color.value.set(l.color).multiplyScalar(l.intensity + e * l.night.intensity);
+    range.value = l.distance + e * l.night.distance;
+  };
+  at(0);
+  if (import.meta.hot) {
+    watchLook(
+      () => look(id),
+      (v) => {
+        l = v;
+        at(night);
+      },
+    );
+  }
+  return at;
+}

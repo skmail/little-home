@@ -54,6 +54,9 @@ export const standardUses = area<Use<WoodId | MetalId>>()({
   'rocket.deck': { material: 'metal.rustedSheet' }, // decking, thruster skirt, stack, canopy
   'rocket.hardware': { material: 'metal.agedBronze' }, // bezels, levers, rivets, hatch wheel
   'rocket.bollard': { material: 'metal.brownIron' }, // bollards
+  'rocket.nookWall': { material: 'metal.matteBulkhead' }, // walls and ceiling of the nooks behind the doors
+  'rocket.nookTrim': { material: 'metal.matteBulkheadTrim' }, // door reveal, skirting, stair stringer, nook lamp
+  'rocket.nookFloor': { material: 'metal.matteDeckRust' }, // nook floor and stair treads
   'trackProps.metal': { material: 'metal.tinted' }, // batched railway prop metal
   'modern.steel': { material: 'metal.anodizedSteel' }, // fascia, door tracks, mullions, coping
   'modern.brass': { material: 'metal.champagneBrass' }, // door pulls, entry hardware

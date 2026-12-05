@@ -816,6 +816,7 @@ export function createPicker(camera: THREE.PerspectiveCamera, root: THREE.Object
 
   function finish(mark: Mark | null): void {
     picking = false;
+    delete canvas.dataset.picking;
     painting = false;
     hover = null;
     cursorGround = null;
@@ -971,6 +972,8 @@ export function createPicker(camera: THREE.PerspectiveCamera, root: THREE.Object
     start(cb) {
       if (document.pointerLockElement) document.exitPointerLock();
       picking = true;
+      // The walker (firstPerson.ts) leaves the scene's clicks to the picker while this is set.
+      canvas.dataset.picking = '1';
       onDone = cb;
       mouseDirty = true;
       drawing = [];

@@ -11,9 +11,21 @@ import { takePaint } from './paintBake';
 import { ROCKET_TOTAL_HEIGHT, rocketRadiusAtY } from './rocketPaint';
 import { mergeIndexed, mergePart } from './mergeParts';
 import { standardMaterial, triplanarMaterial } from '../look/material';
-import { glowMaterial, lampLight } from '../look/glow';
+import { glowMaterial, lampLight, lampUniforms } from '../look/glow';
+import { applyNookLight, cutLatheOpenings, gridPatch, hatchSwing, roundedRectSdf, type HullOpening, type NookLightUniforms } from './hatchDoor';
+import { markWalkerMover } from './walkerMover';
 
 export { ROCKET_TOTAL_HEIGHT, rocketRadiusAtY };
+
+/** The nook behind a door that opens: its size inside the hull and the side its stair climbs. */
+interface NookSpec {
+  width: number;
+  height: number;
+  /** From the inner skin at the floor, in to the back wall. */
+  depth: number;
+  /** +1: the stair climbs on the right (seen from outside), -1: on the left. */
+  stairSide: 1 | -1;
+}
 
 export interface RocketTowerHandle {
   group: THREE.Group;
@@ -492,7 +504,8 @@ export function* buildRocketTower(
     // The last ring closes on the axis: rocketRadiusAtY stops at 0.008, which left a hole in the tip.
     profilePts.push(new THREE.Vector2(j === tipRings ? 0 : rocketRadiusAtY(y), y));
   }
-  const hullGeo = track(new THREE.LatheGeometry(profilePts, 44));
+  const HULL_SEGMENTS = 44;
+  const hullGeo = track(new THREE.LatheGeometry(profilePts, HULL_SEGMENTS));
   {
     const pos = hullGeo.attributes.position;
     const uv = hullGeo.attributes.uv;
@@ -501,7 +514,7 @@ export function* buildRocketTower(
     }
     uv.needsUpdate = true;
   }
-  const hullMesh = new THREE.Mesh(hullGeo, hullMat);
+  const hullMesh = new THREE.Mesh<THREE.BufferGeometry, THREE.Material>(hullGeo, hullMat);
   hullMesh.name = 'rocketFuselage';
   hullMesh.castShadow = true;
   hullMesh.receiveShadow = true;
@@ -733,21 +746,24 @@ export function* buildRocketTower(
    * Conforms any BufferGeometry authored in local tangent-space (lx = arc width, ly = height, lz = radial offset)
    * directly onto the exact curved, tapered rocket ogive surface so zero square corners ever protrude!
    */
+  /** One point of the hull's local frame at (yCenter, thetaCenter), in the tower's frame. */
+  const hullPoint = (lx: number, ly: number, lz: number, yCenter: number, thetaCenter: number, out = new THREE.Vector3()) => {
+    const y = yCenter + ly;
+    const rHull = Math.max(0.18, rocketRadiusAtY(y));
+    const th = thetaCenter + lx / rHull;
+    const r = rHull + lz;
+    return out.set(Math.sin(th) * r, y, Math.cos(th) * r);
+  };
   const conformGeoToRocketHull = (
     geo: THREE.BufferGeometry,
     yCenter: number,
     thetaCenter: number
   ): THREE.BufferGeometry => {
     const pos = geo.attributes.position;
+    const p = new THREE.Vector3();
     for (let i = 0; i < pos.count; i++) {
-      const lx = pos.getX(i);
-      const ly = pos.getY(i);
-      const lz = pos.getZ(i);
-      const y = yCenter + ly;
-      const rHull = Math.max(0.18, rocketRadiusAtY(y));
-      const th = thetaCenter + lx / rHull;
-      const r = rHull + lz;
-      pos.setXYZ(i, Math.sin(th) * r, y, Math.cos(th) * r);
+      hullPoint(pos.getX(i), pos.getY(i), pos.getZ(i), yCenter, thetaCenter, p);
+      pos.setXYZ(i, p.x, p.y, p.z);
     }
     pos.needsUpdate = true;
     geo.computeVertexNormals();
@@ -804,14 +820,15 @@ export function* buildRocketTower(
     lx: number,
     ly: number,
     lz: number,
-    castShadow = false
+    castShadow = false,
+    parent: THREE.Object3D = group
   ) => {
     geo.translate(lx, ly, lz);
     conformGeoToRocketHull(geo, yCenter, thetaCenter);
     const m = new THREE.Mesh(track(geo), mat);
     m.castShadow = castShadow;
     m.receiveShadow = true;
-    group.add(m);
+    parent.add(m);
   };
 
   /** Adds perimeter domed aerospace rivets along a rounded-rectangle flange on the hull. */
@@ -823,7 +840,9 @@ export function* buildRocketTower(
     rad: number,
     lz: number,
     count: number,
-    rivetR = 0.0085
+    rivetR = 0.0085,
+    parent: THREE.Object3D = group,
+    mat: THREE.Material = hardwareMat
   ) => {
     const pts = roundedRectPoints(w, h, rad, false, 4, 4);
     for (let i = 0; i < count; i++) {
@@ -831,7 +850,7 @@ export function* buildRocketTower(
       const p = pts[idx];
       const rg = new THREE.SphereGeometry(rivetR, 6, 5);
       rg.scale(1, 1, 0.58);
-      addHullLocalMesh(rg, hardwareMat, yCenter, thetaCenter, p.x, p.y, lz, false);
+      addHullLocalMesh(rg, mat, yCenter, thetaCenter, p.x, p.y, lz, false, parent);
     }
   };
 
@@ -909,7 +928,8 @@ export function* buildRocketTower(
     lx: number,
     ly: number,
     lzBase: number,
-    innerR: number
+    innerR: number,
+    parent: THREE.Object3D = group
   ) => {
     const outerR = innerR + 0.026;
     const pShape = new THREE.Shape();
@@ -925,7 +945,7 @@ export function* buildRocketTower(
       bevelThickness: 0.007,
       bevelSegments: 3,
     });
-    addHullLocalMesh(ringGeo, hardwareMat, yCenter, thetaCenter, lx, ly, lzBase, true);
+    addHullLocalMesh(ringGeo, hardwareMat, yCenter, thetaCenter, lx, ly, lzBase, true, parent);
 
     // 8 machined perimeter bolts on the porthole ring
     const boltR = (innerR + outerR) * 0.5;
@@ -941,7 +961,8 @@ export function* buildRocketTower(
         lx + Math.cos(a) * boltR,
         ly + Math.sin(a) * boltR,
         lzBase + 0.028,
-        false
+        false,
+        parent
       );
     }
 
@@ -949,7 +970,365 @@ export function* buildRocketTower(
     const lensGeo = new THREE.SphereGeometry(innerR * 1.04, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.38);
     lensGeo.rotateX(Math.PI * 0.5);
     lensGeo.scale(1, 1, 0.36);
-    addHullLocalMesh(lensGeo, windowGlowMat, yCenter, thetaCenter, lx, ly, lzBase + 0.004, false);
+    addHullLocalMesh(lensGeo, windowGlowMat, yCenter, thetaCenter, lx, ly, lzBase + 0.004, false, parent);
+  };
+
+  // -------------------------------------------------------------------------
+  // Doors that open (docs/rocket-doors.md): the leaf on its hinge, the hole in the hull, the nook.
+  // -------------------------------------------------------------------------
+  const hullOpenings: HullOpening[] = [];
+  const hatchSwings: Array<(dt: number) => void> = [];
+  const nookLamps: Array<(nightE: number) => void> = [];
+  // Hinges stay out of the tower's static merge: their leaves move.
+  const hinges = new Set<THREE.Object3D>();
+
+  /**
+   * Hangs a door's leaf (built in the tower's frame into `leafRoot`) on the axis through its two
+   * barrel hinges, and makes it a walker mover: a click swings it open or shut. The hull tapers, so
+   * the axis leans with it, as the barrels do.
+   */
+  const hangHatchLeaf = (leafRoot: THREE.Object3D, plate: THREE.Mesh, y: number, theta: number, w: number, h: number) => {
+    const lo = hullPoint(-w * 0.5, -h * 0.27, 0.054, y, theta);
+    const hi = hullPoint(-w * 0.5, h * 0.27, 0.054, y, theta);
+    const axis = hi.clone().sub(lo).normalize();
+    const mid = lo.clone().add(hi).multiplyScalar(0.5);
+    // Hinge frame: Y up the axis, X towards the leaf, Z = X x Y, which is out of the hull. A turn
+    // about Y by a negative angle takes X towards Z: the free edge swings out.
+    const toLeaf = hullPoint(0, 0, 0.02, y, theta).sub(mid);
+    toLeaf.addScaledVector(axis, -toLeaf.dot(axis)).normalize();
+    const out = new THREE.Vector3().crossVectors(toLeaf, axis);
+    const hinge = new THREE.Group();
+    hinge.name = 'rocketHatchHinge';
+    hinge.position.copy(mid);
+    hinge.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(toLeaf, axis, out));
+    hinge.updateMatrix();
+    group.add(hinge);
+    hinges.add(hinge);
+
+    const leaf = new THREE.Group();
+    leaf.name = 'rocketHatchLeaf';
+    hinge.add(leaf);
+    const toHinge = hinge.matrix.clone().invert();
+    for (const m of [...leafRoot.children]) {
+      (m as THREE.Mesh).geometry.applyMatrix4(toHinge);
+      leaf.add(m);
+    }
+    mergeStaticRocketMeshes(leaf, track);
+
+    // The walker's solid: the plate's box in the leaf's frame (the lever stays inside its depth).
+    plate.geometry.computeBoundingBox();
+    const bb = plate.geometry.boundingBox!;
+    const size = bb.getSize(new THREE.Vector3());
+    const solid = track(new THREE.BoxGeometry(size.x, size.y, Math.max(size.z, 0.05)));
+    solid.translate(...bb.getCenter(new THREE.Vector3()).toArray());
+    // About 100 degrees: square to the hull and a little past, clear of the frame and the hull.
+    const swing = hatchSwing(leaf, -1.75);
+    markWalkerMover(leaf, { solid, use: swing.toggle });
+    hatchSwings.push(swing.update);
+  };
+
+  /**
+   * The lit entry nook behind an opening door: a small room inside the hull (floor, walls, ceiling,
+   * an inner skin behind the hull with the doorway through it) and the foot of a stair rising along
+   * one side into a stairwell. Built in the room's frame (X along the hull at the door, Y up, Z out
+   * from the tower's axis) and set into the tower's. Surfaces run LAP past every joint, behind the
+   * surface they meet, so no corner can crack open onto the hull's inside (it is not drawn).
+   * Returns the lamp's night setter.
+   */
+  const addHatchNook = (o: HullOpening, spec: NookSpec): ((nightE: number) => void) => {
+    const LINER = 0.04; // the inner skin, this far inside the hull
+    const LAP = 0.008;
+    const tx = new THREE.Vector3(Math.cos(o.theta), 0, -Math.sin(o.theta));
+    const nz = new THREE.Vector3(Math.sin(o.theta), 0, Math.cos(o.theta));
+    const up = new THREE.Vector3(0, 1, 0);
+    const roomToTower = new THREE.Matrix4().makeBasis(tx, up, nz);
+
+    const hw = spec.width / 2;
+    const yF = o.y - o.h / 2 + 0.008; // level with the frame's sill lip
+    const yC = yF + spec.height;
+    const rL = (yy: number) => Math.max(0.18, rocketRadiusAtY(yy)) - LINER;
+    const zFront = (x: number, yy: number) => Math.sqrt(rL(yy) ** 2 - x * x);
+    const zB = rL(yF) - spec.depth;
+    const s = spec.stairSide;
+    // The stair: four steps up towards the back on the `s` side, under a stairwell to yS.
+    const STEPS = 4, RUN = 0.14, RISE = 0.11, STAIR_W = 0.34;
+    const sIn = hw - STAIR_W; // |X| of the stair's open side
+    const zStair = zB + STEPS * RUN;
+    const zMid = zB + 0.42; // the stairwell's front: the walker's head clears the ceiling on the top step
+    const yS = yC + 0.62;
+
+    const u: NookLightUniforms = {
+      uNookLamp: { value: new THREE.Vector3() },
+      uNookLampColor: { value: new THREE.Color() },
+      uNookLampRange: { value: 1 },
+      uNookOrigin: { value: new THREE.Vector3() },
+      uNookT: { value: tx.clone() },
+      uNookN: { value: nz.clone() },
+      uNookBox: { value: new THREE.Vector4(-hw, hw, yF, yC) },
+      uNookBack: { value: zB },
+      uNookSky: { value: 0.42 },
+    };
+    const nookMat = (mat: THREE.MeshStandardMaterial) => {
+      applyNookLight(mat, u);
+      return track(mat);
+    };
+    const wallMat = nookMat(standardMaterial('rocket.nookWall', { map: hatchTex.map, normalMap: hatchTex.normalMap }));
+    const trimMat = nookMat(standardMaterial('rocket.nookTrim', { map: hatchTex.map, normalMap: hatchTex.normalMap }));
+    const floorMat = nookMat(standardMaterial('rocket.nookFloor', { map: finTex.map, normalMap: finTex.normalMap }));
+
+    const put = (geo: THREE.BufferGeometry, mat: THREE.Material, castShadow = false) => {
+      geo.applyMatrix4(roomToTower);
+      const m = new THREE.Mesh(track(geo), mat);
+      m.castShadow = castShadow;
+      m.receiveShadow = true;
+      group.add(m);
+    };
+    const lerp = THREE.MathUtils.lerp;
+    // Painted walls: one hatch-steel tile per 0.9 m, the same on every face of a plane so faces
+    // that overlap at a joint show the same paint. The rust deck: the fin maps at their own scale
+    // (1.15 m x 2.84 m, clamped), a different patch for each piece.
+    const wallUv = (a: number, b: number): [number, number] => [a / 0.9, b / 0.9];
+    const deckUv = (a: number, b: number, ox: number, oy: number): [number, number] => [ox + a / 1.15, oy + b / 2.84];
+    const V = (x: number, yy: number, z: number) => new THREE.Vector3(x, yy, z);
+
+    // Floor, with its front edge along the inner skin.
+    put(gridPatch(16, 6, (a, b, p) => { const x = lerp(-hw - LAP, hw + LAP, a); p.set(x, yF, lerp(zFront(x, yF) + LAP, zB - LAP, b)); },
+      (p) => deckUv(p.x + hw, p.z - zB, 0.08, 0.1), V(0, 1, 0)), floorMat);
+    // Ceiling: the front band across the room, the back band beside the stairwell (they overlap by
+    // LAP; the same paint and normal, so the overlap cannot show).
+    put(gridPatch(16, 4, (a, b, p) => { const x = lerp(-hw - LAP, hw + LAP, a); p.set(x, yC, lerp(zFront(x, yC) + LAP, zMid - LAP, b)); },
+      (p) => wallUv(p.x, p.z), V(0, -1, 0)), wallMat);
+    put(gridPatch(4, 4, (a, b, p) => p.set(lerp(-s * (hw + LAP), s * sIn, a), yC, lerp(zMid + LAP, zB - LAP, b)),
+      (p) => wallUv(p.x, p.z), V(0, -1, 0)), wallMat);
+    // Side walls; the stair side goes on up the stairwell.
+    for (const side of [-1, 1]) {
+      put(gridPatch(6, 6, (a, b, p) => { const yy = lerp(yF - LAP, yC + LAP, b); p.set(side * hw, yy, lerp(zB - LAP, zFront(side * hw, yy) + LAP, a)); },
+        (p) => wallUv(p.z, p.y - yF), V(-side, 0, 0)), wallMat);
+    }
+    put(gridPatch(3, 4, (a, b, p) => p.set(s * hw, lerp(yC - LAP, yS + LAP, b), lerp(zB - LAP, zMid + LAP, a)),
+      (p) => wallUv(p.z, p.y - yF), V(-s, 0, 0)), wallMat);
+    // Back wall, and its stairwell part.
+    put(gridPatch(6, 6, (a, b, p) => p.set(lerp(-hw - LAP, hw + LAP, a), lerp(yF - LAP, yC + LAP, b), zB),
+      (p) => wallUv(p.x + hw, p.y - yF), V(0, 0, 1)), wallMat);
+    put(gridPatch(3, 4, (a, b, p) => p.set(lerp(s * (sIn - LAP), s * (hw + LAP), a), lerp(yC - LAP, yS + LAP, b), zB),
+      (p) => wallUv(p.x + hw, p.y - yF), V(0, 0, 1)), wallMat);
+    // Stairwell: its open side, its front, its top.
+    put(gridPatch(3, 4, (a, b, p) => p.set(s * sIn, lerp(yC - LAP, yS + LAP, b), lerp(zB - LAP, zMid + LAP, a)),
+      (p) => wallUv(p.z, p.y - yF), V(s, 0, 0)), wallMat);
+    put(gridPatch(3, 4, (a, b, p) => p.set(lerp(s * (sIn - LAP), s * (hw + LAP), a), lerp(yC - LAP, yS + LAP, b), zMid),
+      (p) => wallUv(p.x + hw, p.y - yF), V(0, 0, -1)), wallMat);
+    put(gridPatch(3, 3, (a, b, p) => p.set(lerp(s * (sIn - LAP), s * (hw + LAP), a), yS, lerp(zB - LAP, zMid + LAP, b)),
+      (p) => wallUv(p.x, p.z), V(0, -1, 0)), wallMat);
+
+    // The inner skin: the room's front, curved with the hull, with the doorway cut through it. The
+    // cut is ragged by at most one cell; the inner coaming below covers it.
+    const NU = 30, NV = 32;
+    const half = 0.5 * Math.hypot((spec.width + 2 * LAP) / NU, (spec.height + 2 * LAP) / NV);
+    const skinX = (a: number) => lerp(-hw - LAP, hw + LAP, a);
+    const skinY = (b: number) => lerp(yF - LAP, yC + LAP, b);
+    put(gridPatch(NU, NV, (a, b, p) => { const x = skinX(a), yy = skinY(b); p.set(x, yy, zFront(x, yy)); },
+      (p) => wallUv(p.x + hw, p.y - yF), V(0, 0, -1),
+      (a, b) => {
+        const x = skinX(a), yy = skinY(b);
+        const lx = Math.asin(x / rL(yy)) * Math.max(0.18, rocketRadiusAtY(yy));
+        return roundedRectSdf(lx, yy - o.y, o.w / 2, o.h / 2, o.cr) > half + 0.003;
+      }), wallMat);
+
+    // The doorway's reveal: a sleeve round the opening from the inner skin out behind the frame, and
+    // a riveted coaming on the inside, like the frame outside.
+    const sleeve = new THREE.Shape(roundedRectPoints(o.w + 0.03, o.h + 0.03, o.cr + 0.015, false, 6, 6));
+    sleeve.holes.push(new THREE.Path(roundedRectPoints(o.w + 0.002, o.h + 0.002, o.cr + 0.001, true, 6, 6)));
+    const sleeveGeo = new THREE.ExtrudeGeometry(sleeve, { depth: 0.062, bevelEnabled: false });
+    sleeveGeo.translate(0, 0, -LINER - 0.012);
+    addHullLocalMesh(sleeveGeo, trimMat, o.y, o.theta, 0, 0, 0, false);
+    const coaming = new THREE.Shape(roundedRectPoints(o.w + 0.13, o.h + 0.13, o.cr + 0.05, false, 6, 6));
+    coaming.holes.push(new THREE.Path(roundedRectPoints(o.w + 0.004, o.h + 0.004, o.cr + 0.002, true, 6, 6)));
+    const coamingGeo = new THREE.ExtrudeGeometry(coaming, {
+      depth: 0.016,
+      bevelEnabled: true,
+      bevelSize: 0.004,
+      bevelThickness: 0.004,
+      bevelSegments: 2,
+    });
+    coamingGeo.translate(0, 0, -LINER - 0.018);
+    addHullLocalMesh(coamingGeo, trimMat, o.y, o.theta, 0, 0, 0, false);
+    addHullRivetRing(o.y, o.theta, o.w + 0.085, o.h + 0.085, o.cr + 0.035, -LINER - 0.022, 14, 0.0065, group, trimMat);
+
+    // Runs of moulding on a wall: a profile (x out of the wall `outward`, y across the run) swept
+    // `len` from `at`, along the wall (outward x up) or, `vertical`, up it.
+    const addRun = (shape: THREE.Shape, mat: THREE.Material, at: THREE.Vector3, outward: THREE.Vector3, len: number, vertical = false) => {
+      const geo = new THREE.ExtrudeGeometry(shape, { depth: len, bevelEnabled: false, curveSegments: 4 });
+      const along = vertical ? up.clone() : new THREE.Vector3().crossVectors(outward, up);
+      const across = new THREE.Vector3().crossVectors(along, outward);
+      geo.applyMatrix4(new THREE.Matrix4().makeBasis(outward, across, along).setPosition(at));
+      const uv = geo.attributes.uv;
+      for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) / 0.9, uv.getY(i) / 0.9);
+      put(geo, mat);
+    };
+    // Rivets: low domes on the trim, `out` proud of the wall.
+    const rivet = (at: THREE.Vector3, outward: THREE.Vector3) => {
+      const g = new THREE.SphereGeometry(0.0052, 7, 4, 0, Math.PI * 2, 0, Math.PI / 2);
+      g.scale(1, 0.6, 1);
+      g.applyMatrix4(new THREE.Matrix4().makeBasis(new THREE.Vector3().crossVectors(up, outward).normalize(), outward, new THREE.Vector3().crossVectors(new THREE.Vector3().crossVectors(up, outward).normalize(), outward)).setPosition(at));
+      put(g, trimMat);
+    };
+    // Skirting: 50 mm tall, its top edge rolled, round the floor where it meets the walls.
+    const skirt = new THREE.Shape();
+    skirt.moveTo(-LAP, 0);
+    skirt.lineTo(0.014, 0);
+    skirt.lineTo(0.014, 0.036);
+    skirt.quadraticCurveTo(0.014, 0.05, 0.0, 0.05);
+    skirt.lineTo(-LAP, 0.05);
+    skirt.closePath();
+    const skirtY = yF - 0.004;
+    // Non-stair wall, front to back (along = outward x up points back for the -s wall when s = 1).
+    const farX = -s * hw;
+    const farFront = zFront(farX, yF) + LAP;
+    const sOut = V(s, 0, 0); // out of the far wall, into the room
+    const alongFar = new THREE.Vector3().crossVectors(sOut, up).z; // +-1 along Z
+    addRun(skirt, trimMat, V(farX, skirtY, alongFar > 0 ? zB - LAP : farFront), sOut, farFront - zB + LAP);
+    // Back wall, from the far wall to the stair.
+    const backOut = V(0, 0, 1);
+    const alongBack = new THREE.Vector3().crossVectors(backOut, up).x; // -1: runs towards -X
+    const backLen = hw + sIn + LAP;
+    addRun(skirt, trimMat, V(alongBack < 0 ? (s > 0 ? s * sIn : hw + LAP) : (s > 0 ? -hw - LAP : -sIn), skirtY, zB), backOut, backLen);
+    // Stair wall, in front of the stair.
+    const nearX = s * hw;
+    const nearFront = zFront(nearX, yF) + LAP;
+    const nOut = V(-s, 0, 0);
+    const alongNear = new THREE.Vector3().crossVectors(nOut, up).z;
+    addRun(skirt, trimMat, V(nearX, skirtY, alongNear > 0 ? zStair : nearFront), nOut, nearFront - zStair);
+
+    // The walls are plates: a riveted seam strap round the room at mid-height (it stops at the
+    // stair) and a framing rib up each side wall, as in a ship's hull.
+    const strap = new THREE.Shape();
+    strap.moveTo(-LAP, -0.018);
+    strap.lineTo(0.004, -0.018);
+    strap.quadraticCurveTo(0.01, -0.018, 0.01, -0.012);
+    strap.lineTo(0.01, 0.012);
+    strap.quadraticCurveTo(0.01, 0.018, 0.004, 0.018);
+    strap.lineTo(-LAP, 0.018);
+    strap.closePath();
+    const strapY = yF + 0.44;
+    const runWithRivets = (at: THREE.Vector3, outward: THREE.Vector3, len: number, vertical = false) => {
+      addRun(strap, trimMat, at, outward, len, vertical);
+      const along = vertical ? up.clone() : new THREE.Vector3().crossVectors(outward, up);
+      const n = Math.floor(len / 0.085);
+      for (let i = 1; i < n; i++) {
+        rivet(at.clone().addScaledVector(along, (i / n) * len).addScaledVector(outward, 0.0095), outward);
+      }
+    };
+    runWithRivets(V(farX, strapY, alongFar > 0 ? zB - LAP : farFront), sOut, farFront - zB + LAP);
+    runWithRivets(V(alongBack < 0 ? (s > 0 ? s * sIn : hw + LAP) : (s > 0 ? -hw - LAP : -sIn), strapY, zB), backOut, backLen);
+    // On the stair side the strap would cross the treads' height: it starts in front of the stair.
+    runWithRivets(V(nearX, strapY, alongNear > 0 ? zStair : nearFront), nOut, nearFront - zStair);
+    const ribZ = zStair + (zFront(nearX, yF) - zStair) * 0.5;
+    for (const [x, o] of [[farX, sOut], [nearX, nOut]] as const) {
+      runWithRivets(V(x, yF - LAP, ribZ), o, yC - yF + 2 * LAP, true);
+    }
+
+    // The stair: rust-deck blocks with rolled nosings, a steel stringer along the open side.
+    for (let k = 1; k <= STEPS; k++) {
+      const z0 = zStair - (k - 1) * RUN + 0.002;
+      const z1 = k === STEPS ? zB - LAP : zStair - k * RUN - 0.002;
+      const top = yF + k * RISE;
+      const bot = yF - LAP;
+      const depth = z0 - z1;
+      const shape = new THREE.Shape(roundedRectPoints(depth, top - bot, 0.014, false, 2, 4));
+      const geo = new THREE.ExtrudeGeometry(shape, {
+        depth: STAIR_W - 0.008,
+        bevelEnabled: true,
+        bevelSize: 0.004,
+        bevelThickness: 0.004,
+        bevelSegments: 2,
+        curveSegments: 4,
+      });
+      geo.translate(0, 0, -(STAIR_W - 0.008) / 2);
+      // Shape x runs back (towards -Z), extrusion across the stair: a proper rotation, no mirror.
+      geo.applyMatrix4(new THREE.Matrix4().makeBasis(V(0, 0, -1), up, V(1, 0, 0)).setPosition(s * (sIn + hw) / 2 + LAP / 2 * s, (top + bot) / 2, (z0 + z1) / 2));
+      // Tread texture: the deck maps at their own scale, a different patch per step.
+      const uv = geo.attributes.uv;
+      for (let i = 0; i < uv.count; i++) uv.setXY(i, 0.5 + uv.getX(i) / 1.15 + k * 0.07, 0.3 + uv.getY(i) / 2.84 + k * 0.05);
+      put(geo, floorMat);
+      // A rolled steel nosing on the tread's front edge (worn treads keep their edges in steel).
+      const nosing = new THREE.CylinderGeometry(0.011, 0.011, STAIR_W - 0.01, 10);
+      nosing.rotateZ(Math.PI / 2);
+      nosing.translate(s * (sIn + hw) / 2, top - 0.007, z0 - 0.006);
+      {
+        const nuv = nosing.attributes.uv;
+        for (let i = 0; i < nuv.count; i++) nuv.setXY(i, nuv.getX(i) * 0.1 + k * 0.13, nuv.getY(i) * 0.4);
+      }
+      put(nosing, trimMat);
+    }
+    const stringer = new THREE.Shape();
+    stringer.moveTo(-(zStair + 0.03), yF - LAP);
+    stringer.lineTo(-(zStair + 0.03), yF + 0.08);
+    stringer.lineTo(-zB, yF + STEPS * RISE + 0.1);
+    stringer.lineTo(-(zB - LAP), yF + STEPS * RISE + 0.1);
+    stringer.lineTo(-(zB - LAP), yF - LAP);
+    stringer.closePath();
+    const stringerGeo = new THREE.ExtrudeGeometry(stringer, {
+      depth: 0.012,
+      bevelEnabled: true,
+      bevelSize: 0.004,
+      bevelThickness: 0.003,
+      bevelSegments: 2,
+    });
+    // Shape x = -Z, so the basis's first axis is -Z (as for the steps); centred on the open side.
+    stringerGeo.translate(0, 0, -0.006);
+    stringerGeo.applyMatrix4(new THREE.Matrix4().makeBasis(V(0, 0, -1), up, V(1, 0, 0)).setPosition(s * (sIn - 0.011), 0, 0));
+    {
+      const uv = stringerGeo.attributes.uv;
+      for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) / 0.9, uv.getY(i) / 0.9);
+    }
+    put(stringerGeo, trimMat);
+    // Rivets where the stringer is bolted to each step.
+    for (let k = 1; k <= STEPS; k++) {
+      const zc = zStair - (k - 0.5) * RUN;
+      rivet(V(s * (sIn - 0.0205), yF + k * RISE - 0.05, zc), V(-s, 0, 0));
+    }
+
+    // The lamp: a caged bulkhead globe on the back wall, on the open side, where the doorway sees it.
+    const lampX = -s * 0.2;
+    const lampY = yF + 0.56;
+    const plate = new THREE.CylinderGeometry(0.03, 0.034, 0.016, 18);
+    plate.rotateX(Math.PI / 2);
+    plate.translate(lampX, lampY, zB + 0.008);
+    put(plate, trimMat);
+    const globe = new THREE.SphereGeometry(0.022, 16, 12);
+    globe.scale(1, 1.15, 0.85);
+    globe.translate(lampX, lampY, zB + 0.03);
+    put(globe, windowGlowMat);
+    // The cage: two wire hoops over the globe, from the plate and back.
+    for (const turn of [0, Math.PI / 2]) {
+      const hoop = new THREE.TorusGeometry(0.03, 0.0028, 6, 20, Math.PI);
+      hoop.rotateZ(turn);
+      hoop.rotateX(Math.PI / 2);
+      hoop.scale(1, 1, 1.5);
+      hoop.translate(lampX, lampY, zB + 0.01);
+      put(hoop, trimMat);
+    }
+    // The eyelid hood over the globe's top (it shades the ceiling: applyNookLight). A shell of two
+    // faces, outside and in, since the walker sees it from below.
+    for (const [r, inside] of [[0.038, false], [0.0365, true]] as const) {
+      const hood = new THREE.SphereGeometry(r, 16, 6, 0, Math.PI, 0, Math.PI * 0.5);
+      hood.scale(1, 0.8, 1.15);
+      if (inside) {
+        const idx = hood.index!;
+        for (let i = 0; i < idx.count; i += 3) {
+          const a = idx.getX(i + 1);
+          idx.setX(i + 1, idx.getX(i + 2));
+          idx.setX(i + 2, a);
+        }
+        const nrm = hood.attributes.normal;
+        for (let i = 0; i < nrm.count; i++) nrm.setXYZ(i, -nrm.getX(i), -nrm.getY(i), -nrm.getZ(i));
+      }
+      hood.translate(lampX, lampY + 0.006, zB + 0.004);
+      put(hood, trimMat);
+    }
+    u.uNookLamp.value.copy(V(lampX, lampY, zB + 0.07).applyMatrix4(roomToTower));
+
+    return lampUniforms('light.rocketNook', u.uNookLampColor, u.uNookLampRange);
   };
 
   /**
@@ -964,9 +1343,11 @@ export function* buildRocketTower(
     theta: number,
     w: number,
     h: number,
-    opts: { transomGlow?: boolean; portholeGlow?: boolean; awning?: boolean } = {}
+    opts: { transomGlow?: boolean; portholeGlow?: boolean; awning?: boolean; nook?: NookSpec } = {}
   ) => {
     const cr = Math.min(w * 0.24, 0.095);
+    // A door that opens builds its leaf and everything on it into its own group, to hang on the hinge.
+    const leafRoot: THREE.Object3D = opts.nook ? new THREE.Group() : group;
 
     // 1) Riveted bulkhead mounting flange wrapping cleanly around the curved hull (non-overlapping inner cutout!)
     const flShape = new THREE.Shape(roundedRectPoints(w + 0.13, h + 0.13, cr + 0.05, false, 6, 6));
@@ -1005,8 +1386,11 @@ export function* buildRocketTower(
     // 3) 14 perimeter rivets around the mounting flange
     addHullRivetRing(y, theta, w + 0.102, h + 0.102, cr + 0.04, 0.020, 14, 0.0078);
 
-    // 4) Curved recessed steel hatch plate (subdivided rounded-corner leaf conformed to the hull)
-    const leafShape = new THREE.Shape(roundedRectPoints(w - 0.006, h - 0.006, Math.max(0.02, cr - 0.004), false, 6, 6));
+    // 4) Curved recessed steel hatch plate (subdivided rounded-corner leaf conformed to the hull).
+    // A fixed leaf sits into the frame's bevel; one that swings needs to clear it, so it is cut 5 mm
+    // inside the frame's inner wall all round (the frame's bevel brings that wall 10 mm into the opening).
+    const leafInset = opts.nook ? 0.042 : 0.006;
+    const leafShape = new THREE.Shape(roundedRectPoints(w - leafInset, h - leafInset, Math.max(0.02, cr - leafInset * 0.7), false, 6, 6));
     const leafGeo = new THREE.ExtrudeGeometry(leafShape, {
       depth: 0.024,
       bevelEnabled: true,
@@ -1030,7 +1414,7 @@ export function* buildRocketTower(
     const leafMesh = new THREE.Mesh(track(leafGeo), hatchSteelMat);
     leafMesh.castShadow = true;
     leafMesh.receiveShadow = true;
-    group.add(leafMesh);
+    leafRoot.add(leafMesh);
 
     // 5) Stamped recessed lower bulkhead stiffening panel (cleanly clear of the lever handle!)
     const panW = w * 0.60;
@@ -1045,14 +1429,14 @@ export function* buildRocketTower(
       bevelThickness: 0.003,
       bevelSegments: 2,
     });
-    addHullLocalMesh(panGeo, weatheredSteelMat, y, theta, 0, panY, 0.034, false);
+    addHullLocalMesh(panGeo, weatheredSteelMat, y, theta, 0, panY, 0.034, false, leafRoot);
 
     // 6) Two heavy cylindrical barrel hinges on the left bulkhead edge with mounting straps
     for (const hy of [-h * 0.27, h * 0.27]) {
       const barrel = new THREE.CylinderGeometry(0.015, 0.015, 0.082, 10);
       addHullLocalMesh(barrel, hardwareMat, y, theta, -w * 0.50, hy, 0.054, true);
       const strap = new THREE.BoxGeometry(0.068, 0.028, 0.012, 3, 1, 1);
-      addHullLocalMesh(strap, weatheredSteelMat, y, theta, -w * 0.45, hy, 0.044, false);
+      addHullLocalMesh(strap, weatheredSteelMat, y, theta, -w * 0.45, hy, 0.044, false, leafRoot);
     }
 
     // 7) Real machined spacecraft bulkhead lever handle (bolted escutcheon + rosette boss + horizontal ergonomic lever + rounded end caps!)
@@ -1066,27 +1450,27 @@ export function* buildRocketTower(
       bevelThickness: 0.003,
       bevelSegments: 2,
     });
-    addHullLocalMesh(escGeo, weatheredSteelMat, y, theta, hx, hy, 0.036, false);
+    addHullLocalMesh(escGeo, weatheredSteelMat, y, theta, hx, hy, 0.036, false, leafRoot);
 
     // Top & bottom brass mounting screws on the escutcheon backplate
     for (const sy of [-0.032, 0.032]) {
       const screw = new THREE.SphereGeometry(0.0042, 8, 6);
       screw.scale(1, 1, 0.55);
-      addHullLocalMesh(screw, hardwareMat, y, theta, hx, hy + sy, 0.049, false);
+      addHullLocalMesh(screw, hardwareMat, y, theta, hx, hy + sy, 0.049, false, leafRoot);
     }
 
     // Machined bronze collar rosette + solid spindle shaft
     const rosette = new THREE.CylinderGeometry(0.0145, 0.0165, 0.009, 14);
     rosette.rotateX(Math.PI * 0.5);
-    addHullLocalMesh(rosette, hardwareMat, y, theta, hx, hy, 0.049, false);
+    addHullLocalMesh(rosette, hardwareMat, y, theta, hx, hy, 0.049, false, leafRoot);
 
     const spindle = new THREE.CylinderGeometry(0.0095, 0.0105, 0.026, 12);
     spindle.rotateX(Math.PI * 0.5);
-    addHullLocalMesh(spindle, hardwareMat, y, theta, hx, hy, 0.060, false);
+    addHullLocalMesh(spindle, hardwareMat, y, theta, hx, hy, 0.060, false, leafRoot);
 
     // Smooth knuckle joint sphere seamlessly uniting spindle & lever (zero sharp open-tube cut!)
     const knuckle = new THREE.SphereGeometry(0.0112, 12, 10);
-    addHullLocalMesh(knuckle, hardwareMat, y, theta, hx, hy, 0.072, true);
+    addHullLocalMesh(knuckle, hardwareMat, y, theta, hx, hy, 0.072, true, leafRoot);
 
     // Ergonomic horizontal brushed-bronze door lever sweeping cleanly inward toward door center
     const leverCurve = new THREE.CatmullRomCurve3([
@@ -1096,11 +1480,11 @@ export function* buildRocketTower(
       new THREE.Vector3(-0.082, -0.003, -0.004),
     ]);
     const leverGeo = new THREE.TubeGeometry(leverCurve, 14, 0.0085, 12, false);
-    addHullLocalMesh(leverGeo, hardwareMat, y, theta, hx, hy, 0.072, true);
+    addHullLocalMesh(leverGeo, hardwareMat, y, theta, hx, hy, 0.072, true, leafRoot);
 
     // Machined rounded end cap closing the lever tip cleanly (no open hollow tube!)
     const tipCap = new THREE.SphereGeometry(0.0086, 10, 8);
-    addHullLocalMesh(tipCap, hardwareMat, y, theta, hx - 0.082, hy - 0.003, 0.068, true);
+    addHullLocalMesh(tipCap, hardwareMat, y, theta, hx - 0.082, hy - 0.003, 0.068, true, leafRoot);
 
     // 8) Optional rounded-corner bolted transom viewport (lower front entry door)
     if (opts.transomGlow) {
@@ -1117,15 +1501,15 @@ export function* buildRocketTower(
         bevelThickness: 0.005,
         bevelSegments: 2,
       });
-      addHullLocalMesh(tGeo, hardwareMat, y, theta, 0, ty, 0.036, true);
+      addHullLocalMesh(tGeo, hardwareMat, y, theta, 0, ty, 0.036, true, leafRoot);
       const tGlass = new THREE.PlaneGeometry(tw + 0.008, th + 0.008, 6, 4);
-      addHullLocalMesh(tGlass, windowGlowMat, y, theta, 0, ty, 0.044, false);
-      addHullRivetRing(y + ty, theta, tw + 0.026, th + 0.026, tCr + 0.009, 0.062, 6, 0.005);
+      addHullLocalMesh(tGlass, windowGlowMat, y, theta, 0, ty, 0.044, false, leafRoot);
+      addHullRivetRing(y + ty, theta, tw + 0.026, th + 0.026, tCr + 0.009, 0.062, 6, 0.005, leafRoot);
     }
 
     // 9) Optional smooth machined bolted circular porthole (upper-right door & balcony door!)
     if (opts.portholeGlow) {
-      addMachinedPorthole(y, theta, 0, h * 0.19, 0.036, Math.min(w * 0.20, 0.068));
+      addMachinedPorthole(y, theta, 0, h * 0.19, 0.036, Math.min(w * 0.20, 0.068), leafRoot);
     }
 
     // 10) Optional curved rolled-steel rain visor hood with clean underside gusset brackets (ZERO pokethrough!)
@@ -1186,10 +1570,18 @@ export function* buildRocketTower(
       }
       gusGeoBase.dispose();
     }
+
+    if (opts.nook) {
+      hangHatchLeaf(leafRoot, leafMesh, y, theta, w, h);
+      const opening = { y, theta, w, h, cr };
+      hullOpenings.push(opening);
+      nookLamps.push(addHatchNook(opening, opts.nook));
+    }
   };
 
   // Lower front entry bulkhead hatch door seated cleanly RIGHT ABOVE the threshold stoop (y = 1.00, flange clears stoop top 0.57!)
-  addHatchDoor(1.00, -0.18, 0.46, 0.72, { transomGlow: true });
+  // It opens on a click (first person) onto a lit entry nook with the foot of a stair up the right side.
+  addHatchDoor(1.00, -0.18, 0.46, 0.72, { transomGlow: true, nook: { width: 0.86, height: 0.88, depth: 0.9, stairSide: 1 } });
   // Mid-right weathered bulkhead hatch door opening onto curved mid-right landing (theta = 0.42)
   addHatchDoor(2.42, 0.42, 0.46, 0.68);
   // Upper-right bulkhead hatch door with machined porthole & curved sheet-metal rain visor (theta = 1.18)
@@ -1197,6 +1589,11 @@ export function* buildRocketTower(
   addHatchDoor(4.36, 1.18, 0.38, 0.62, { portholeGlow: true, awning: true });
   // Upper-left viewing balcony bulkhead door with glowing machined porthole (theta = -1.46, flange clears deck cleanly!)
   addHatchDoor(4.40, -1.46, 0.38, 0.60, { portholeGlow: true });
+  // The doors that open need a real hole in the hull behind them (the lathe is a closed shell).
+  if (hullOpenings.length) {
+    hullMesh.geometry = track(cutLatheOpenings(hullGeo, HULL_SEGMENTS, hullOpenings, rocketRadiusAtY));
+    hullGeo.dispose();
+  }
 
   // Caged marine brass bulkhead porch sconce lamps beside the lower entry & mid-right stairwell doors!
   const addBulkheadSconce = (y: number, theta: number) => {
@@ -2135,7 +2532,7 @@ export function* buildRocketTower(
   group.add(lowSconceLight);
 
   yield; // a repaint point for slow CPUs (~130 ms tasks on a 4x throttled CPU, measured 2026-12-04)
-  mergeStaticRocketMeshes(group, track);
+  mergeStaticRocketMeshes(group, track, hinges);
   mergeStaticRocketMeshes(cragGroup, track);
 
   let nightAmt = 0;
@@ -2152,11 +2549,13 @@ export function* buildRocketTower(
       midSconce(nightE);
       lowSconce(nightE);
       for (const at of bollardLights) at(nightE);
+      for (const at of nookLamps) at(nightE);
     },
-    update: (time: number, _dt: number) => {
+    update: (time: number, dt: number) => {
       const flicker = 1.0 + Math.sin(time * 2.4) * 0.025 + Math.cos(time * 4.1) * 0.012;
       midSconce(nightAmt, flicker);
       lowSconce(nightAmt, flicker);
+      for (const swing of hatchSwings) swing(dt);
     },
   };
 }
