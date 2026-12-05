@@ -33,6 +33,7 @@ import { createNailHeadGeo, createRustedRingGeo, createRustedStrapGeo, createWor
 import { buildModernBuilding } from './modernBuilding';
 import { buildRocketTower } from './rocketTower';
 import { buildTrainTrack } from './trainTrack';
+import { wants } from '../solo';
 import { splitTwoPassTransparent } from './transparentTwoPass';
 import { hotSection, recordSplashes, sliced, type SplashSink } from '../dev/hotSection';
 import { buildTrainMountain } from './trainMountain';
@@ -240,23 +241,28 @@ function* buildArchitectureSteps(
   particles: ParticleField,
   variant: SceneVariant = 'classic'
 ): Generator<void, ArchitectureRefs, void> {
+  // ?solo without 'architecture': the refs below get a section that is empty and not in the scene.
+  const ownWanted = wants('architecture');
   // Dev: a save to this file builds the section again in place (dev/hotSection.ts); the walk grid follows.
-  const section = import.meta.hot ? hotSection<typeof import('./architecture')>('architecture', track, true) : undefined;
+  const section = import.meta.hot && ownWanted ? hotSection<typeof import('./architecture')>('architecture', track, true) : undefined;
   const splashes: unknown[][] = [];
-  let own = yield* buildArchitectureSection(
-    textures,
-    section ? section.track : track,
-    water,
-    import.meta.hot ? recordSplashes(splashes, particles) : particles,
-    variant
-  );
-  scene.add(own.root);
+  let own = ownWanted
+    ? yield* buildArchitectureSection(
+        textures,
+        section ? section.track : track,
+        water,
+        import.meta.hot ? recordSplashes(splashes, particles) : particles,
+        variant
+      )
+    : emptyArchitectureSection();
+  if (ownWanted) scene.add(own.root);
   const kept = yield* buildKeptStructures(scene, textures, track, water, particles, variant);
   let night = 0;
   const refs: ArchitectureRefs = {
     chimney1Top: own.chimney1Top,
     chimney2Top: own.chimney2Top,
-    smokePlumes: kept.smokePlumes,
+    // [] and not undefined: life.ts then adds no chimney plumes at the empty section's chimney tops.
+    smokePlumes: ownWanted ? kept.smokePlumes : (kept.smokePlumes ?? []),
     villagerSeat: kept.villagerSeat,
     getBridgeDeckY: own.getBridgeDeckY,
     setNight: (nightE: number) => {
@@ -269,12 +275,12 @@ function* buildArchitectureSteps(
       kept.update(time, dt);
     },
   };
-  if (import.meta.hot) {
+  if (import.meta.hot && section) {
     // The smoke plumes (life.ts) start at the chimney tops, and the particle field is built once,
     // after this: a section that moves them needs a reload.
     const loadReads = (s: ArchitectureSection, sp: unknown[][]) => JSON.stringify([s.chimney1Top, s.chimney2Top, sp]);
     const atLoad = loadReads(own, splashes);
-    section!.built(own.root, async (mod, t) => {
+    section.built(own.root, async (mod, t) => {
       const sp: unknown[][] = [];
       const next = await sliced(mod.buildArchitectureSection(textures, t, water, recordSplashes(sp), variant));
       if (loadReads(next, sp) !== atLoad) return { root: next.root, reload: 'architecture: a chimney top or a mill splash moved' };
@@ -303,6 +309,19 @@ interface ArchitectureSection {
   getBridgeDeckY: (wx: number, wz: number) => number | null;
   setNight: (nightE: number) => void;
   update: (time: number, dt: number) => void;
+}
+
+/** What a solo load without 'architecture' uses in its place: nothing built, nothing in the scene. */
+function emptyArchitectureSection(): ArchitectureSection {
+  return {
+    root: new THREE.Group(),
+    waterwheel: new THREE.Object3D(),
+    chimney1Top: new THREE.Vector3(),
+    chimney2Top: new THREE.Vector3(),
+    getBridgeDeckY: () => null,
+    setNight: () => {},
+    update: () => {},
+  };
 }
 
 /** The cottages, the mill and its water, the yard, the bridge and the castle (the brook in the other scenes). */
@@ -3245,27 +3264,32 @@ function* buildKeptStructures(
 
   if (isModern || isTrain) yield;
   if (isModern) {
-    const modernBldg = yield* buildModernBuilding(scene, textures, track, water, particles);
-    modernUpdaters.push(modernBldg.update);
-    modernNightHandlers.push(modernBldg.setNight);
-    yield;
+    if (wants('modernBuilding')) {
+      const modernBldg = yield* buildModernBuilding(scene, textures, track, water, particles);
+      modernUpdaters.push(modernBldg.update);
+      modernNightHandlers.push(modernBldg.setNight);
+      yield;
+    }
 
-    const rocket = yield* buildRocketTower(scene, textures, track);
-    modernUpdaters.push(rocket.update);
-    modernNightHandlers.push(rocket.setNight);
-    villagerSeat = rocket.balconySeat;
-    // Soft wispy woodsmoke curling up-right from the rocket's fin-side stove chimney!
-    smokePlumes.push({
-      origin: rocket.chimneyTopWorld,
-      count: 92,
-      maxH: 2.05,
-      driftX: 1.48,
-      driftZ: -0.45,
-      baseRadius: 0.27,
-      maxOpacity: 0.155,
-      seedBase: 733,
-    });
-  } else if (isTrain) {
+    if (wants('rocketTower')) {
+      const rocket = yield* buildRocketTower(scene, textures, track);
+      modernUpdaters.push(rocket.update);
+      modernNightHandlers.push(rocket.setNight);
+      villagerSeat = rocket.balconySeat;
+      // Soft wispy woodsmoke curling up-right from the rocket's fin-side stove chimney!
+      smokePlumes.push({
+        origin: rocket.chimneyTopWorld,
+        count: 92,
+        maxH: 2.05,
+        driftX: 1.48,
+        driftZ: -0.45,
+        baseRadius: 0.27,
+        maxOpacity: 0.155,
+        seedBase: 733,
+      });
+    }
+  } else if (isTrain && (wants('trainTrack') || wants('trainMountain') || wants('steamTrain'))) {
+    // The mountain and the train stand on the track: a solo load of either builds the track too.
     // Dev: a save to trainTrack.ts rebuilds the track in place (dev/hotSection.ts).
     const section = import.meta.hot ? hotSection<typeof import('./trainTrack')>('trainTrack', track) : undefined;
     const trainTrack = yield* buildTrainTrack(textures, section ? section.track : track);
@@ -3287,12 +3311,16 @@ function* buildKeptStructures(
       });
     }
     yield;
-    yield* buildTrainMountain(scene, textures, track, trainTrack);
-    yield;
-    const steamTrain = yield* buildSteamTrain(scene, textures, track, trainTrack);
-    modernUpdaters.push(steamTrain.update);
+    if (wants('trainMountain')) {
+      yield* buildTrainMountain(scene, textures, track, trainTrack);
+      yield;
+    }
     modernNightHandlers.push(trainTrack.setNight);
-    modernNightHandlers.push(steamTrain.setNight);
+    if (wants('steamTrain')) {
+      const steamTrain = yield* buildSteamTrain(scene, textures, track, trainTrack);
+      modernUpdaters.push(steamTrain.update);
+      modernNightHandlers.push(steamTrain.setNight);
+    }
   }
 
   return {

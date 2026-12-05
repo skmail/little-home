@@ -25,6 +25,7 @@ import { buildFarmyardAnimals, FARMYARD_GROUP_NAME } from './farmyard';
 import { buildWalkGridAsync } from './walkGrid';
 import { setWalkGridFollow } from '../dev/hotSection';
 import { WIND_UNIFORMS } from './wind';
+import { checkSolo, isSolo, wants } from '../solo';
 
 export interface BuiltScene {
   scene: THREE.Scene;
@@ -137,6 +138,7 @@ export async function buildSceneAsync(
 ): Promise<BuiltScene> {
   const { onProgress, yieldFrames = true, maxAnisotropy = 8, variant = 'classic' } = opts;
   setTerrainVariant(variant);
+  checkSolo(variant);
   const maybeYield = async () => {
     if (yieldFrames) await nextPaintFrame();
   };
@@ -308,43 +310,57 @@ async function assembleBuiltScene(
   water.setLighting(0, key.position);
   track(water.material);
   const particles = createParticleField();
-  const river = await buildRiverAsync(sliceYield, scene, textures, track, water, particles);
+  // A solo load without the river gets one that does nothing (the water material stays: the walk grid reads it).
+  const river: RiverSystem = wants('river')
+    ? await buildRiverAsync(sliceYield, scene, textures, track, water, particles)
+    : { update: () => {} };
   await maybeYield();
   const arch = await buildArchitectureAsync(sliceYield, scene, textures, track, water, particles, variant);
-  particles.addMotes(180, SCENE_PARAMS.island.radius - 0.8, getTerrainHeight);
-  particles.addLeaves(16, -7.0, -0.5, -7.0, -1.5, getTerrainHeight);
-  particles.addFireflies(
-    [
-      { x0: -7.0, x1: -2.6, z0: -5.6, z1: -1.3, yMin: 0.45, yMax: 2.45, count: 14 },
-      { x0: -7.1, x1: -4.4, z0: -0.9, z1: 3.2, yMin: 0.35, yMax: 1.95, count: 8 },
-      { x0: -2.2, x1: 1.6, z0: -6.9, z1: -2.6, yMin: 0.42, yMax: 2.15, count: 8 },
-    ],
-    SCENE_PARAMS.island.radius - 0.65,
-    getTerrainHeight
-  );
+  // Motes, leaves and fireflies belong to the village and forest: a solo load has none of them.
+  if (!isSolo) {
+    particles.addMotes(180, SCENE_PARAMS.island.radius - 0.8, getTerrainHeight);
+    particles.addLeaves(16, -7.0, -0.5, -7.0, -1.5, getTerrainHeight);
+    particles.addFireflies(
+      [
+        { x0: -7.0, x1: -2.6, z0: -5.6, z1: -1.3, yMin: 0.45, yMax: 2.45, count: 14 },
+        { x0: -7.1, x1: -4.4, z0: -0.9, z1: 3.2, yMin: 0.35, yMax: 1.95, count: 8 },
+        { x0: -2.2, x1: 1.6, z0: -6.9, z1: -2.6, yMin: 0.42, yMax: 2.15, count: 8 },
+      ],
+      SCENE_PARAMS.island.radius - 0.65,
+      getTerrainHeight
+    );
+  }
   particles.build(scene, track);
 
   onProgress?.(76, 'Planting forest, ferns & wildflowers…');
   await maybeYield();
 
-  await buildVegetationAsync(sliceYield, scene, textures, track, variant);
+  if (wants('vegetation')) await buildVegetationAsync(sliceYield, scene, textures, track, variant);
 
   onProgress?.(84, isModern ? 'Sculpting sheep, birds & atmosphere…' : 'Sculpting sheep, birds & cottage life…');
   await maybeYield();
 
-  const life = await buildLifeAndAtmosphere(
-    sliceYield,
-    scene,
-    textures,
-    arch.chimney1Top,
-    arch.chimney2Top,
-    arch.getBridgeDeckY,
-    track,
-    variant,
-    arch.smokePlumes,
-    arch.villagerSeat
-  );
-  const farmyard = isNonClassic
+  // The flock is part of life: a solo load of the flock builds life, then leaves only the flock in the scene.
+  const life: LifeSystem =
+    wants('life') || wants('sheepFlock')
+      ? await buildLifeAndAtmosphere(
+          sliceYield,
+          scene,
+          textures,
+          arch.chimney1Top,
+          arch.chimney2Top,
+          arch.getBridgeDeckY,
+          track,
+          variant,
+          arch.smokePlumes,
+          arch.villagerSeat
+        )
+      : { update: () => {}, setNight: () => {}, attachWalkGrid: () => {} };
+  if (!wants('life') && wants('sheepFlock')) {
+    const root = scene.getObjectByName('life')!;
+    for (const c of [...root.children]) if (c.name !== 'sheepFlock') root.remove(c);
+  }
+  const farmyard = isNonClassic || !wants('farmyard')
     ? { update: () => {}, setNight: () => {}, attachWalkGrid: () => {} }
     : buildFarmyardAnimals(scene, track);
 
