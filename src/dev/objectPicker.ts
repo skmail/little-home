@@ -74,12 +74,35 @@ const CLOSE_PX = 12;
 const HOVER = '#ffd27a';
 const SELECT = '#ff9f43';
 const TOOLS: Tool[] = ['object', 'point', 'path', 'area', 'brush'];
+// Line icons in currentColor, so they follow the button ink (dark idle, white when on).
+const svg = (body: string) =>
+  `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
 const TOOL_UI: Record<Tool, { icon: string; name: string; hint: string }> = {
-  object: { icon: '🎯', name: 'Object', hint: 'Click the object you mean' },
-  point: { icon: '📍', name: 'Point', hint: 'Click a spot on the ground' },
-  path: { icon: '〰️', name: 'Path', hint: 'Click along the ground · <b>Enter</b> or double-click to finish' },
-  area: { icon: '⬠', name: 'Area', hint: 'Click the corners · click the first one or <b>Enter</b> to close' },
-  brush: { icon: '🖌️', name: 'Brush', hint: 'Paint on one object · <b>[ ]</b> size · <b>Shift</b> erase · <b>Alt</b>-drag camera · <b>Enter</b> done' },
+  object: {
+    icon: svg('<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2" fill="currentColor" stroke="none"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>'),
+    name: 'Object',
+    hint: 'Click the object you mean',
+  },
+  point: {
+    icon: svg('<path d="M12 21.5s-6.5-6-6.5-11.5a6.5 6.5 0 0 1 13 0c0 5.5-6.5 11.5-6.5 11.5z"/><circle cx="12" cy="10" r="2.3"/>'),
+    name: 'Point',
+    hint: 'Click a spot on the ground',
+  },
+  path: {
+    icon: svg('<path d="M5 18c4 0 3.5-9 7-9s3 6 7-3"/><circle cx="5" cy="18" r="2" fill="currentColor" stroke="none"/><circle cx="19" cy="6" r="2" fill="currentColor" stroke="none"/>'),
+    name: 'Path',
+    hint: 'Click along the ground · <b>Enter</b> or double-click to finish',
+  },
+  area: {
+    icon: svg('<path d="M12 3.5l8.5 6.2-3.2 10.3H6.7L3.5 9.7z" fill="currentColor" fill-opacity=".18"/>'),
+    name: 'Area',
+    hint: 'Click the corners · click the first one or <b>Enter</b> to close',
+  },
+  brush: {
+    icon: svg('<path d="M20.5 3.5l-8 8"/><path d="M12.5 11.5l1.5 1.5"/><path d="M10.5 13c-2.5-.6-4.6.9-4.9 3.4-.2 1.6-1.1 2.6-2.6 3.1 3.2 1.4 7.3 1 8.6-1.7.9-1.9.4-3.9-1.1-4.8z"/>'),
+    name: 'Brush',
+    hint: 'Paint on one object · <b>[ ]</b> size · <b>Shift</b> erase · <b>Alt</b>-drag camera · <b>Enter</b> done',
+  },
 };
 const BRUSH_MIN_PX = 4;
 const BRUSH_MAX_PX = 80;
@@ -249,7 +272,7 @@ export function createPicker(camera: THREE.PerspectiveCamera, root: THREE.Object
 .pk-bar.is-on{display:flex}
 .pk-tools{display:flex;gap:2px;padding:4px;border-radius:999px;background:rgba(255,255,255,.9);backdrop-filter:blur(14px);
   -webkit-backdrop-filter:blur(14px);box-shadow:0 8px 30px rgba(40,30,20,.25)}
-.pk-tool{font:inherit;border:0;background:none;cursor:pointer;padding:6px 12px;border-radius:999px;color:#2e2822;white-space:nowrap}
+.pk-tool{display:flex;align-items:center;gap:6px;font:inherit;border:0;background:none;cursor:pointer;padding:6px 12px;border-radius:999px;color:#2e2822;white-space:nowrap}
 .pk-tool:hover{background:rgba(46,40,34,.07)}
 .pk-tool.is-on{background:#2e2822;color:#fff}
 .pk-hint{padding:5px 12px;border-radius:999px;background:rgba(30,24,18,.72);color:#fff;font-size:12px;white-space:nowrap;pointer-events:none}
@@ -267,7 +290,7 @@ export function createPicker(camera: THREE.PerspectiveCamera, root: THREE.Object
   for (const t of TOOLS) {
     const b = document.createElement('button');
     b.className = 'pk-tool';
-    b.textContent = `${TOOL_UI[t].icon} ${TOOL_UI[t].name}`;
+    b.innerHTML = `${TOOL_UI[t].icon}<span>${TOOL_UI[t].name}</span>`;
     b.addEventListener('click', (e) => {
       e.stopPropagation();
       setTool(t);

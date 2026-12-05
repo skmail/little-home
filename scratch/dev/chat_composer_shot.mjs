@@ -1,4 +1,5 @@
-// Opens the in-game chat (Enter) and shoots the composer row, idle and hovered target button.
+// Opens the in-game chat (Enter) and shoots the composer row (idle and hovered target button),
+// then opens the marking toolbar and shoots it with each tool active.
 // Usage: node scratch/dev/chat_composer_shot.mjs [url]
 import { chromium } from 'playwright-core';
 import fs from 'node:fs';
@@ -23,5 +24,17 @@ await composer.screenshot({ path: `${out}/composer.png` });
 await page.locator('.cb-at').hover();
 await page.waitForTimeout(200);
 await composer.screenshot({ path: `${out}/composer_hover.png` });
-console.log('ok', `${out}/composer.png`, `${out}/composer_hover.png`);
+await page.locator('.cb-at').click();
+const tools = page.locator('.pk-tools');
+await tools.waitFor({ state: 'visible' });
+const n = await page.locator('.pk-tool').count();
+const icons = await page.locator('.pk-tool svg').count();
+if (icons !== n) throw new Error(`${icons} of ${n} tool buttons have an svg icon`);
+for (let i = 0; i < n; i++) {
+  await page.locator('.pk-tool').nth(i).click();
+  await page.mouse.move(5, 795);
+  await page.waitForTimeout(150);
+  await tools.screenshot({ path: `${out}/tools_${i}.png` });
+}
+console.log('ok', out);
 await browser.close();
