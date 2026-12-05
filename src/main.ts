@@ -437,8 +437,10 @@ if (isFirstPerson) {
 if (import.meta.hot && !isCapture) {
   setSectionCommit(async (s) => {
     const before = new Set(renderer.info.programs);
-    const job = { object: s.next, camera: built.camera, scene: built.scene, target: composer.readBuffer };
-    await compileAhead(renderer, () => [job], (fn) => fn(), 8);
+    // One job per child of the new root: compile slices stay short, and a light in the root (the
+    // village glow) is not counted twice beside the old root's.
+    const jobs = sceneWarmJobs(built.scene, built.camera, composer.readBuffer, s.next.children);
+    await compileAhead(renderer, () => jobs, (fn) => fn(), 8);
     const putColliders = await firstPerson?.stageColliders?.(built.scene.children.map((c) => (c === s.old ? s.next : c)));
     firstUse(renderer, renderer.info.programs!.filter((p) => !before.has(p)) as WarmProgram[]);
     s.apply();

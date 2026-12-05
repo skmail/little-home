@@ -510,12 +510,19 @@ export function buildFarmyardAnimals(
 
   return {
     attachWalkGrid: (grid: WalkGrid) => {
+      // A later grid (dev: a section rebuilt in place, dev/hotSection.ts) leaves each animal where it
+      // is; only a home that the new scene covers moves.
+      const again = walk !== null;
       walk = grid;
       const settle = (a: { homeX: number; homeZ: number; x: number; z: number; r: number; bodyId: number }) => {
         // The 0.04 margin keeps a snapped home off the obstacle edge, where every step would be refused.
-        if (grid.nearestStandable(a.homeX, a.homeZ, a.r + 0.04, 1.0, freeTmp)) {
-          a.homeX = a.x = freeTmp.x;
-          a.homeZ = a.z = freeTmp.z;
+        if ((!again || !grid.canStand(a.homeX, a.homeZ, a.r + 0.04)) && grid.nearestStandable(a.homeX, a.homeZ, a.r + 0.04, 1.0, freeTmp)) {
+          a.homeX = freeTmp.x;
+          a.homeZ = freeTmp.z;
+          if (!again) {
+            a.x = a.homeX;
+            a.z = a.homeZ;
+          }
         }
         a.bodyId = grid.addBody(a.x, a.z, a.r);
       };

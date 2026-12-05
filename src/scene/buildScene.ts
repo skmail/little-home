@@ -1,4 +1,4 @@
-import { nextPaintFrame } from '../frameYield';
+import { afterNextFrame, nextPaintFrame } from '../frameYield';
 import * as THREE from 'three';
 import { SCENE_PARAMS, type SceneVariant } from './params';
 import type { ProceduralTextureSet } from './textures';
@@ -23,6 +23,7 @@ import { createParticleField } from './particles';
 import { buildLifeAndAtmosphere } from './life';
 import { buildFarmyardAnimals, FARMYARD_GROUP_NAME } from './farmyard';
 import { buildWalkGridAsync } from './walkGrid';
+import { setWalkGridFollow } from '../dev/hotSection';
 import { WIND_UNIFORMS } from './wind';
 
 export interface BuiltScene {
@@ -349,16 +350,12 @@ async function assembleBuiltScene(
   onProgress?.(92, 'Mapping meadows & warming shaders…');
   await maybeYield();
 
-  const walkGrid = await buildWalkGridAsync(
-    renderer,
-    scene,
-    {
-      terrainMeshes: groundObjects,
-      waterMaterial: water.material,
-      ignoreSubtrees: ['sheepFlock', FARMYARD_GROUP_NAME],
-    },
-    sliceYield
-  );
+  const walkGridOptions = {
+    terrainMeshes: groundObjects,
+    waterMaterial: water.material,
+    ignoreSubtrees: ['sheepFlock', FARMYARD_GROUP_NAME],
+  };
+  const walkGrid = await buildWalkGridAsync(renderer, scene, walkGridOptions, sliceYield);
   life.attachWalkGrid(walkGrid);
   // After the walk grid, which finds the water by its material.
   splitTwoPassTransparent(scene, track);
@@ -366,14 +363,23 @@ async function assembleBuiltScene(
   // Last: a hull set (an effect's outline.hulls) finds every mesh the build made.
   addOutlineHulls(scene, track);
   if (import.meta.env.DEV) {
-    Object.assign(window, {
-      __ANIMALS__: {
-        scene,
-        walkGrid,
-        step: (t: number, dt: number) => { life.update(t, dt); farmyard.update(t, dt); },
-        setNight: (e: number) => { life.setNight(e); farmyard.setNight(e); },
-      },
-    });
+    const animals = {
+      scene,
+      walkGrid,
+      step: (t: number, dt: number) => { life.update(t, dt); farmyard.update(t, dt); },
+      setNight: (e: number) => { life.setNight(e); farmyard.setNight(e); },
+    };
+    Object.assign(window, { __ANIMALS__: animals });
+    if (import.meta.hot) {
+      // A section rebuilt in place (dev/hotSection.ts) can move what animals walk on. The new grid is
+      // made from the live scene, one stage a task after a frame, so the scene keeps drawing.
+      setWalkGridFollow(async () => {
+        const grid = await buildWalkGridAsync(renderer, scene, walkGridOptions, afterNextFrame);
+        life.attachWalkGrid(grid);
+        farmyard.attachWalkGrid(grid);
+        animals.walkGrid = grid;
+      });
+    }
   }
 
   return createLightingController({

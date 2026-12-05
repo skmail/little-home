@@ -15,28 +15,43 @@ export interface WarmJob {
 }
 
 /**
- * One job per top-level scene child, so the CPU side of compiling (string building, ~250 ms on a
- * throttled phone CPU) splits into slices. A child whose subtree holds a light cannot be its own
- * job: renderer.compile(child, cam, scene) counts that light twice and keys a program the frame
- * never uses. Those children go to one last whole-scene job, which only re-keys the materials
- * that are already compiled (cheap).
+ * One job per top-level scene child (or per given root), so the CPU side of compiling (string
+ * building, ~250 ms on a throttled phone CPU) splits into slices. A subtree that holds a light
+ * cannot be its own job: renderer.compile(child, cam, scene) counts that light twice and keys a
+ * program the frame never uses. A group with a light (the architecture section and its village
+ * glow) gives one job per child instead; a light that is a drawable's own child sends that
+ * drawable to one last whole-scene job, which only re-keys the materials that are already
+ * compiled (cheap).
  */
-export function sceneWarmJobs(scene: THREE.Scene, camera: THREE.Camera, target: THREE.WebGLRenderTarget): WarmJob[] {
+export function sceneWarmJobs(
+  scene: THREE.Scene,
+  camera: THREE.Camera,
+  target: THREE.WebGLRenderTarget,
+  roots: readonly THREE.Object3D[] = scene.children
+): WarmJob[] {
   const jobs: WarmJob[] = [];
   let needsWholeScene = false;
-  for (const child of scene.children) {
-    let hasLight = false;
-    let hasDrawable = false;
-    child.traverse((o) => {
-      if ((o as THREE.Light).isLight) hasLight = true;
-      if ((o as THREE.Mesh).isMesh || (o as THREE.Points).isPoints || (o as THREE.Line).isLine || (o as THREE.Sprite).isSprite) hasDrawable = true;
-    });
-    if (!hasDrawable) continue;
-    if (hasLight) needsWholeScene = true;
-    else jobs.push({ object: child, camera, scene, target });
-  }
+  const visit = (list: readonly THREE.Object3D[]) => {
+    for (const child of list) {
+      let hasLight = false;
+      let hasDrawable = false;
+      child.traverse((o) => {
+        if ((o as THREE.Light).isLight) hasLight = true;
+        if (isDrawable(o)) hasDrawable = true;
+      });
+      if (!hasDrawable) continue;
+      if (!hasLight) jobs.push({ object: child, camera, scene, target });
+      else if (isDrawable(child) || (child as THREE.Light).isLight) needsWholeScene = true;
+      else visit(child.children);
+    }
+  };
+  visit(roots);
   if (needsWholeScene) jobs.push({ object: scene, camera, scene, target });
   return jobs;
+}
+
+function isDrawable(o: THREE.Object3D): boolean {
+  return !!((o as THREE.Mesh).isMesh || (o as THREE.Points).isPoints || (o as THREE.Line).isLine || (o as THREE.Sprite).isSprite);
 }
 
 /**

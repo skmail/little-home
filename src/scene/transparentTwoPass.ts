@@ -1,6 +1,15 @@
 import * as THREE from 'three';
 import { onLookApply } from '../look/layer';
 
+// Each split material's back half. A later split (dev: a hot-rebuilt section, dev/hotSection.ts) of a
+// mesh that draws with a material split before (the river's water, now FrontSide) takes the same one.
+const backs = new WeakMap<THREE.Material, THREE.Material>();
+
+/** The back half of a material that a split made FrontSide. */
+export function twoPassBack(front: THREE.Material): THREE.Material | undefined {
+  return backs.get(front);
+}
+
 /**
  * three.js draws a transparent DoubleSide material in two passes per object, back faces then front
  * faces, and flips `material.side` with `needsUpdate` around each pass. Every such draw therefore
@@ -27,13 +36,13 @@ export function splitTwoPassTransparent(
     if (!mesh.isMesh || mesh.constructor !== THREE.Mesh || Array.isArray(mesh.material)) return;
     const m = mesh.material;
     const transmission = (m as THREE.MeshPhysicalMaterial).transmission ?? 0;
-    if (m.transparent && m.side === THREE.DoubleSide && !m.forceSinglePass && transmission === 0) targets.push(mesh);
+    if ((m.transparent && m.side === THREE.DoubleSide && !m.forceSinglePass && transmission === 0) || backs.has(m)) targets.push(mesh);
   });
 
   const backOf = new Map<THREE.Material, THREE.Material>();
   for (const mesh of targets) {
     const front = mesh.material as THREE.Material;
-    let back = backOf.get(front);
+    let back = backOf.get(front) ?? backs.get(front);
     if (!back) {
       back = track(front.clone());
       // clone() copies neither the shader hooks nor (for ShaderMaterial) the uniform objects that
@@ -45,6 +54,7 @@ export function splitTwoPassTransparent(
       }
       back.side = THREE.BackSide;
       backOf.set(front, back);
+      backs.set(front, back);
     }
     const frontMesh = new THREE.Mesh(mesh.geometry, front);
     frontMesh.name = `${mesh.name}Front`;

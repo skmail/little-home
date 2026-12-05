@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { SCENE_PARAMS } from './params';
 import { getIslandRadiusAtAngle, getTerrainHeight } from './terrain';
+import { twoPassBack } from './transparentTwoPass';
 
 /**
  * Where animals may stand, measured from the built scene itself, so every rock, wall, barrel, chair
@@ -91,6 +92,18 @@ function isSoftWindVegetation(mesh: THREE.Mesh): boolean {
   return (bb.max.y - bb.min.y) * sy * mesh.matrixWorld.getMaxScaleOnAxis() < SOFT_WIND_MAX_HEIGHT;
 }
 
+let keptHeightMat: THREE.ShaderMaterial | null = null;
+
+/**
+ * The height material. Dev keeps it, and so its programs, for the grid that a hot-rebuilt section
+ * makes again (dev/hotSection.ts): a program compiled in that render would wait for the GPU.
+ */
+function heightMaterial(): THREE.ShaderMaterial {
+  const make = () => new THREE.ShaderMaterial({ vertexShader: HEIGHT_VERT, fragmentShader: HEIGHT_FRAG, side: THREE.DoubleSide });
+  if (!import.meta.hot) return make();
+  return (keptHeightMat ??= make());
+}
+
 type WalkGridOptions = { terrainMeshes: THREE.Object3D[]; waterMaterial: THREE.Material; ignoreSubtrees: string[] };
 
 /** The walk grid with a repaint between stages, so the loader does not freeze on it (~115 ms in one
@@ -120,6 +133,8 @@ function* buildWalkGridSteps(
   // ---- 1. Choose which meshes are solid for walking ----
   const ignore = new Set<THREE.Object3D>(opts.terrainMeshes);
   const hidden: THREE.Object3D[] = [];
+  // A grid made again after the load (dev: a hot-rebuilt section) finds water split in two halves.
+  const waterBack = twoPassBack(opts.waterMaterial);
   const inIgnoredSubtree = (o: THREE.Object3D) => {
     for (let p: THREE.Object3D | null = o; p; p = p.parent) {
       if (ignore.has(p)) return true;
@@ -133,7 +148,7 @@ function* buildWalkGridSteps(
     let solid = false;
     if (mesh.isMesh && !inIgnoredSubtree(o) && !DECAL_NAMES.test(o.name)) {
       const mat = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as THREE.Material;
-      const isWater = mat === opts.waterMaterial;
+      const isWater = mat === opts.waterMaterial || mat === waterBack;
       const isEffect = mat.transparent && !mat.depthWrite && !isWater;
       solid = !isEffect && !isSoftWindVegetation(mesh);
     }
@@ -150,46 +165,46 @@ function* buildWalkGridSteps(
     magFilter: THREE.NearestFilter,
     depthBuffer: true,
   });
-  const heightMat = new THREE.ShaderMaterial({ vertexShader: HEIGHT_VERT, fragmentShader: HEIGHT_FRAG, side: THREE.DoubleSide });
+  const heightMat = heightMaterial();
   const cam = new THREE.OrthographicCamera(-HALF, HALF, HALF, -HALF, 0.1, 40);
   const topPx = new Uint8Array(GRID * GRID * 4);
   const botPx = new Uint8Array(GRID * GRID * 4);
 
-  const prevTarget = renderer.getRenderTarget();
-  const prevOverride = scene.overrideMaterial;
-  const prevBackground = scene.background;
-  const prevClear = renderer.getClearColor(new THREE.Color());
-  const prevAlpha = renderer.getClearAlpha();
-  scene.overrideMaterial = heightMat;
-  scene.background = null;
-  renderer.setClearColor(0x000000, 0);
-  renderer.setRenderTarget(rt);
+  // One view a task: each read waits for the frames the GPU has queued (a grid made again in the
+  // running page, dev, after a section switch: 30-50 ms each on a busy GPU). Measured, not avoided:
+  // an async read (a polled fence, then getBufferSubData) held its task as long in Chrome.
+  const renderView = (y: number, upZ: number, out: Uint8Array) => {
+    for (const o of hidden) o.visible = false;
+    const prevTarget = renderer.getRenderTarget();
+    const prevOverride = scene.overrideMaterial;
+    const prevBackground = scene.background;
+    const prevClear = renderer.getClearColor(new THREE.Color());
+    const prevAlpha = renderer.getClearAlpha();
+    scene.overrideMaterial = heightMat;
+    scene.background = null;
+    renderer.setClearColor(0x000000, 0);
+    renderer.setRenderTarget(rt);
+    cam.position.set(0, y, 0);
+    cam.up.set(0, 0, upZ);
+    cam.lookAt(0, 0, 0);
+    cam.updateMatrixWorld(true);
+    renderer.clear();
+    renderer.render(scene, cam);
+    renderer.readRenderTargetPixels(rt, 0, 0, GRID, GRID, out);
+    renderer.setRenderTarget(prevTarget);
+    renderer.setClearColor(prevClear, prevAlpha);
+    scene.overrideMaterial = prevOverride;
+    scene.background = prevBackground;
+    for (const o of hidden) o.visible = true;
+  };
 
   // Top-down: screen right = +x, screen up = -z, so pixel row j (from the bottom) is z = HALF - (j + .5) * CELL.
-  cam.position.set(0, 20, 0);
-  cam.up.set(0, 0, -1);
-  cam.lookAt(0, 0, 0);
-  cam.updateMatrixWorld(true);
-  renderer.clear();
-  renderer.render(scene, cam);
-  renderer.readRenderTargetPixels(rt, 0, 0, GRID, GRID, topPx);
-
+  renderView(20, -1, topPx);
+  yield;
   // Bottom-up: screen right = +x, screen up = +z, so row j is z = -HALF + (j + .5) * CELL.
-  cam.position.set(0, -20, 0);
-  cam.up.set(0, 0, 1);
-  cam.lookAt(0, 0, 0);
-  cam.updateMatrixWorld(true);
-  renderer.clear();
-  renderer.render(scene, cam);
-  renderer.readRenderTargetPixels(rt, 0, 0, GRID, GRID, botPx);
-
-  renderer.setRenderTarget(prevTarget);
-  renderer.setClearColor(prevClear, prevAlpha);
-  scene.overrideMaterial = prevOverride;
-  scene.background = prevBackground;
-  for (const o of hidden) o.visible = true;
+  renderView(-20, 1, botPx);
   rt.dispose();
-  heightMat.dispose();
+  if (!import.meta.hot) heightMat.dispose();
 
   yield;
 

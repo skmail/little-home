@@ -2805,15 +2805,22 @@ export function buildLifeAndAtmosphere(
   });
 
   function attachSheepWalkGrid(grid: WalkGrid) {
+    // A later grid (dev: a section rebuilt in place, dev/hotSection.ts) leaves each sheep where it is;
+    // only a home that the new scene covers moves.
+    const again = sheepWalk !== null;
     sheepWalk = grid;
     for (let i = 0; i < sheepAgents.length; i++) {
       const a = sheepAgents[i];
       const r = SHEEP_BODY_R * a.scale;
       // A hand-placed home inside rocks or forest moves to the nearest clear grass.
       // The 0.06 margin keeps a snapped home off the obstacle edge, where every step would be refused.
-      if (grid.nearestStandable(a.homeX, a.homeZ, r + 0.06, 2.0, sheepFreeTmp)) {
-        a.homeX = a.x = a.targetX = sheepFreeTmp.x;
-        a.homeZ = a.z = a.targetZ = sheepFreeTmp.z;
+      if ((!again || !grid.canStand(a.homeX, a.homeZ, r + 0.06)) && grid.nearestStandable(a.homeX, a.homeZ, r + 0.06, 2.0, sheepFreeTmp)) {
+        a.homeX = sheepFreeTmp.x;
+        a.homeZ = sheepFreeTmp.z;
+        if (!again) {
+          a.x = a.targetX = a.homeX;
+          a.z = a.targetZ = a.homeZ;
+        }
       }
       a.bodyId = grid.addBody(a.x, a.z, r);
     }

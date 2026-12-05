@@ -27,8 +27,15 @@ interface Own {
   dropWatchers: () => void;
 }
 
-/** A section's build again, from its new module: its root, and what its users must take in the switch task. */
-type Rebuild<M> = (mod: M, track: Track) => Promise<{ root: THREE.Object3D; apply(): void }>;
+/**
+ * A section's build again, from its new module: its root, and what its users must take in the switch
+ * task; or, when the build shows that something other modules took at load changed, why a reload must
+ * bring it.
+ */
+type Rebuild<M> = (
+  mod: M,
+  track: Track
+) => Promise<{ root: THREE.Object3D; apply(): void; reload?: undefined } | { root: THREE.Object3D; reload: string }>;
 
 interface Section {
   root: THREE.Object3D;
@@ -37,10 +44,13 @@ interface Section {
   rebuild: Rebuild<unknown>;
   /** Rebuilds so far: each one's materials get programs of their own (keyApart). */
   builds: number;
+  /** The walk grid reads the section's meshes: it is made again after the switch. */
+  walkable: boolean;
 }
 
 const sections = new Map<string, Section>();
 let commit: ((swap: SectionSwap) => Promise<void>) | null = null;
+let walkGridFollow: (() => Promise<void>) | null = null;
 // One rebuild at a time, in the order of the saves.
 let queue: Promise<void> = /* @__PURE__ */ Promise.resolve();
 
@@ -50,15 +60,23 @@ export function setSectionCommit(c: (swap: SectionSwap) => Promise<void>): void 
 }
 
 /**
+ * buildScene, once the walk grid is made: how to make it again from the scene and hand it to its
+ * users. It runs after each switch of a walkable section; the users keep the old grid until then.
+ */
+export function setWalkGridFollow(f: () => Promise<void>): void {
+  walkGridFollow = f;
+}
+
+/**
  * The scene, before it builds a section: build with the returned `track`, then call `built` with
  * the section's root (already in the scene) and how to build it again from a new module.
  */
-export function hotSection<M>(name: string, base: Track) {
+export function hotSection<M>(name: string, base: Track, walkable = false) {
   const own = collect(base);
   return {
     track: own.track,
     built(root: THREE.Object3D, rebuild: Rebuild<M>): void {
-      sections.set(name, { root, own: own.end(), base, rebuild: rebuild as Rebuild<unknown>, builds: 0 });
+      sections.set(name, { root, own: own.end(), base, rebuild: rebuild as Rebuild<unknown>, builds: 0, walkable });
     },
   };
 }
@@ -116,9 +134,13 @@ export function updateSection(name: string, mod: unknown, loadReadsSame: boolean
         throw e;
       }
       const own = building.end();
-      keyApart(built.root, `${name}#${++section.builds}`);
+      if (built.reload !== undefined) {
+        free(null, own);
+        return reload(built.reload);
+      }
       const old = section.root;
       const scene = old.parent!;
+      keyApart(built.root, `${name}#${++section.builds}`, othersMaterials(scene, old));
       try {
         await run({
           old,
@@ -141,6 +163,12 @@ export function updateSection(name: string, mod: unknown, loadReadsSame: boolean
       section.own = own;
       free({ root: old, scene }, oldOwn);
       console.info(`[section] ${name} rebuilt in ${Math.round(performance.now() - t0)} ms`);
+      if (section.walkable && walkGridFollow) {
+        await afterNextFrame();
+        const t1 = performance.now();
+        await walkGridFollow();
+        console.info(`[section] ${name}: walk grid made again in ${Math.round(performance.now() - t1)} ms`);
+      }
     })
     .catch((e) => console.error(`[section] ${name}: the rebuild failed, the old one stays`, e));
 }
@@ -149,10 +177,11 @@ export function updateSection(name: string, mod: unknown, loadReadsSame: boolean
  * A builder that patches a material's shader (onBeforeCompile) names its program key itself, so
  * three would give the new module's material the old module's program, and a shader edit would not
  * show. Each rebuild keys its patched materials apart (its programs compile on the step-12 path);
- * a ShaderMaterial's text is in its key already.
+ * a ShaderMaterial's text is in its key already. A material that the rest of the scene draws too
+ * (the river's water in the mill race) is not the section's: it keeps its key.
  */
-function keyApart(root: THREE.Object3D, tag: string): void {
-  const done = new Set<THREE.Material>();
+function keyApart(root: THREE.Object3D, tag: string, others: Set<THREE.Material>): void {
+  const done = new Set<THREE.Material>(others);
   root.traverse((o) => {
     for (const m of [(o as THREE.Mesh).material ?? []].flat()) {
       if (done.has(m) || (m as THREE.ShaderMaterial).isShaderMaterial || !Object.prototype.hasOwnProperty.call(m, 'onBeforeCompile')) continue;
@@ -161,6 +190,18 @@ function keyApart(root: THREE.Object3D, tag: string): void {
       m.customProgramCacheKey = () => `${key.call(m)}|${tag}`;
     }
   });
+}
+
+/** The materials of the scene outside the section's root. */
+function othersMaterials(scene: THREE.Object3D, old: THREE.Object3D): Set<THREE.Material> {
+  const out = new Set<THREE.Material>();
+  const walk = (o: THREE.Object3D) => {
+    if (o === old) return;
+    for (const m of [(o as THREE.Mesh).material ?? []].flat()) out.add(m);
+    for (const c of o.children) walk(c);
+  };
+  walk(scene);
+  return out;
 }
 
 /** Puts `next` at `old`'s place among its parent's children: the scene keeps the order a reload would give it. */

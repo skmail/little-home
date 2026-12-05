@@ -49,7 +49,6 @@ export interface SmokePlumeConfig {
 }
 
 export interface ArchitectureRefs {
-  waterwheel: THREE.Object3D;
   chimney1Top: THREE.Vector3;
   chimney2Top: THREE.Vector3;
   smokePlumes?: SmokePlumeConfig[];
@@ -220,9 +219,98 @@ function* buildArchitectureSteps(
   particles: ParticleField,
   variant: SceneVariant = 'classic'
 ): Generator<void, ArchitectureRefs, void> {
-  const isModern = variant === 'modern';
-  const isTrain = variant === 'train';
-  const isNonClassic = isModern || isTrain;
+  // Dev: a save to this file builds the section again in place (dev/hotSection.ts); the walk grid follows.
+  const section = import.meta.hot ? hotSection<typeof import('./architecture')>('architecture', track, true) : undefined;
+  const splashes: unknown[][] = [];
+  let own = yield* buildArchitectureSection(
+    textures,
+    section ? section.track : track,
+    water,
+    import.meta.hot ? recordSplashes(splashes, particles) : particles,
+    variant
+  );
+  scene.add(own.root);
+  const kept = yield* buildKeptStructures(scene, textures, track, water, particles, variant);
+  let night = 0;
+  const refs: ArchitectureRefs = {
+    chimney1Top: own.chimney1Top,
+    chimney2Top: own.chimney2Top,
+    smokePlumes: kept.smokePlumes,
+    villagerSeat: kept.villagerSeat,
+    getBridgeDeckY: own.getBridgeDeckY,
+    setNight: (nightE: number) => {
+      night = nightE;
+      own.setNight(nightE);
+      kept.setNight(nightE);
+    },
+    update: (time: number, dt: number) => {
+      own.update(time, dt);
+      kept.update(time, dt);
+    },
+  };
+  if (import.meta.hot) {
+    // The smoke plumes (life.ts) start at the chimney tops, and the particle field is built once,
+    // after this: a section that moves them needs a reload.
+    const loadReads = (s: ArchitectureSection, sp: unknown[][]) => JSON.stringify([s.chimney1Top, s.chimney2Top, sp]);
+    const atLoad = loadReads(own, splashes);
+    section!.built(own.root, async (mod, t) => {
+      const sp: unknown[][] = [];
+      const next = await sliced(mod.buildArchitectureSection(textures, t, water, recordSplashes(sp), variant));
+      if (loadReads(next, sp) !== atLoad) return { root: next.root, reload: 'architecture: a chimney top or a mill splash moved' };
+      splitTwoPassTransparent(next.root, t);
+      return {
+        root: next.root,
+        apply() {
+          // The wheel turns on from where it was.
+          next.waterwheel.rotation.x = own.waterwheel.rotation.x;
+          next.setNight(night);
+          own = next;
+          refs.getBridgeDeckY = next.getBridgeDeckY;
+        },
+      };
+    });
+  }
+  return refs;
+}
+
+type SplashSink = Pick<ParticleField, 'addSplash' | 'addMist'>;
+
+/** Dev: notes a build's splash and mist calls (and passes them on, at load). */
+function recordSplashes(into: unknown[][], field?: SplashSink): SplashSink {
+  return {
+    addSplash: (...a) => {
+      into.push(['splash', ...a]);
+      field?.addSplash(...a);
+    },
+    addMist: (...a) => {
+      into.push(['mist', ...a]);
+      field?.addMist(...a);
+    },
+  };
+}
+
+/** What this module builds itself, under one root: the section that a save to this file builds again (dev). */
+interface ArchitectureSection {
+  root: THREE.Group;
+  waterwheel: THREE.Object3D;
+  chimney1Top: THREE.Vector3;
+  chimney2Top: THREE.Vector3;
+  getBridgeDeckY: (wx: number, wz: number) => number | null;
+  setNight: (nightE: number) => void;
+  update: (time: number, dt: number) => void;
+}
+
+/** The cottages, the mill and its water, the yard, the bridge and the castle (the brook in the other scenes). */
+export function* buildArchitectureSection(
+  textures: ProceduralTextureSet,
+  track: <T extends { dispose: () => void }>(obj: T) => T,
+  water: WaterMaterial,
+  particles: SplashSink,
+  variant: SceneVariant
+): Generator<void, ArchitectureSection, void> {
+  const isNonClassic = variant !== 'classic';
+  const root = new THREE.Group();
+  root.name = 'architecture';
   // Substance-grade procedural fractured fieldstone masonry + ancient cracked flagstone tops!
   const stoneMat = track(triplanarMaterial('house.wall', textures));
 
@@ -1051,7 +1139,7 @@ function* buildArchitectureSteps(
   );
   mainHouse.add(mainHouseIvy);
 
-  scene.add(mainHouse);
+  root.add(mainHouse);
   mainHouse.updateMatrixWorld(true);
   chimney1Top = new THREE.Vector3(-mhW * 0.5 - 0.02, 2.25, 0.0).applyMatrix4(mainHouse.matrixWorld);
 
@@ -1103,7 +1191,7 @@ function* buildArchitectureSteps(
   );
   frontHouse.add(frontHouseIvy);
 
-  scene.add(frontHouse);
+  root.add(frontHouse);
   frontHouse.updateMatrixWorld(true);
   chimney2Top = new THREE.Vector3(-fhW * 0.36, 1.66, -0.14).applyMatrix4(frontHouse.matrixWorld);
 
@@ -1148,7 +1236,7 @@ function* buildArchitectureSteps(
   fenceInst.castShadow = true;
   fenceMatrices.forEach((m, i) => fenceInst.setMatrixAt(i, m));
   fenceInst.instanceMatrix.needsUpdate = true;
-  scene.add(fenceInst);
+  root.add(fenceInst);
 
   // A repaint point between sections, so the loader never freezes for the whole village (measured
   // 2026-12-04: one 150 ms task on the desktop). Nothing is drawn yet; the output is the same.
@@ -1377,7 +1465,7 @@ function* buildArchitectureSteps(
   pitWallL.position.set(flumeX - 0.18, -0.06, 0.06);
   mill.add(pitWallL);
 
-  scene.add(mill);
+  root.add(mill);
   mill.updateMatrixWorld(true);
 
   // Fine physical water spray across 3 natural wheel zones (0 extra draw calls via shared GPU ParticleField!):
@@ -1491,7 +1579,7 @@ function* buildArchitectureSteps(
     brookMesh.name = 'modernGardenBrook';
     brookMesh.receiveShadow = true;
     brookMesh.renderOrder = 0;
-    scene.add(brookMesh);
+    root.add(brookMesh);
 
     // Rustic weathered oak sluice headgate straddling the upper intake just past the upper river junction
     const gt = 0.115;
@@ -1523,7 +1611,7 @@ function* buildArchitectureSteps(
     gRod.scale.set(0.016, 0.24, 0.016);
     gRod.position.set(0, 0.30, 0);
     gateGroup.add(gWoodMesh, gRod);
-    scene.add(gateGroup);
+    root.add(gateGroup);
 
     for (const sgn of [-1, 1]) {
       const gx = tp.x + ts.x * sgn * 0.31;
@@ -1657,7 +1745,7 @@ function* buildArchitectureSteps(
   tailMesh.name = 'millTailraceStream';
   tailMesh.receiveShadow = true;
   tailMesh.renderOrder = 0;
-  scene.add(tailMesh);
+  root.add(tailMesh);
 
   // === CARVED UPPER-RIVER MILL HEADRACE LEAT STREAM + RUSTIC WOODEN SLUICE HEADGATE ===
   // Flows cleanly downhill from the upper river above the waterfall straight into the mill's breastshot chute!
@@ -1740,7 +1828,7 @@ function* buildArchitectureSteps(
   headMesh.name = 'millHeadraceStream';
   headMesh.receiveShadow = true;
   headMesh.renderOrder = 0;
-  scene.add(headMesh);
+  root.add(headMesh);
 
   // Rustic weathered oak sluice headgate cleanly straddling the carved headrace banks just past the upper river intake!
   {
@@ -1774,7 +1862,7 @@ function* buildArchitectureSteps(
     gRod.scale.set(0.016, 0.24, 0.016);
     gRod.position.set(0, 0.30, 0);
     gateGroup.add(gPostL, gPostR, gBeam, gBoard, gRod);
-    scene.add(gateGroup);
+    root.add(gateGroup);
 
     // Anchor both headgate posts organically with mossy wet riverbank stones!
     for (const sgn of [-1, 1]) {
@@ -1795,7 +1883,7 @@ function* buildArchitectureSteps(
   tailStonesInst.receiveShadow = true;
   tailStoneMats.forEach((m, idx) => tailStonesInst.setMatrixAt(idx, m));
   tailStonesInst.instanceMatrix.needsUpdate = true;
-  scene.add(tailStonesInst);
+  root.add(tailStonesInst);
 
   let villageGlow: THREE.PointLight | null = null;
   const hearth = look('light.hearthGlow');
@@ -1848,7 +1936,7 @@ function* buildArchitectureSteps(
   hoopInst.name = 'barrelIronHoops';
   hoopMatrices.forEach((m, i) => hoopInst.setMatrixAt(i, m));
   hoopInst.instanceMatrix.needsUpdate = true;
-  scene.add(barrelInst, hoopInst);
+  root.add(barrelInst, hoopInst);
 
   // Village courtyard detail: scattered natural weathered stepping stones (world-space monolithic stone PBR + dirt rim blend, ZERO mortar crosses!)
   const yardRng = mulberry32(3319);
@@ -1885,7 +1973,7 @@ function* buildArchitectureSteps(
   });
   flagInst.instanceMatrix.needsUpdate = true;
   if (flagInst.instanceColor) flagInst.instanceColor.needsUpdate = true;
-  scene.add(flagInst);
+  root.add(flagInst);
 
   // Neat stacked split firewood logs tucked beside the front cottage wall!
   const logGeo = track(new THREE.CylinderGeometry(0.026, 0.028, 0.24, 7));
@@ -1908,12 +1996,12 @@ function* buildArchitectureSteps(
     }
   }
   logInst.instanceMatrix.needsUpdate = true;
-  scene.add(logInst);
+  root.add(logInst);
 
   // Subtle warm village courtyard hearth spill (strictly off/whisper-soft in Day so rocking-chair villager never glows; cozy at night!)
   villageGlow = new THREE.PointLight(hearth.color, hearth.intensity, hearth.distance, 2);
   villageGlow.position.set(-2.15, 1.88, 0.95);
-  scene.add(villageGlow);
+  root.add(villageGlow);
   } // end if (!isModern) village props & yard
 
   // Repaint point (see above).
@@ -2029,7 +2117,7 @@ function* buildArchitectureSteps(
   if (brMossInst.instanceColor) brMossInst.instanceColor.needsUpdate = true;
   bridge.add(brMossInst);
 
-  scene.add(bridge);
+  root.add(bridge);
 
   let castleRef: THREE.Group | null = null;
   if (!isNonClassic) {
@@ -2769,7 +2857,7 @@ function* buildArchitectureSteps(
   if (stepRockInst.instanceColor) stepRockInst.instanceColor.needsUpdate = true;
   castle.add(stepRockInst);
 
-  scene.add(castle);
+  root.add(castle);
   } // end if (!isModern) castle
 
   yield;
@@ -2825,15 +2913,72 @@ function* buildArchitectureSteps(
     sillMossInst.instanceMatrix.needsUpdate = true;
     if (sillMossInst.instanceColor) sillMossInst.instanceColor.needsUpdate = true;
 
-    scene.add(wfInst, gpInst, sfInst, irInst, sillMossInst);
+    root.add(wfInst, gpInst, sfInst, irInst, sillMossInst);
   }
 
+  // Helper: exact world Y of arched bridge cobblestone deck for wandering hikers crossing the bridge!
+  const brCos = Math.cos(0.32);
+  const brSin = Math.sin(0.32);
+  const getBridgeDeckY = (wx: number, wz: number): number | null => {
+    const dx = wx - brX;
+    const dz = wz - brZ;
+    // Transform world delta into bridge local coordinates (inverse of rotY = -0.32 -> rot by +0.32)
+    const lx = dx * brCos - dz * brSin;
+    const lz = dx * brSin + dz * brCos;
+    if (Math.abs(lx) <= halfSpan + 0.12 && Math.abs(lz) <= archW * 0.42) {
+      const u = Math.max(0, Math.min(1, (lx + halfSpan) / span));
+      return brBaseY + deckAt(u) + 0.01;
+    }
+    return null;
+  };
+
+  let nightAmt = 0;
+
+  return {
+    root,
+    waterwheel: wheelGroup,
+    chimney1Top,
+    chimney2Top,
+    getBridgeDeckY,
+    setNight: (nightE: number) => {
+      nightAmt = nightE;
+      windowGlowUniforms.uNight.value = nightE;
+    },
+    update: (time: number, dt: number) => {
+      if (!isNonClassic) {
+        wheelGroup.rotation.x -= dt * 1.15;
+        windowGlowUniforms.uTime.value = time;
+        if (villageGlow) {
+          const baseGlow = hearth.intensity + nightAmt * hearth.night.intensity;
+          villageGlow.intensity = baseGlow * (1.0 + Math.sin(time * 2.2) * 0.025 + Math.cos(time * 3.5) * 0.012);
+          villageGlow.distance = hearth.distance + nightAmt * hearth.night.distance;
+        }
+      }
+    },
+  };
+}
+
+/**
+ * The modern building and the rocket, or the train's track, mountain and train: built by their own
+ * modules, outside the architecture section, so a save to this file keeps them.
+ */
+function* buildKeptStructures(
+  scene: THREE.Scene,
+  textures: ProceduralTextureSet,
+  track: <T extends { dispose: () => void }>(obj: T) => T,
+  water: WaterMaterial,
+  particles: ParticleField,
+  variant: SceneVariant
+): Generator<void, Pick<ArchitectureRefs, 'smokePlumes' | 'villagerSeat' | 'setNight' | 'update'>, void> {
+  const isModern = variant === 'modern';
+  const isTrain = variant === 'train';
   const smokePlumes: SmokePlumeConfig[] = [];
   const modernUpdaters: Array<(time: number, dt: number) => void> = [];
   const modernNightHandlers: Array<(nightE: number) => void> = [];
   let villagerSeat: THREE.Object3D | undefined;
+  let nightAmt = 0;
 
-  if (isNonClassic) yield;
+  if (isModern || isTrain) yield;
   if (isModern) {
     const modernBldg = yield* buildModernBuilding(scene, textures, track, water, particles);
     modernUpdaters.push(modernBldg.update);
@@ -2885,47 +3030,34 @@ function* buildArchitectureSteps(
     modernNightHandlers.push(steamTrain.setNight);
   }
 
-  // Helper: exact world Y of arched bridge cobblestone deck for wandering hikers crossing the bridge!
-  const brCos = Math.cos(0.32);
-  const brSin = Math.sin(0.32);
-  const getBridgeDeckY = (wx: number, wz: number): number | null => {
-    const dx = wx - brX;
-    const dz = wz - brZ;
-    // Transform world delta into bridge local coordinates (inverse of rotY = -0.32 -> rot by +0.32)
-    const lx = dx * brCos - dz * brSin;
-    const lz = dx * brSin + dz * brCos;
-    if (Math.abs(lx) <= halfSpan + 0.12 && Math.abs(lz) <= archW * 0.42) {
-      const u = Math.max(0, Math.min(1, (lx + halfSpan) / span));
-      return brBaseY + deckAt(u) + 0.01;
-    }
-    return null;
-  };
-
-  let nightAmt = 0;
-
   return {
-    waterwheel: wheelGroup,
-    chimney1Top,
-    chimney2Top,
     smokePlumes: isModern ? smokePlumes : undefined,
     villagerSeat,
-    getBridgeDeckY,
     setNight: (nightE: number) => {
       nightAmt = nightE;
-      windowGlowUniforms.uNight.value = nightE;
       for (const fn of modernNightHandlers) fn(nightE);
     },
     update: (time: number, dt: number) => {
-      if (!isNonClassic) {
-        wheelGroup.rotation.x -= dt * 1.15;
-        windowGlowUniforms.uTime.value = time;
-        if (villageGlow) {
-          const baseGlow = hearth.intensity + nightAmt * hearth.night.intensity;
-          villageGlow.intensity = baseGlow * (1.0 + Math.sin(time * 2.2) * 0.025 + Math.cos(time * 3.5) * 0.012);
-          villageGlow.distance = hearth.distance + nightAmt * hearth.night.distance;
-        }
-      }
       for (const fn of modernUpdaters) fn(time, dt);
     },
   };
+}
+
+if (import.meta.hot) {
+  // Dev (docs/plan.md 13b): a save to this file rebuilds its section in the running page
+  // (dev/hotSection.ts). The code around the section cannot follow: the wiring of the scene's
+  // users, the kept builders and how they are called, and the leaf geometry that the train
+  // mountain and the modern building import. A change to that reloads the page, found by
+  // comparing their source, as text, with the new module's.
+  const loadReads = JSON.stringify(
+    [buildArchitectureAsync, buildArchitectureSteps, recordSplashes, buildKeptStructures, createCrossedLeafGeo].map(String)
+  );
+  const hot = import.meta.hot;
+  // hot.data outlives the module: the new module writes its reads here before Vite calls the old one's accept.
+  hot.data.loadReads = loadReads;
+  // Written out in full: Vite finds a module that accepts itself by this text.
+  import.meta.hot.accept((next) => {
+    const same = hot.data.loadReads === loadReads;
+    void import('../dev/hotSection').then((s) => s.updateSection('architecture', next, same, (why) => hot.invalidate(why)));
+  });
 }
