@@ -161,8 +161,9 @@ export const lamps = area<Lamp>()({
   // The rocket tower's two door sconces (dark by day) and its two lit path bollards.
   'light.rocketSconce': { color: 0xffa448, intensity: 0.0, distance: 2.8, night: { intensity: 0.62, distance: 0.0 } },
   'light.rocketSconceLow': { extends: 'light.rocketSconce', distance: 2.6, night: { intensity: 0.54 } },
-  // The lamp in the nook behind an open rocket door (no three.js light: the nook materials shade it).
-  'light.rocketNook': { color: 0xffbc78, intensity: 0.7, distance: 1.9, night: { intensity: 0.1, distance: 0.0 } },
+  // The lamp in the round room behind an open rocket door (no three.js light: the room's materials
+  // shade it). Its walls are ~1 m off, not the old nook's 0.4 m: hence the level.
+  'light.rocketNook': { color: 0xffbc78, intensity: 2.6, distance: 1.9, night: { intensity: 0.1, distance: 0.0 } },
   'light.bollard': { color: 0xffa642, intensity: 0.22, distance: 2.2, night: { intensity: 2.4, distance: 2.2 } },
   // The modern house's ceiling spots: the lounge, the right wing and the entry soffit.
   'light.modernLounge': { color: 0xffe4c4, intensity: 0.32, distance: 4.6, night: { intensity: 2.05, distance: 2.4 } },

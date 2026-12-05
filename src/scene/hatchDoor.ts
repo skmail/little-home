@@ -1,6 +1,6 @@
 // Opening hatch doors on the rocket tower (docs/rocket-doors.md): the hole in the hull behind a
-// door, the leaf's swing, and the shading of the lit nook behind it. Geometry the tower closure
-// does not need: rocketTower.ts places the parts.
+// door and the leaf's swing. Geometry the tower closure does not need: rocketTower.ts places the
+// parts, rocketRoom.ts builds the room behind.
 import * as THREE from 'three';
 
 /** A door's opening in the hull, in the hull's own (lx = arc length, ly = height) frame at (y, theta). */
@@ -162,51 +162,6 @@ export function cutLatheOpenings(
 }
 
 /**
- * A grid surface `at(u, v)` over [0,1]^2, nu x nv cells, facing `facing` (the winding is turned if
- * it came out the other way). `keep` drops cells; `uvAt` gives each point's texture coordinate.
- */
-export function gridPatch(
-  nu: number,
-  nv: number,
-  at: (u: number, v: number, out: THREE.Vector3) => void,
-  uvAt: (p: THREE.Vector3, u: number, v: number) => [number, number],
-  facing: THREE.Vector3,
-  keep?: (u: number, v: number) => boolean
-): THREE.BufferGeometry {
-  const pos: number[] = [];
-  const uv: number[] = [];
-  const p = new THREE.Vector3();
-  for (let iv = 0; iv <= nv; iv++) {
-    for (let iu = 0; iu <= nu; iu++) {
-      at(iu / nu, iv / nv, p);
-      pos.push(p.x, p.y, p.z);
-      uv.push(...uvAt(p, iu / nu, iv / nv));
-    }
-  }
-  const id = (iu: number, iv: number) => iv * (nu + 1) + iu;
-  const index: number[] = [];
-  for (let iv = 0; iv < nv; iv++) {
-    for (let iu = 0; iu < nu; iu++) {
-      if (keep && !keep((iu + 0.5) / nu, (iv + 0.5) / nv)) continue;
-      index.push(id(iu, iv), id(iu + 1, iv), id(iu, iv + 1), id(iu + 1, iv + 1), id(iu, iv + 1), id(iu + 1, iv));
-    }
-  }
-  // Which way the first triangle faces decides the winding of all of them.
-  const v = (k: number) => new THREE.Vector3(pos[k * 3], pos[k * 3 + 1], pos[k * 3 + 2]);
-  const [i0, i1, i2] = index;
-  const n = new THREE.Vector3().crossVectors(v(i1).sub(v(i0)), v(i2).sub(v(i0)));
-  if (n.dot(facing) < 0) {
-    for (let k = 0; k < index.length; k += 3) [index[k + 1], index[k + 2]] = [index[k + 2], index[k + 1]];
-  }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-  g.setIndex(index);
-  g.computeVertexNormals();
-  return g;
-}
-
-/**
  * The swing of a door leaf (its rotation about the hinge, local Y) towards open or shut: a critically
  * damped spring chasing a target that itself eases towards the click's goal (three equal poles), so
  * the leaf starts from rest, eases in and out, and is 98 % of the way there in 0.25 s. A click
@@ -237,80 +192,4 @@ export function hatchSwing(leaf: THREE.Object3D, openAngle: number): { toggle: (
       leaf.rotation.y = angle;
     },
   };
-}
-
-/** The lamp of a nook and the box of the room, in the tower's frame: what the nook shader reads. */
-export interface NookLightUniforms {
-  uNookLamp: { value: THREE.Vector3 };
-  uNookLampColor: { value: THREE.Color };
-  uNookLampRange: { value: number };
-  /** Room frame: origin, tangent (X) and outward normal (Z) axes; Y is up. */
-  uNookOrigin: { value: THREE.Vector3 };
-  uNookT: { value: THREE.Vector3 };
-  uNookN: { value: THREE.Vector3 };
-  /** Room box: (X min, X max, floor Y, ceiling Y) and the back wall Z. */
-  uNookBox: { value: THREE.Vector4 };
-  uNookBack: { value: number };
-  /** How much of the outdoor sky light reaches inside (a closed room gets little). */
-  uNookSky: { value: number };
-}
-
-/**
- * Lights a nook material by its own lamp, without a three.js light: a point light more would go
- * into every material's shader in the scene for a room a metre wide. The lamp is a point light in
- * three's units (intensity, distance; decay 2, softened near the globe), unshadowed; the room's corners and
- * edges take a little occlusion from the box, and the outdoor sky light is turned down inside.
- */
-export function applyNookLight(mat: THREE.MeshStandardMaterial, u: NookLightUniforms): void {
-  mat.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, u);
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vNookPos;\nvarying vec3 vNookNrm;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvNookPos = position;\nvNookNrm = objectNormal;');
-    shader.fragmentShader = shader.fragmentShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-varying vec3 vNookPos;
-varying vec3 vNookNrm;
-uniform vec3 uNookLamp;
-uniform vec3 uNookLampColor;
-uniform float uNookLampRange;
-uniform vec3 uNookOrigin;
-uniform vec3 uNookT;
-uniform vec3 uNookN;
-uniform vec4 uNookBox;
-uniform float uNookBack;
-uniform float uNookSky;
-// Occlusion of a surface by a wall at distance d, for a surface at right angles to it (w = 1).
-float nookEdge(float d, float w) { return 1.0 - 0.42 * w * (1.0 - smoothstep(0.0, 0.17, max(d, 0.0))); }`
-      )
-      .replace(
-        '#include <lights_fragment_end>',
-        `#include <lights_fragment_end>
-{
-  vec3 nN = normalize(vNookNrm);
-  vec3 rel = vNookPos - uNookOrigin;
-  vec3 rp = vec3(dot(rel, uNookT), vNookPos.y, dot(rel, uNookN));
-  vec3 rn = vec3(dot(nN, uNookT), nN.y, dot(nN, uNookN));
-  float ao = nookEdge(rp.x - uNookBox.x, 1.0 - abs(rn.x)) * nookEdge(uNookBox.y - rp.x, 1.0 - abs(rn.x))
-    * nookEdge(rp.y - uNookBox.z, 1.0 - abs(rn.y)) * nookEdge(uNookBox.w - rp.y, 1.0 - abs(rn.y))
-    * nookEdge(rp.z - uNookBack, 1.0 - abs(rn.z));
-  vec3 toL = uNookLamp - vNookPos;
-  float d = length(toL);
-  // Half-Lambert wrap: the lamp is a small globe, not a point, so faces edge-on to it still catch light.
-  float ndl = clamp(dot(nN, toL / d) * 0.8 + 0.2, 0.0, 1.0);
-  // Inverse square with three's range window, softened over the globe's size so the wall right
-  // behind the lamp does not burn out.
-  float fall = pow2(saturate(1.0 - pow4(d / uNookLampRange))) / (d * d + 0.03);
-  // The fixture's hood shades what is above the globe (the ceiling would burn out above it).
-  float hood = mix(1.0, 0.3, smoothstep(0.1, 0.6, (vNookPos.y - uNookLamp.y) / d));
-  vec3 lamp = uNookLampColor * fall * ndl * hood;
-  reflectedLight.directDiffuse += lamp * BRDF_Lambert(diffuseColor.rgb) * ao;
-  reflectedLight.indirectDiffuse *= uNookSky * ao;
-  reflectedLight.indirectSpecular *= uNookSky * ao;
-}`
-      );
-  };
-  mat.customProgramCacheKey = () => 'rocket_nook_light_v1';
 }

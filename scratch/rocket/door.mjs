@@ -1,6 +1,9 @@
 // Rocket front door probe (docs/rocket-doors.md step 1), in the real built app, first person.
-// Use: node scratch/rocket/door.mjs <distDir> <outDir> [--baseline]
+// Use: node scratch/rocket/door.mjs <distDir> <outDir> [--baseline] [--solo]
 //   --baseline: the app before the door opens (no door object): shots and draw calls only.
+//   --solo: the rocket tower alone (?solo=rocketTower): fast, for the room's checks and shots.
+// Round room (docs/rocket-doors.md "Round room"): the walker stands on its floor, cannot leave
+// through the curved wall, and climbs the stair's first treads.
 // Shots: closed and open from walking distance, inside the nook looking out, day and night.
 // Asserts: a click on the leaf opens it, a second click closes it, a click mid-swing reverses it,
 // the walker walks into the nook when open and is stopped at the door when closed.
@@ -11,6 +14,7 @@ import path from 'node:path';
 const distDir = path.resolve(process.argv[2]);
 const outDir = process.argv[3];
 const BASELINE = process.argv.includes('--baseline');
+const SOLO = process.argv.includes('--solo');
 const FPS = 30;
 fs.mkdirSync(outDir, { recursive: true });
 const mime = { '.html': 'text/html', '.js': 'application/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml' };
@@ -53,7 +57,7 @@ try {
     } else await route.fulfill({ status: 404, body: 'Not found' });
   });
   await page.clock.install();
-  await page.goto('http://scene.local/?scene=modern&control=first&probe', { waitUntil: 'load' });
+  await page.goto(`http://scene.local/?scene=modern&control=first&probe${SOLO ? '&solo=rocketTower' : ''}`, { waitUntil: 'load' });
   await page.waitForFunction(() => window.__SCENE_READY__ === true, { timeout: 120000 });
   await page.clock.pauseAt(Date.now() + 3_600_000);
   // Shots show the world only: the loader, hint and buttons are DOM over the canvas.
@@ -227,15 +231,87 @@ try {
     };
     await nookPose();
     await shot('inside-day');
-    await stand(-0.2, -0.05, [frame.c[0] - frame.n[0] * 2 + frame.t[0] * 0.6, frame.c[1] + 0.05, frame.c[2] - frame.n[2] * 2 + frame.t[2] * 0.6], 0.1);
-    await step(2);
-    await shot('inside-stair-day');
+    // The round room's frame (rocketRoom.ts): origin on the floor at the tower's axis, +Z out of
+    // the doorway; a point at angle phi from +Z towards +X, radius r, height y.
+    const roomPts = (pts) => page.evaluate((pts) => {
+      const T = window.__THREE__;
+      const room = window.__SCENE__.getObjectByName('rocketRoundRoom');
+      room.updateWorldMatrix(true, false);
+      return pts.map(([phi, r, y]) => new T.Vector3(r * Math.sin(phi), y, r * Math.cos(phi)).applyMatrix4(room.matrixWorld).toArray());
+    }, pts);
+    const toRoom = (p) => page.evaluate((p) => {
+      const T = window.__THREE__;
+      const room = window.__SCENE__.getObjectByName('rocketRoundRoom');
+      const l = room.worldToLocal(new T.Vector3(...p));
+      return { r: Math.hypot(l.x, l.z), phi: Math.atan2(l.x, l.z), y: l.y };
+    }, p);
+    const standAt = async (feet, look, pitch = 0) => {
+      await page.evaluate(({ f, look, pitch }) => {
+        const yaw = Math.atan2(-(look[0] - f[0]), -(look[2] - f[2]));
+        window.__FP__.setPose(f[0], f[1] + 0.02, f[2], yaw, pitch);
+        for (let i = 0; i < 20; i++) window.__FP__.stepInput(1 / 30, {});
+      }, { f: feet, look, pitch });
+    };
+    {
+      const [feet, look] = await roomPts([[-0.9, 0.35, 0], [1.25, 0.8, 0.5]]);
+      await standAt(feet, look, 0.12);
+      await step(2);
+      await shot('inside-stair-day');
+    }
+    // Round room checks. The floor: the walker stands on it near the centre.
+    {
+      const [feet] = await roomPts([[0, 0.1, 0]]);
+      await standAt(feet, [feet[0] + 1, feet[1], feet[2]]);
+      const st = await fpState();
+      const l = await toRoom([st.x, st.y, st.z]);
+      check(Math.abs(l.y) < 0.02 && st.grounded, `walker stands on the round floor (feet ${l.y.toFixed(3)} above it)`);
+    }
+    // The curved wall: walk at it from the centre in four directions away from the door and the
+    // stair for 3 s; the feet stay inside the wall (radius ~0.95 at the floor) every time.
+    for (const phi of [-0.9, -1.7, -2.5, 3.0]) {
+      const [feet, aim] = await roomPts([[0, 0.05, 0], [phi, 3, 0]]);
+      await standAt(feet, aim);
+      await page.evaluate(() => { for (let i = 0; i < 90; i++) window.__FP__.stepInput(1 / 30, { forward: 1 }); });
+      const st = await fpState();
+      const l = await toRoom([st.x, st.y, st.z]);
+      check(l.r < 0.9 && l.r > 0.6, `walker held by the curved wall at ${phi} rad (feet at radius ${l.r.toFixed(3)})`);
+    }
+    // The stair: from its foot, walk up along the walking line (r 0.8), turning with it.
+    {
+      const [feet] = await roomPts([[0.15, 0.78, 0]]);
+      await standAt(feet, feet);
+      for (let i = 0; i < 75; i++) {
+        await page.evaluate(() => {
+          const T = window.__THREE__;
+          const room = window.__SCENE__.getObjectByName('rocketRoundRoom');
+          const st = window.__FP__.getState();
+          const l = room.worldToLocal(new T.Vector3(st.x, st.y, st.z));
+          const phi = Math.atan2(l.x, l.z) + 0.25;
+          const aim = new T.Vector3(0.8 * Math.sin(phi), l.y, 0.8 * Math.cos(phi)).applyMatrix4(room.matrixWorld);
+          window.__FP__.setPose(st.x, st.y, st.z, Math.atan2(-(aim.x - st.x), -(aim.z - st.z)), 0);
+          window.__FP__.stepInput(1 / 30, { forward: 1 });
+        });
+      }
+      const st = await fpState();
+      const l = await toRoom([st.x, st.y, st.z]);
+      check(l.y > 3 * 0.065 - 0.01, `walker climbs the stair (feet ${l.y.toFixed(3)} up, at ${l.phi.toFixed(2)} rad, radius ${l.r.toFixed(3)})`);
+      const [eye] = await roomPts([[l.phi - 0.5, 0.45, l.y + 0.3]]);
+      await standAt([st.x, st.y, st.z], eye, -0.2);
+      await step(2);
+      await shot('on-stair-day');
+    }
     await page.evaluate(() => window.__SET_NIGHT__(1));
     await stand(2.0, 0.25, doorAim, 0);
     await step(3);
     await shot('open-night');
     await nookPose();
     await shot('inside-night');
+    {
+      const [feet, look] = await roomPts([[-0.9, 0.35, 0], [1.25, 0.8, 0.5]]);
+      await standAt(feet, look, 0.12);
+      await step(2);
+      await shot('inside-stair-night');
+    }
     // Shut again for the night shot of the shut door.
     await stand(0.62, 0.16, closedLeaf.centre, -0.05);
     await clickOn((await leaf()).centre);
