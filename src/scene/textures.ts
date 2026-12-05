@@ -136,7 +136,18 @@ function bleedTransparentRGB(canvas: AnyCanvas, passes = 4): void {
   const img = ctx.getImageData(0, 0, w, h);
   const d = img.data;
   const alphaMask = new Uint8Array(w * h);
-  for (let i = 0; i < w * h; i++) alphaMask[i] = d[i * 4 + 3] > 8 ? 1 : 0;
+  let avgR = 0, avgG = 0, avgB = 0, avgCnt = 0;
+  // Seed only from solidly opaque pixels (alpha >= 96) so semi-transparent AA fringes get clean RGB too.
+  for (let i = 0; i < w * h; i++) {
+    const o = i * 4;
+    if (d[o + 3] >= 96) {
+      alphaMask[i] = 1;
+      avgR += d[o];
+      avgG += d[o + 1];
+      avgB += d[o + 2];
+      avgCnt++;
+    }
+  }
 
   const nextMask = new Uint8Array(alphaMask);
   for (let p = 0; p < passes; p++) {
@@ -171,6 +182,20 @@ function bleedTransparentRGB(canvas: AnyCanvas, passes = 4): void {
       }
     }
     alphaMask.set(nextMask);
+  }
+  // Fill any remaining transparent pixels with the opaque mean RGB (alpha stays untouched)
+  // so hardware mipmaps NEVER average foliage edges with black (0, 0, 0).
+  if (avgCnt > 0) {
+    const mr = Math.round(avgR / avgCnt);
+    const mg = Math.round(avgG / avgCnt);
+    const mb = Math.round(avgB / avgCnt);
+    for (let i = 0; i < w * h; i++) {
+      if (alphaMask[i]) continue;
+      const o = i * 4;
+      d[o] = mr;
+      d[o + 1] = mg;
+      d[o + 2] = mb;
+    }
   }
   ctx.putImageData(img, 0, 0);
 }
@@ -1156,13 +1181,13 @@ export function drawSpruceWhorl({ underlay, needle: needleTint, fresh: freshTint
     const twig = (x: number, y: number, a: number, len: number, needle: number, tip: number) => {
       const ux = Math.cos(a);
       const uy = Math.sin(a);
-      // Thicker dark shaded lower needles underlay (creates real 3D branch volume & eliminates paper-thin feel!)
+      // Shaded lower needle underlay (deep pine green, never crushed near-black that reads as black bars up close)
       const r0 = Math.hypot(x - C, y - C) / C;
-      const u0 = Math.round(28 + r0 * 38);
-      ctx.strokeStyle = `rgb(${u0 + underlay[0]},${u0 + underlay[1]},${u0 + underlay[2]})`;
-      ctx.lineWidth = needle * 0.92;
+      const u0 = Math.round(76 + r0 * 52);
+      ctx.strokeStyle = `rgb(${Math.max(24, u0 + underlay[0])},${Math.max(32, u0 + underlay[1])},${Math.max(20, u0 + underlay[2])})`;
+      ctx.lineWidth = needle * 0.68;
       // Stop short of the tip: the needles shorten there, and the round cap would show past them as a dark blob.
-      const uLen = Math.max(0, len - needle * 1.1);
+      const uLen = Math.max(0, len - needle * 1.15);
       ctx.beginPath();
       ctx.moveTo(x, y);
       ctx.lineTo(x + ux * uLen, y + uy * uLen);
@@ -1177,18 +1202,18 @@ export function drawSpruceWhorl({ underlay, needle: needleTint, fresh: freshTint
       ctx.stroke();
 
       // Crisp upper sunlit needles + fresh warm-green spring buds at outer shoot tips!
-      for (let d = 0; d < len; d += 3.1) {
+      for (let d = 0; d < len; d += 2.3) {
         const t = d / len;
         const px = x + ux * d;
         const py = y + uy * d;
         const rad = Math.hypot(px - C, py - C) / C;
         const fresh = tip * smooth(0.58, 1.0, t);
-        const v = 74 + rad * 154 + (rng() - 0.5) * 48 + fresh * 34;
-        const rr = Math.max(14, Math.min(255, v + needleTint[0] + fresh * freshTint[0]));
-        const gg = Math.max(18, Math.min(255, v + needleTint[1] + fresh * freshTint[1]));
-        const bb = Math.max(12, Math.min(255, v + needleTint[2] + fresh * freshTint[2]));
+        const v = 86 + rad * 144 + (rng() - 0.5) * 44 + fresh * 34;
+        const rr = Math.max(24, Math.min(255, v + needleTint[0] + fresh * freshTint[0]));
+        const gg = Math.max(34, Math.min(255, v + needleTint[1] + fresh * freshTint[1]));
+        const bb = Math.max(22, Math.min(255, v + needleTint[2] + fresh * freshTint[2]));
         ctx.strokeStyle = `rgb(${rr | 0},${gg | 0},${bb | 0})`;
-        ctx.lineWidth = 1.85;
+        ctx.lineWidth = 2.05;
         for (const side of [-1, 1]) {
           const na = a + side * (0.68 + rng() * 0.48);
           const nl = needle * (1 - t * 0.42) * (0.76 + rng() * 0.48);

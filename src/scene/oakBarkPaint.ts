@@ -39,22 +39,22 @@ export function paintOakBark(): PaintCanvas[] {
       const furrow = Math.min(1, Math.max(0, ridge1 * 0.68 + ridge2 * 0.24 + grain * 0.14));
       const plate = Math.pow(furrow, 1.35);
 
-      // Deep dark charcoal-umber crevices -> warm weathered grey-brown oak bark ridges
-      let r = 34 + plate * 68 + (grain - 0.5) * 16;
-      let g = 27 + plate * 56 + (grain - 0.5) * 14;
-      let b = 22 + plate * 45 + (grain - 0.5) * 11;
+      // Deep umber crevices -> warm weathered grey-brown oak bark ridges (readable in canopy shadow)
+      let r = 86 + plate * 102 + (grain - 0.5) * 22;
+      let g = 75 + plate * 90 + (grain - 0.5) * 19;
+      let b = 62 + plate * 76 + (grain - 0.5) * 16;
 
       // Subtle damp forest moss in deeper fissures
       const mossAmt = moss * (1 - plate * 0.65) * 0.52;
-      r = r * (1 - mossAmt) + 46 * mossAmt;
-      g = g * (1 - mossAmt) + 66 * mossAmt;
-      b = b * (1 - mossAmt) + 28 * mossAmt;
+      r = r * (1 - mossAmt) + 78 * mossAmt;
+      g = g * (1 - mossAmt) + 108 * mossAmt;
+      b = b * (1 - mossAmt) + 52 * mossAmt;
 
       // Delicate pale-sage alpine bark lichen specks on raised plates
-      const lichAmt = lichen * plate * 0.36;
-      r = r * (1 - lichAmt) + 126 * lichAmt;
-      g = g * (1 - lichAmt) + 132 * lichAmt;
-      b = b * (1 - lichAmt) + 114 * lichAmt;
+      const lichAmt = lichen * plate * 0.38;
+      r = r * (1 - lichAmt) + 178 * lichAmt;
+      g = g * (1 - lichAmt) + 184 * lichAmt;
+      b = b * (1 - lichAmt) + 166 * lichAmt;
 
       const idx = (y * S + x) * 4;
       colImg.data[idx] = Math.min(255, Math.max(0, r));

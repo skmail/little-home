@@ -207,7 +207,7 @@ export interface LeafClusterLook {
 }
 
 const leafClusterTexture = area<ProceduralTexture<LeafClusterLook>>()({
-  'texture.leafCluster': { generator: drawLeafCluster, params: { shade: [38, 56, 20], sun: [154, 190, 78], sheen: [235, 245, 165] } },
+  'texture.leafCluster': { generator: drawLeafCluster, params: { shade: [68, 96, 40], sun: [154, 190, 78], sheen: [235, 245, 165] } },
 });
 
 /** The lady-fern frond. */

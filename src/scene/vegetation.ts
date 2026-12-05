@@ -507,7 +507,7 @@ function createSculptedBroadleafSkeleton(
         new THREE.Vector3( 0.022, 0.65, -0.018),
         new THREE.Vector3( 0.010, 0.78,  0.004),
       ];
-  const trunkPts = addSplineBranch(trunkCtrl, 10, isOak ? 0.112 : 0.092, 0.036, 11, true, 0.0, 3.6, 0.74, 0.96);
+  const trunkPts = addSplineBranch(trunkCtrl, 10, isOak ? 0.112 : 0.092, 0.036, 11, true, 0.0, 3.6, 0.82, 0.98);
 
   // Shaded inner crown core anchor nestled right at the main trunk fork
   const forkPt = trunkPts[7];
@@ -552,7 +552,7 @@ function createSculptedBroadleafSkeleton(
       p0.y + sp.rise + 0.03,
       p0.z + sa * sp.reach
     );
-    const limbPts = addSplineBranch([p0, p1, p2, p3], 6, sp.r0, 0.008, 7, false, 1.4, 2.6, 0.66, 0.88);
+    const limbPts = addSplineBranch([p0, p1, p2, p3], 6, sp.r0, 0.008, 7, false, 1.4, 2.6, 0.78, 0.94);
     anchors.push({ x: p2.x * 0.88, y: p2.y + 0.04, z: p2.z * 0.88, rScale: 0.92, tier: 'core' });
     anchors.push({ x: p3.x, y: p3.y + 0.02, z: p3.z, rScale: sp.tier === 'crown' ? 0.95 : 1.05, tier: sp.tier });
 
@@ -565,7 +565,7 @@ function createSculptedBroadleafSkeleton(
       const sRise = sp.rise * 0.48 + (side === 1 ? 0.06 : 0.01);
       const s1 = new THREE.Vector3(s0.x + sc * sReach * 0.52, s0.y + sRise * 0.64, s0.z + ss * sReach * 0.52);
       const s2 = new THREE.Vector3(s0.x + sc * sReach, s0.y + sRise, s0.z + ss * sReach);
-      addSplineBranch([s0, s1, s2], 4, sp.r0 * 0.44, 0.004, 5, false, 2.8, 1.8, 0.68, 0.90);
+      addSplineBranch([s0, s1, s2], 4, sp.r0 * 0.44, 0.004, 5, false, 2.8, 1.8, 0.80, 0.95);
       anchors.push({
         x: s2.x,
         y: s2.y + 0.03,
@@ -617,57 +617,74 @@ function createBroadleafCanopyBoughGeo(radius = 0.58): THREE.BufferGeometry {
     const cy = Math.cos(yaw), sy = Math.sin(yaw);
     const ct = Math.cos(tilt), st = Math.sin(tilt);
     const cr = Math.cos(uvRot), sr = Math.sin(uvRot);
-    const base = pos.length / 3;
-    const grid = 2; // 3x3 = 9 verts, 8 tris per curved cupped bough shell -> 40 tris total for 5 shells!
+    const grid = 2; // 3x3 = 9 verts, 8 tris per curved cupped bough shell -> 2 FrontSide faces (top + underside)
+    const thickness = radius * 0.022;
+    nShell.set(st * sy, ct, st * cy).normalize();
 
-    for (let iz = 0; iz <= grid; iz++) {
-      const fz = (iz / grid) * 2 - 1; // -1..+1
-      for (let ix = 0; ix <= grid; ix++) {
-        const fx = (ix / grid) * 2 - 1; // -1..+1
-        const r2 = Math.min(1.4, fx * fx + fz * fz);
-        // Gentle convex umbrella dome + graceful drooping outer leaf tips
-        const lx = fx * radX;
-        const lz = fz * radZ;
-        const ly = (1.0 - r2 * 0.72) * archH;
+    const buildSurface = (isBottom: boolean) => {
+      const base = pos.length / 3;
+      const offX = isBottom ? -nShell.x * thickness : 0;
+      const offY = isBottom ? -nShell.y * thickness : 0;
+      const offZ = isBottom ? -nShell.z * thickness : 0;
 
-        // Tilt outward along +Z (drooping bough skirt), then rotate by yaw
-        const ty = ly * ct - lz * st;
-        const tz = ly * st + lz * ct;
-        const wx = ox + lx * cy + tz * sy;
-        const wy = oy + ty;
-        const wz = oz - lx * sy + tz * cy;
-        pos.push(wx, wy, wz);
+      for (let iz = 0; iz <= grid; iz++) {
+        const fz = (iz / grid) * 2 - 1; // -1..+1
+        for (let ix = 0; ix <= grid; ix++) {
+          const fx = (ix / grid) * 2 - 1; // -1..+1
+          const r2 = Math.min(1.4, fx * fx + fz * fz);
+          // Gentle convex umbrella dome + graceful drooping outer leaf tips
+          const lx = fx * radX;
+          const lz = fz * radZ;
+          const ly = (1.0 - r2 * 0.72) * archH;
 
-        // Spherical crown-dome blended normal: sculptural sunlit top, soft dappled sides, rich shaded underside!
-        pLocal.set(wx, wy + radius * 0.36, wz);
-        nDome.copy(pLocal).normalize();
-        nShell.set(0, ct, st);
-        const nxS = nShell.z * sy;
-        const nzS = nShell.z * cy;
-        nShell.set(nxS, nShell.y, nzS).normalize();
-        nDome.multiplyScalar(0.76).addScaledVector(nShell, 0.24).normalize();
-        nor.push(nDome.x, nDome.y, nDome.z);
+          // Tilt outward along +Z (drooping bough skirt), then rotate by yaw
+          const ty = ly * ct - lz * st;
+          const tz = ly * st + lz * ct;
+          const wx = ox + lx * cy + tz * sy;
+          const wy = oy + ty;
+          const wz = oz - lx * sy + tz * cy;
+          pos.push(wx + offX, wy + offY, wz + offZ);
 
-        // Subtle dome-height micro-AO (darker inner underside -> brighter sunlit upper-outer tips)
-        const hAO = shadeMul * (0.76 + 0.26 * Math.max(0, Math.min(1, (wy / radius) * 0.65 + 0.55)));
-        col.push(hAO, hAO * 1.01, hAO * 0.96);
+          // Spherical crown-dome blended normal. Like the spruce whorls, the separate underside
+          // surface leans softly outward & upward (FrontSide, never flipped straight down into black).
+          pLocal.set(wx, wy + radius * 0.36, wz);
+          nDome.copy(pLocal).normalize();
+          nDome.multiplyScalar(0.76).addScaledVector(nShell, 0.24).normalize();
+          if (isBottom) {
+            nDome.y = Math.max(0.55, nDome.y * 0.65);
+            nDome.normalize();
+          }
+          nor.push(nDome.x, nDome.y, nDome.z);
 
-        // Rotated UV inside [0.02..0.98] so neighboring shells never repeat the exact same leaf orientation
-        const ru = fx * cr - fz * sr;
-        const rv = fx * sr + fz * cr;
-        uv.push(0.5 + ru * 0.48, 0.5 + rv * 0.48);
+          // Subtle dome-height micro-AO (underside lifted slightly to match canopy sky-filter bounce; top unchanged)
+          const hFrac = Math.max(0, Math.min(1, (wy / radius) * 0.65 + 0.55));
+          const hAO = shadeMul * (isBottom ? (1.02 + 0.14 * hFrac) : (0.80 + 0.22 * hFrac));
+          col.push(hAO, hAO * 1.01, hAO * 0.96);
+
+          // Rotated UV inside [0.02..0.98] so neighboring shells never repeat the exact same leaf orientation
+          const ru = fx * cr - fz * sr;
+          const rv = fx * sr + fz * cr;
+          uv.push(0.5 + ru * 0.48, 0.5 + rv * 0.48);
+        }
       }
-    }
-    const stride = grid + 1;
-    for (let iz = 0; iz < grid; iz++) {
-      for (let ix = 0; ix < grid; ix++) {
-        const a = base + iz * stride + ix;
-        const b = a + 1;
-        const c = a + stride;
-        const d = c + 1;
-        idx.push(a, c, b, b, c, d);
+      const stride = grid + 1;
+      for (let iz = 0; iz < grid; iz++) {
+        for (let ix = 0; ix < grid; ix++) {
+          const a = base + iz * stride + ix;
+          const b = a + 1;
+          const c = a + stride;
+          const d = c + 1;
+          if (isBottom) {
+            idx.push(a, b, c, b, d, c);
+          } else {
+            idx.push(a, c, b, b, c, d);
+          }
+        }
       }
-    }
+    };
+
+    buildSurface(false);
+    buildSurface(true);
   };
 
   void upVec;
@@ -2165,7 +2182,7 @@ function* buildVegetationSteps(
       vertexColors: true,
       map: textures.leafCluster,
       alphaTest: 0.36,
-      side: THREE.DoubleSide,
+      side: THREE.FrontSide,
     })),
     'foliage.broadleafCanopy',
     { amplitude: 0.072, flutter: 1.18, canopyMode: true, crownPivot: 'ground' }
@@ -2253,8 +2270,9 @@ function* buildVegetationSteps(
         // Harmonizes directly with the muted dusty alpine spruce pines: deep cool forest shade -> warm earthy olive sunlit tips!
         const heightShade = Math.max(0, Math.min(1, (py - (ty + trunkH * 0.55)) / Math.max(0.25, crownH * 1.05)));
         const sunSide = Math.max(0, Math.min(1, ((px - tx) * 0.72 - (pz - tz) * 0.52) / Math.max(0.25, crownR) * 0.5 + 0.5));
-        const tierAO = anc.tier === 'core' ? 0.56 : anc.tier === 'skirt' ? 0.80 : anc.tier === 'crown' ? 1.04 : 0.92;
-        const ao = (0.30 + Math.pow(heightShade, 1.25) * 0.44 + Math.pow(sunSide, 1.25) * 0.26) * tierAO;
+        // The shadow map already darkens the inner/lower canopy; keep the floor lifted so it never doubles into black.
+        const tierAO = anc.tier === 'core' ? 0.78 : anc.tier === 'skirt' ? 0.88 : anc.tier === 'crown' ? 1.04 : 0.94;
+        const ao = (0.54 + Math.pow(heightShade, 1.25) * 0.28 + Math.pow(sunSide, 1.25) * 0.18) * tierAO;
         // Per-tree natural woodland variety (dusty sage beech vs slightly warmer golden-olive oak)
         const rH = rng();
         const rS = rng();

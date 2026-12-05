@@ -40,7 +40,7 @@ export interface Hsl {
 
 export const foliage = area<FoliageLook>()({
   'foliage.spruceBark': { color: 0x6f553f, translucency: 0 }, // the spruce trunks
-  'foliage.oakBark': { color: 0xd8cec0, translucency: 0 }, // oak and beech trunks and branches
+  'foliage.oakBark': { color: 0xe6ddd0, translucency: 0 }, // oak and beech trunks and branches
   'foliage.ivyLeaf': { color: 0xffffff, translucency: 0 }, // ivy on walls (its own sun term, botanicalIvy.ts)
   'foliage.flowerStem': { color: 0xffffff, translucency: 0 }, // meadow flower stems
   'foliage.flowerHeart': { color: 0xffffff, translucency: 0 }, // the centre of a meadow flower
@@ -86,8 +86,8 @@ export const canopy = area<FoliageLook & Palette<{
   maxLight: number;
 }>>()({
   'foliage.broadleafCanopy': {
-    color: 0xe6dad0,
-    translucency: 0.22,
+    color: 0xf2eae2,
+    translucency: 0.28,
     palette: { hue: { oak: 0.11, beech: 0.16 }, hueJitter: 0.025, sat: [0.1, 0.05], lightJitter: 0.022, maxLight: 0.56 },
   }, // oak and beech leaf clusters
 });
