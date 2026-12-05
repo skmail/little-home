@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { glsl, look, watchLook } from '../look/layer';
-import type { SkyTone } from '../look/atlas/sky';
+import type { SkyDome, SkyTone } from '../look/atlas/sky';
 import { linearForDisplay } from './tone';
 import { watchFragment } from './water';
 import type { SceneVariant } from './params';
@@ -13,6 +13,41 @@ export const SKY_NAME = 'sky';
  * test, so early-Z leaves it only the pixels nothing covered.
  */
 const SKY_RENDER_ORDER = 2;
+
+/** The loose clouds' uniform array length (NEAR_MAX in glsl/sky/main.glsl). */
+const NEAR_MAX = 12;
+/** The orbit camera's farthest reach (main.ts maxDistance) plus a margin: a cloud closer in floats under the plate. */
+const CAMERA_REACH = 42;
+/** Bounds of one loose cloud as a share of its radius (squash 0.6 times bound 1.4, near.glsl). */
+const NEAR_HALF_HEIGHT = 0.84;
+const NEAR_BOUND = 1.4;
+
+interface NearCloud {
+  ring: number;
+  angle: number;
+  y: number;
+  radius: number;
+}
+
+/** The loose clouds, from a fixed seed: spread round the plate by the golden angle, the rest random. */
+function placeNear(near: SkyDome['near']): NearCloud[] {
+  let seed = 0x2f6b3a1;
+  const rand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  const lerp = ([a, b]: [number, number], t: number) => a + (b - a) * t;
+  const out: NearCloud[] = [];
+  for (let i = 0; i < Math.min(near.count, NEAR_MAX); i++) {
+    const radius = lerp(near.size, rand());
+    // Stratified out along the ring, so they are not all near or all far.
+    const ring = lerp(near.ring, (i + rand()) / near.count);
+    let y = lerp(near.height, rand());
+    if (ring - radius * NEAR_BOUND < CAMERA_REACH) y = Math.min(y, -0.5 - radius * NEAR_HALF_HEIGHT * NEAR_BOUND);
+    out.push({ ring, angle: i * 2.39996 + rand() * 0.6, y, radius });
+  }
+  return out;
+}
 
 const VERTEX = /* glsl */ `
   varying vec3 vRay;
@@ -71,8 +106,8 @@ export function buildSky(scene: THREE.Scene, variant: SceneVariant, track: <T ex
     uCloudShade: { value: new THREE.Color() },
     uCloudOpacity: { value: 0 },
     uSea: { value: new THREE.Vector4() },
+    uNearClouds: { value: Array.from({ length: NEAR_MAX }, () => new THREE.Vector4()) },
     uNear: { value: new THREE.Vector4() },
-    uNearDrift: { value: new THREE.Vector2() },
     uTime: { value: 0 },
     uStars: { value: new THREE.Vector4() },
     uStarSize: { value: 0 },
@@ -94,6 +129,18 @@ export function buildSky(scene: THREE.Scene, variant: SceneVariant, track: <T ex
   mesh.raycast = () => {};
   scene.add(mesh);
 
+  let near: NearCloud[] = [];
+  let time = 0;
+  // Each cloud orbits the plate at its own ring: speed is along the ring, so far ones turn slower.
+  const setNear = () => {
+    const speed = v.dome.near.speed;
+    uniforms.uNearClouds.value.forEach((u, i) => {
+      const c = near[i];
+      if (!c) return void u.set(0, 0, 0, 0);
+      const a = c.angle + (time * speed) / c.ring;
+      u.set(Math.cos(a) * c.ring, c.y, Math.sin(a) * c.ring, c.radius);
+    });
+  };
   const setDome = () => {
     const { dome } = v;
     uniforms.uGradient.value = dome.gradient;
@@ -102,8 +149,9 @@ export function buildSky(scene: THREE.Scene, variant: SceneVariant, track: <T ex
     uniforms.uCloudDrift.value.set(...dome.clouds.drift);
     uniforms.uCloudOpacity.value = dome.clouds.opacity;
     uniforms.uSea.value.set(dome.sea.cover, dome.sea.softness, dome.sea.scale, dome.sea.horizon);
-    uniforms.uNear.value.set(dome.near.height, dome.near.cover, dome.near.scale, dome.near.reach);
-    uniforms.uNearDrift.value.set(...dome.clouds.drift).multiplyScalar(dome.near.speed);
+    uniforms.uNear.value.set(dome.near.lobes, dome.near.reach, dome.near.density, dome.near.boil);
+    near = placeNear(dome.near);
+    setNear();
     const deg = Math.PI / 180;
     uniforms.uStars.value.x = dome.stars.density;
     uniforms.uStars.value.y = dome.stars.chance;
@@ -150,8 +198,10 @@ export function buildSky(scene: THREE.Scene, variant: SceneVariant, track: <T ex
 
   return {
     setLighting,
-    setTime: (time) => {
-      uniforms.uTime.value = time;
+    setTime: (t) => {
+      time = t;
+      uniforms.uTime.value = t;
+      setNear();
     },
   };
 }

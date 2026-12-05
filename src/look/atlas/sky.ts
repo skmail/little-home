@@ -51,17 +51,28 @@ export interface SkyDome {
     /** Depth below the horizon (sine) where the sea is whole; above it, it thins into the haze. */
     horizon: number;
   };
-  /** Loose clouds on a plane under the plate: they shift against the sea as the camera moves. */
+  /**
+   * A few loose cumulus round the plate, each a marched volume (glsl.sky.near). They are placed
+   * once from a fixed seed and orbit the plate slowly. One closer in than the orbit camera can go
+   * (40) floats wholly under the plate's foot, so it never stands between the camera and the plate.
+   */
   near: {
-    /** The plane's height (world units; the plate's foot is at 0). */
-    height: number;
-    cover: number;
-    /** Noise frequency per world unit. */
-    scale: number;
-    /** Distance (world units) at which they have thinned out. */
-    reach: number;
-    /** Their drift as a multiple of the clouds' drift (in world units, so their size sets it). */
+    /** How many (at most 12). */
+    count: number;
+    /** Distance of their centres from the plate's centre, and their centres' heights (world units; the plate's foot is at 0). */
+    ring: [number, number];
+    height: [number, number];
+    /** Horizontal radius of one cloud (world units); it is 0.6 of that high. */
+    size: [number, number];
+    /** Orbit speed along their ring (world units a second). */
     speed: number;
+    /** Lobes per radius (the 3D noise frequency), and how fast they boil (lobe units a second). */
+    lobes: number;
+    boil: number;
+    /** Distance (world units) at which they are lost in the haze. */
+    reach: number;
+    /** How dense a cloud is (higher = a harder edge, a more solid core). */
+    density: number;
   };
   /** Stars, by night only. Each is a soft dot that widens and dims once a pixel is wider than it. */
   stars: {
@@ -92,8 +103,8 @@ export const skyDome = area<SkyDome>()({
       opacity: 0.92,
       horizon: 0.16,
     },
-    sea: { cover: 0.5, softness: 0.18, scale: 1.6, horizon: 0.12 },
-    near: { height: -3.5, cover: 0.66, scale: 0.25, reach: 60, speed: 4 },
+    sea: { cover: 0.5, softness: 0.18, scale: 4, horizon: 0.12 },
+    near: { count: 12, ring: [14, 70], height: [-16, -3], size: [5, 11], speed: 0.25, lobes: 2.2, boil: 0.015, reach: 260, density: 9 },
     stars: { density: 70, chance: 0.35, brightness: 0.9, size: 0.03, color: 0xdfe6ff },
     moon: { radius: 1.1, brightness: 0.75, glow: 0.05, color: 0xe4e8ee },
   },

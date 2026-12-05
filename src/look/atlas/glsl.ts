@@ -20,6 +20,7 @@ import skyGradient from '../glsl/sky/gradient.glsl?raw';
 import skySun from '../glsl/sky/sun.glsl?raw';
 import skyClouds from '../glsl/sky/clouds.glsl?raw';
 import skySea from '../glsl/sky/sea.glsl?raw';
+import skyNear from '../glsl/sky/near.glsl?raw';
 import skyNight from '../glsl/sky/night.glsl?raw';
 
 export const glslChunks = area<string>()({
@@ -66,6 +67,7 @@ export const glslChunks = area<string>()({
   'glsl.sky.gradient': skyGradient, // nadir -> horizon -> zenith; sets col
   'glsl.sky.sun': skySun, // the warm side of the sky, the disc's mask (disc)
   'glsl.sky.clouds': skyClouds, // cumulus above, drift, the disc behind them; sets hide (cloud cover 0..1)
-  'glsl.sky.sea': skySea, // below the plate: the sea of clouds far down, loose clouds nearer (parallax)
+  'glsl.sky.sea': skySea, // below the plate: the sea of clouds far down
+  'glsl.sky.near': skyNear, // a few loose cumulus round the plate, each a marched volume
   'glsl.sky.night': skyNight, // stars (never smaller than a pixel), the moon, behind the clouds
 });

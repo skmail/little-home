@@ -12,8 +12,10 @@
     uniform vec3 uCloudShade;
     uniform float uCloudOpacity;
     uniform vec4 uSea;
+    // The loose clouds: xyz centre, w horizontal radius (0 = none). NEAR_MAX matches src/scene/sky.ts.
+    #define NEAR_MAX 12
+    uniform vec4 uNearClouds[NEAR_MAX];
     uniform vec4 uNear;
-    uniform vec2 uNearDrift;
     uniform float uTime;
     uniform vec4 uStars;
     uniform float uStarSize;
@@ -35,6 +37,7 @@
       #include "glsl.sky.sun"
       #include "glsl.sky.clouds"
       #include "glsl.sky.sea"
+      #include "glsl.sky.near"
       #include "glsl.sky.night"
       gl_FragColor = vec4(col, 1.0);
     }

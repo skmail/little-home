@@ -75,7 +75,49 @@
       return vec4(skyCloud(shape, puffs, cover), shape - lightShape, smoothstep(0.0, 0.1, shape - cover), puffs - 0.45);
     }
 
+    // The sea's cloud tops as a height: the large shape, its edge carved into round puffs.
+    float seaHeight(vec2 p, float fp) {
+      return skyFbm(p, fp) + (skyPuffs(p, fp) - 0.45) * 0.3;
+    }
+
     // Density only (no light taps), for marching through a slab of loose clouds.
     float skyDensity(vec2 p, float fp, float cover) {
       return skyCloud(skyFbm(p, fp), skyPuffs(p, fp), cover);
+    }
+
+    // 3D value noise for the loose clouds (hash13: Dave Hoskins' "hash without sine").
+    float skyHash13(vec3 p) {
+      p = fract(p * 0.1031);
+      p += dot(p, p.zyx + 31.32);
+      return fract((p.x + p.y) * p.z);
+    }
+    float skyNoise3(vec3 p) {
+      vec3 i = floor(p);
+      vec3 f = fract(p);
+      vec3 u = f * f * (3.0 - 2.0 * f);
+      float a = mix(mix(skyHash13(i), skyHash13(i + vec3(1, 0, 0)), u.x),
+                    mix(skyHash13(i + vec3(0, 1, 0)), skyHash13(i + vec3(1, 1, 0)), u.x), u.y);
+      float b = mix(mix(skyHash13(i + vec3(0, 0, 1)), skyHash13(i + vec3(1, 0, 1)), u.x),
+                    mix(skyHash13(i + vec3(0, 1, 1)), skyHash13(i + vec3(1, 1, 1)), u.x), u.y);
+      return mix(a, b, u.z);
+    }
+    // One loose cloud's density at u (cloud space: the centre at 0, 1 = its horizontal radius): a
+    // squashed ball whose surface the lobes (3D fbm, freq per radius) push out and carve in, cut
+    // flat underneath like a cumulus base. fp: a pixel in lobe units; octaves finer than it are
+    // skipped (pass 0.3 for the large form only).
+    float nearCloud(vec3 u, float squash, float freq, vec3 seed, float fp) {
+      vec3 q = vec3(u.x, u.y / squash, u.z);
+      float shape = 1.0 - length(q);
+      vec3 p = u * freq + seed;
+      float amp = 0.55;
+      for (int i = 0; i < 3; i++) {
+        float keep = skyKeep(fp);
+        if (keep <= 0.0) break;
+        shape += amp * keep * (skyNoise3(p) - 0.5) * 2.0;
+        p = p * 2.07 + vec3(5.2, 1.3, 7.7);
+        fp *= 2.07;
+        amp *= 0.45;
+      }
+      shape = min(shape, (q.y + 0.45) * 2.0);
+      return smoothstep(0.0, 0.3, shape);
     }
