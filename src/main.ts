@@ -24,7 +24,6 @@ import { updateProceduralFavicon } from './favicon';
 import './look/atlas';
 import { EFFECT_NAMES, effectNamesFromQuery, glsl, loadLayers, look, watchLook } from './look/layer';
 import { installLookHotSwap } from './look/hot';
-import { installLookPanel } from './look/panel';
 
 // Effect layers resolve before anything is built; with no ?effect this fetches nothing.
 const effectNames = effectNamesFromQuery(window.location.search);
@@ -267,7 +266,7 @@ if (import.meta.hot) {
   };
   watchLook(readGrade, ({ uniforms, fragmentShader }) => {
     // A new wrapper each time, never `.value =` on the old one: the build spread the entry's own
-    // uniform objects in, so a set would write into the effect (and a panel reset would keep it).
+    // uniform objects in, so a set would write into the effect.
     for (const [name, u] of Object.entries(uniforms)) CinematicGradeShader.uniforms[name] = { value: u.value };
     if (fragmentShader !== CinematicGradeShader.fragmentShader) {
       // three keeps every program a material has used; dropping them keeps one grade program per edit.
@@ -801,8 +800,6 @@ window.__RENDERER_INFO__ = {
   programs: renderer.info.programs?.length ?? 0,
 };
 window.__SCENE_READY__ = true;
-// Dev only: the look panel (key L). It lists what the build has read, so it starts after the build.
-if (import.meta.hot) installLookPanel(import.meta.hot);
 
 let prev = performance.now();
 let liveFrameIdx = 0;

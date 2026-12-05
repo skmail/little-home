@@ -33,10 +33,7 @@ flowchart LR
   `watchLook(read, apply)` records the ids that `read` looks up. After an update, `layer.ts` compares each id's default and layer values, before and after, and runs `apply` again only where an id changed.
   Watchers: the grade pass (uniform values; new text = one program), stone materials (values on the material), PBR sets (the generator runs again on the main thread, bytes into the live textures).
   A changed id that was read but has no watcher reloads the page. Proof: `node scratch/look/hot.mjs` (8 cases, real app on its own dev server).
-- [x] 3. Dev panel (`src/look/panel.ts`, dev only). Key **L** opens a 320 px dock at the right: one group per id the scene has read, numbers as sliders (with a typed field), colours as pickers (`0xrrggbb` as sRGB, `[r, g, b]` `*Color` arrays as linear). A changed row is marked; its dot resets it.
-  The edits are one more layer, above the effects (`setPanelLayer` in `layer.ts`), applied through the step-2 watchers at most once a frame. There is no second update path.
-  "Save as effect": a name field, prefilled with the last effect in `?effect`. The file holds only the changed values. A new name creates `effects/<name>.ts` and loads `?effect=…,<name>`. The last effect's name saves into it, in place, but only if the panel wrote that file (first-line marker). Hand-written effects and other existing names are refused, with the reason. The dev server writes the file (`look-save` in `vite.config.ts`, over the HMR socket).
-  Proof: `node scratch/look/panel.mjs` (29 checks, real app on its own dev server).
+- [x] 3. Dev panel (key L, sliders, "Save as effect"). Removed on 2026-12-05: the goal has no UI controls. Git history keeps it (commit 9710b34).
 - [x] 4. The other stone uses move to `use` lines: 17 calls (architecture 10, trainMountain 3, trainTrack 1, rocketTower 2, modernBuilding 1; terrain has none). 16 new `stone.*` entries plus a walk-mode bridge entry, values unchanged, and 18 uses.
   Facts of the place that are not look (a waterline) come from the call: `stoneMaterial(use, textures, { waterY })`, with `wetRise` in the entry. The two roofs (`procMode: 'roof'`, `mossyRoof`) are not stone and stay for step 5.
   `EFFECT_NAMES` is marked pure, so the sculpt worker (it imports trainTrack for the tunnel frames) drops the look code and the effect files.

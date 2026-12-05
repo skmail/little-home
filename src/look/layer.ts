@@ -224,17 +224,16 @@ function same(a: unknown, b: unknown): boolean {
 /**
  * Dev only: after the update. Finds the ids whose default or layer value changed and runs again
  * only the watchers that read one. Returns the changed ids that were read, but by no watcher:
- * the caller reloads the page for those, as nothing else can apply them. `log` names what rebuilt.
+ * the caller reloads the page for those, as nothing else can apply them.
  */
-export function endLookSwap(log = true): string[] {
+export function endLookSwap(): string[] {
   if (swap === null) return [];
   const before = swap;
   swap = null;
   const changed = [...registry.keys()].filter(
     (id) =>
       !same(before.registry.get(id), registry.get(id)) ||
-      // The panel's layer can join the stack during the swap, so before.stack may be shorter.
-      stack.some((l, i) => !same(before.stack[i]?.[id as Id], l[id as Id]))
+      stack.some((l, i) => !same(before.stack[i][id as Id], l[id as Id]))
   );
   if (changed.length === 0) return [];
   resolved.clear();
@@ -242,57 +241,6 @@ export function endLookSwap(log = true): string[] {
   const unwatched = changed.filter((id) => everRead.has(id) && !hit.some((w) => w.ids.has(id)));
   if (unwatched.length > 0) return unwatched;
   for (const w of hit) w.apply(track(w));
-  if (log) console.info(`[look] hot swap: ${changed.join(', ')} (${hit.length} rebuilt)`);
+  console.info(`[look] hot swap: ${changed.join(', ')} (${hit.length} rebuilt)`);
   return [];
-}
-
-// ---------------------------------------------------------------------------------------------
-// Look panel (dev only, panel.ts). Its edits are one more layer, above the effects. A change goes
-// through the hot-swap path: the stack changes inside a swap, and the watchers that read a changed
-// id run again. Nothing calls these outside `if (import.meta.hot)`, so a build drops them.
-
-/** The panel layer's index in the stack; -1 until the first edit. */
-let panelAt = -1;
-
-/** Dev only: sets the panel's layer. Returns the changed ids that no watcher applies (see endLookSwap). */
-export function setPanelLayer(layer: Layer): string[] {
-  // Inside a Vite update the swap is already open: its endLookSwap sees this change too.
-  const own = swap === null;
-  if (own) beginLookSwap();
-  if (panelAt < 0) {
-    panelAt = stack.length;
-    stack.push(layer);
-    stackNames.push(''); // never an effect file name, so swapLayer never replaces it
-  } else {
-    stack[panelAt] = layer;
-  }
-  // Quiet: a slider drag would log every frame.
-  return own ? endLookSwap(false) : [];
-}
-
-/** Dev only: the ids this thread has looked up, in first-read order. */
-export function readIds(): Id[] {
-  return [...everRead] as Id[];
-}
-
-/** Dev only: `id` as the layers below the panel resolve it (what a panel row resets to). Not recorded as a read. */
-export function lookBelowPanel<K extends Id>(id: K): Atlas[K] {
-  let r = registry.get(id);
-  stack.forEach((l, i) => {
-    if (i !== panelAt && l[id] !== undefined) r = merge(r, l[id]);
-  });
-  return r as Atlas[K];
-}
-
-/** Dev only: the last effect named in ?effect (the panel can save into it), or null. */
-export function topEffect(): { name: string; layer: Layer } | null {
-  const i = (panelAt < 0 ? stack.length : panelAt) - 1;
-  return i < 0 ? null : { name: stackNames[i], layer: stack[i] };
-}
-
-/** Dev only: `over` merged onto `base`, id by id, as the stack would merge them. */
-export function mergeLayers(base: Layer, over: Layer): Layer {
-  const out: Record<string, unknown> = { ...base };
-  for (const [id, v] of Object.entries(over)) out[id] = id in base ? merge(base[id as Id], v) : v;
-  return out as Layer;
 }
