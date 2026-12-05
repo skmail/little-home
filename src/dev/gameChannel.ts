@@ -181,30 +181,23 @@ export function installGameChannel(src: GameChannelSource): void {
     return dismiss;
   }
 
-  // ---- talking back to Claude / Antigravity through the bridge ----
+  // ---- talking back to Claude / Antigravity CLI through the bridge (types a line into its iTerm2 session) ----
   async function sendToAgent(message: string): Promise<void> {
     try {
       let sessionId = localStorage.getItem(SESSION_KEY);
       const list = (await (await fetch('/__claude/sessions', { headers: HEADERS })).json()) as {
-        sessions?: { id: string; agent?: 'claude' | 'antigravity'; transport?: string; sameProject: boolean }[];
+        sessions?: { id: string; agent?: 'claude' | 'antigravity'; sameProject: boolean }[];
       };
       const sessions = list.sessions ?? [];
       let chosen = sessions.find((s) => s.id === sessionId);
       if (!chosen) chosen = sessions.find((s) => s.sameProject) ?? sessions[0];
-      if (!chosen) throw new Error('no agent session found');
+      if (!chosen) throw new Error('no claude or agy session in iTerm2');
       sessionId = chosen.id;
       const res = await fetch('/__claude/send', { method: 'POST', headers: HEADERS, body: JSON.stringify({ sessionId, message }) });
-      const data = (await res.json()) as { error?: string; line?: string; transport?: string };
+      const data = (await res.json()) as { error?: string };
       if (!res.ok) throw new Error(data.error ?? res.statusText);
       const who = chosen.agent === 'antigravity' ? 'Antigravity' : 'Claude';
-      if (data.transport === 'inbox') {
-        if (data.line && navigator.clipboard?.writeText) {
-          await navigator.clipboard.writeText(data.line).catch(() => {});
-        }
-        toast({ icon: '✓', title: 'Copied & queued for Antigravity', message });
-      } else {
-        toast({ icon: '✓', title: `Sent to ${who}`, message });
-      }
+      toast({ icon: '✓', title: `Sent to ${who}`, message });
     } catch (err) {
       toast({ error: true, title: 'Couldn’t send message', message: (err as Error).message });
     }

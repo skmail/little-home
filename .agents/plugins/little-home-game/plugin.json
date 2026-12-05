@@ -1,6 +1,6 @@
 {
   "name": "little-home-game",
   "displayName": "Little Home Game Bridge",
-  "description": "Push live 3D variants, notifications, camera moves, and screenshots to the running Little Home dev server, and read messages queued from the in-game overlay.",
+  "description": "Push live 3D variants, notifications, camera moves, and screenshots to the running Little Home dev server.",
   "version": "0.1.0"
 }

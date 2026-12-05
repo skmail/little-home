@@ -26,18 +26,13 @@ or the listed triangles).
 |---|---|
 | `game_show_variant { set, module, label?, message?, show_now? }` | Load a variant file; the user gets "<label> is ready · See it". Clicking applies it and flies the camera to it. |
 | `game_notify { title, message? }` | Short note ("3 rocks coming", a question). |
-| `game_focus { object? , look_at?, position? }` | Fly the camera (orbit mode). |
+| `game_focus { object? , look_at?, position? }` | Move the camera (orbit or first-person when given `position` + `look_at`). |
 | `game_screenshot {}` | See what the game shows now: check your variant yourself. |
 | `game_clear_variants { set? }` | Remove a set, restore the original. |
-| `game_get_messages { wait_seconds?, include_read?, include_screenshots? }` | Read messages queued from the in-game overlay (`Antigravity · Inbox / Copy`) or Keep button. Optionally waits up to 60s for the next message. |
 
-## Targets (Claude Code & Antigravity)
+## Targets (Claude Code & Antigravity CLI)
 
-Press **Enter** in the game to open the bridge overlay and pick a target in the header:
-
-- **Claude / Antigravity CLI (`agy`) in iTerm2**: detected automatically; sends one typed line to that iTerm2 session.
-- **Antigravity — New conversation**: available when the dev server runs with `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN` (e.g. started from Antigravity); creates a new conversation in this project with the `[from game]` prompt.
-- **Antigravity — Inbox / Copy**: always available; saves the screenshot and debug report, queues the message in the dev server inbox (readable via `game_get_messages`), and copies the `[from game]` line to the clipboard so you can paste it into an active Antigravity chat.
+Press **Enter** in the game to open the bridge overlay and pick an iTerm2 session running `claude` or `agy` (Antigravity CLI) in the header. Messages arrive as one typed `[from game]` line in that session.
 
 ## Asked for N variations of something
 
