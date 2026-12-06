@@ -1555,19 +1555,25 @@ export function createSpatialAudio(
 
     const listener = ctx.listener;
     const now = ctx.currentTime;
-    if (listener.positionX) {
-      listener.positionX.setTargetAtTime(camPos.x, now, 0.02);
-      listener.positionY.setTargetAtTime(camPos.y, now, 0.02);
-      listener.positionZ.setTargetAtTime(camPos.z, now, 0.02);
-      listener.forwardX.setTargetAtTime(camFwd.x, now, 0.02);
-      listener.forwardY.setTargetAtTime(camFwd.y, now, 0.02);
-      listener.forwardZ.setTargetAtTime(camFwd.z, now, 0.02);
-      listener.upX.setTargetAtTime(camUp.x, now, 0.02);
-      listener.upY.setTargetAtTime(camUp.y, now, 0.02);
-      listener.upZ.setTargetAtTime(camUp.z, now, 0.02);
-    } else {
-      listener.setPosition(camPos.x, camPos.y, camPos.z);
-      listener.setOrientation(camFwd.x, camFwd.y, camFwd.z, camUp.x, camUp.y, camUp.z);
+    if (
+      Number.isFinite(camPos.x) && Number.isFinite(camPos.y) && Number.isFinite(camPos.z) &&
+      Number.isFinite(camFwd.x) && Number.isFinite(camFwd.y) && Number.isFinite(camFwd.z) &&
+      Number.isFinite(camUp.x) && Number.isFinite(camUp.y) && Number.isFinite(camUp.z)
+    ) {
+      if (listener.positionX) {
+        listener.positionX.setTargetAtTime(camPos.x, now, 0.02);
+        listener.positionY.setTargetAtTime(camPos.y, now, 0.02);
+        listener.positionZ.setTargetAtTime(camPos.z, now, 0.02);
+        listener.forwardX.setTargetAtTime(camFwd.x, now, 0.02);
+        listener.forwardY.setTargetAtTime(camFwd.y, now, 0.02);
+        listener.forwardZ.setTargetAtTime(camFwd.z, now, 0.02);
+        listener.upX.setTargetAtTime(camUp.x, now, 0.02);
+        listener.upY.setTargetAtTime(camUp.y, now, 0.02);
+        listener.upZ.setTargetAtTime(camUp.z, now, 0.02);
+      } else {
+        listener.setPosition(camPos.x, camPos.y, camPos.z);
+        listener.setOrientation(camFwd.x, camFwd.y, camFwd.z, camUp.x, camUp.y, camUp.z);
+      }
     }
     drainTrain(now, time);
 

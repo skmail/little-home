@@ -93,26 +93,43 @@ export function buildPbrMaps(
   const rImg = rCtx.createImageData(W, H);
 
   const height = new Float32Array(W * H);
+  const rgb = new Float32Array(W * H * 3);
+  let maxRgb = 0;
 
   for (let y = 0; y < H; y++) {
     const v = 1 - y / Math.max(1, H - 1);
     for (let x = 0; x < W; x++) {
       const u = x / W;
       const p = sample(u, v, x, y);
-      const idx = (y * W + x) * 4;
-      cImg.data[idx] = Math.max(0, Math.min(255, Math.round(p.r)));
-      cImg.data[idx + 1] = Math.max(0, Math.min(255, Math.round(p.g)));
-      cImg.data[idx + 2] = Math.max(0, Math.min(255, Math.round(p.b)));
-      cImg.data[idx + 3] = 255;
+      const px = y * W + x;
+      const rIdx = px * 3;
+      rgb[rIdx] = p.r;
+      rgb[rIdx + 1] = p.g;
+      rgb[rIdx + 2] = p.b;
+      if (p.r > maxRgb) maxRgb = p.r;
+      if (p.g > maxRgb) maxRgb = p.g;
+      if (p.b > maxRgb) maxRgb = p.b;
 
+      const idx = px * 4;
       const rv = Math.max(0, Math.min(255, Math.round((p.rough ?? 0.88) * 255)));
       rImg.data[idx] = rv;
       rImg.data[idx + 1] = rv;
       rImg.data[idx + 2] = rv;
       rImg.data[idx + 3] = 255;
 
-      height[y * W + x] = p.height ?? 0.5;
+      height[px] = p.height ?? 0.5;
     }
+  }
+
+  // Accept both 0..1 and 0..255 RGB conventions seamlessly.
+  const rgbScale = maxRgb > 0 && maxRgb <= 1.0 ? 255 : 1;
+  for (let i = 0; i < W * H; i++) {
+    const rIdx = i * 3;
+    const idx = i * 4;
+    cImg.data[idx] = Math.max(0, Math.min(255, Math.round(rgb[rIdx] * rgbScale)));
+    cImg.data[idx + 1] = Math.max(0, Math.min(255, Math.round(rgb[rIdx + 1] * rgbScale)));
+    cImg.data[idx + 2] = Math.max(0, Math.min(255, Math.round(rgb[rIdx + 2] * rgbScale)));
+    cImg.data[idx + 3] = 255;
   }
   cCtx.putImageData(cImg, 0, 0);
   rCtx.putImageData(rImg, 0, 0);

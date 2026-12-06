@@ -240,7 +240,15 @@ export function installGameChannel(src: GameChannelSource): void {
     const addFocus = (o: THREE.Object3D) => {
       if (focusSet) return;
       o.updateWorldMatrix(true, true);
-      focusBox.union(new THREE.Box3().setFromObject(o));
+      const b = new THREE.Box3().setFromObject(o);
+      if (
+        !b.isEmpty() &&
+        (!Number.isFinite(b.min.x) || !Number.isFinite(b.min.y) || !Number.isFinite(b.min.z) ||
+         !Number.isFinite(b.max.x) || !Number.isFinite(b.max.y) || !Number.isFinite(b.max.z))
+      ) {
+        throw new Error(`Object "${o.name || o.type}" has non-finite bounds (NaN in position/transform — note ctx.groundAt() returns a Vector3).`);
+      }
+      focusBox.union(b);
     };
     const find = (name: string) => src.scene.getObjectByName(name);
     const ctx: VariantContext = {
