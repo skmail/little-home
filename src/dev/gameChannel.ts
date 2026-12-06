@@ -127,7 +127,10 @@ export function installGameChannel(src: GameChannelSource): void {
   };
 
   // ---- notifications ----
+  const keyedToasts = new Map<string, () => void>();
+
   function toast(opts: {
+    key?: string;
     icon?: string;
     title: string;
     message?: string;
@@ -135,6 +138,7 @@ export function installGameChannel(src: GameChannelSource): void {
     actions?: { label: string; primary?: boolean; run: () => void | Promise<void> }[];
     sticky?: boolean;
   }): () => void {
+    if (opts.key) keyedToasts.get(opts.key)?.();
     const el = document.createElement('div');
     el.className = `gc-toast${opts.error ? ' is-error' : ''}`;
     const icon = document.createElement('div');
@@ -154,10 +158,12 @@ export function installGameChannel(src: GameChannelSource): void {
     }
     let timer = 0;
     const dismiss = () => {
+      if (opts.key && keyedToasts.get(opts.key) === dismiss) keyedToasts.delete(opts.key);
       window.clearTimeout(timer);
       el.classList.add('is-out');
       window.setTimeout(() => el.remove(), 200);
     };
+    if (opts.key) keyedToasts.set(opts.key, dismiss);
     if (opts.actions?.length) {
       const row = document.createElement('div');
       row.className = 'gc-actions';
@@ -408,6 +414,7 @@ export function installGameChannel(src: GameChannelSource): void {
       const msg = (err as Error).message;
       console.error(`[variants] ${v?.module}:`, err);
       toast({
+        key: `variant:${set.id}`,
         error: true,
         sticky: true,
         title: `“${v?.label}” failed`,
@@ -516,12 +523,13 @@ export function installGameChannel(src: GameChannelSource): void {
             renderBar();
             throw err;
           }
-          toast({ title: `${label}${wasActive ? ' updated' : ''}`, message: msg.message ? String(msg.message) : `${setId} · now on screen` });
+          toast({ key: `variant:${setId}`, title: `${label}${wasActive ? ' updated' : ''}`, message: msg.message ? String(msg.message) : `${setId} · now on screen` });
           return msg.screenshot ? { result, image: screenshot() } : { result };
         }
         const n = set.variants.indexOf(entry) + 1;
         const theSet = set;
         toast({
+          key: `variant:${setId}`,
           title: `${label} is ready`,
           message: msg.message ? String(msg.message) : `${setId} · variant ${n}`,
           sticky: true,

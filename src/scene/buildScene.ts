@@ -22,6 +22,7 @@ import { createWaterMaterial } from './water';
 import { createParticleField } from './particles';
 import { buildLifeAndAtmosphere, type LifeSystem } from './life';
 import { buildFarmyardAnimals, FARMYARD_GROUP_NAME } from './farmyard';
+import { buildGoldJar } from './goldJar';
 import { buildWalkGridAsync } from './walkGrid';
 import { buildSky, SKY_NAME, type Sky } from './sky';
 import { setWalkGridFollow } from '../dev/hotSection';
@@ -365,6 +366,9 @@ async function assembleBuiltScene(
   const farmyard = isNonClassic || !wants('farmyard')
     ? { update: () => {}, setNight: () => {}, attachWalkGrid: () => {} }
     : buildFarmyardAnimals(scene, track);
+  if (!isNonClassic && wants('architecture')) {
+    buildGoldJar(scene, track);
+  }
 
   onProgress?.(92, 'Mapping meadows & warming shaders…');
   await maybeYield();
