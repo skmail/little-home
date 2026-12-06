@@ -15,6 +15,132 @@ export function setGlobalTerrainGroundMap(tex: THREE.DataTexture): void {
   GLOBAL_GROUND_MAP.value = tex;
 }
 
+export interface GroundBlendOptions {
+  /** World-space height above terrain over which soil creeps up the surface (default 0.06). */
+  height?: number;
+  /** Soil contact blend strength 0..1 (default 0.9). */
+  strength?: number;
+  /** Upward-facing olive moss strength 0..1 (default 0.45). */
+  moss?: number;
+  /** World-space micro-grain modulation 0..1 (default 0.14). */
+  grain?: number;
+}
+
+/**
+ * Patches any MeshStandardMaterial with the scene's shared GPU terrain ground-map contact blend,
+ * upward olive moss and fine world-space micro-grain. Uses the exact same uGroundMap height/color
+ * encoding as applyTriplanarPBR, so grounded props fuse into the dirt/grass with no skirt mesh.
+ */
+export function applyGroundBlend(
+  mat: THREE.MeshStandardMaterial,
+  opts: GroundBlendOptions = {}
+): THREE.MeshStandardMaterial {
+  const height = opts.height ?? 0.06;
+  const strength = opts.strength ?? 0.9;
+  const moss = opts.moss ?? 0.45;
+  const grain = opts.grain ?? 0.14;
+  const prevCompile = mat.onBeforeCompile;
+  const prevKey = mat.customProgramCacheKey?.bind(mat);
+  mat.customProgramCacheKey = () => `${prevKey ? prevKey() + '_' : ''}ground_blend_v1`;
+  mat.onBeforeCompile = (shader, renderer) => {
+    prevCompile?.call(mat, shader, renderer);
+    shader.uniforms.uGroundMap = GLOBAL_GROUND_MAP;
+    shader.uniforms.uGbHeight = { value: height };
+    shader.uniforms.uGbStrength = { value: strength };
+    shader.uniforms.uGbMoss = { value: moss };
+    shader.uniforms.uGbGrain = { value: grain };
+
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\nvarying vec3 vGbWp;\nvarying vec3 vGbWn;`)
+      .replace(
+        '#include <worldpos_vertex>',
+        `#include <worldpos_vertex>
+        vec4 gbPos = vec4(transformed, 1.0);
+        vec3 gbNorm = objectNormal;
+        #ifdef USE_INSTANCING
+          gbPos = instanceMatrix * gbPos;
+          gbNorm = mat3(instanceMatrix) * gbNorm;
+        #endif
+        vGbWp = (modelMatrix * gbPos).xyz;
+        vGbWn = normalize(mat3(modelMatrix) * gbNorm);`
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform sampler2D uGroundMap;
+        uniform float uGbHeight;
+        uniform float uGbStrength;
+        uniform float uGbMoss;
+        uniform float uGbGrain;
+        varying vec3 vGbWp;
+        varying vec3 vGbWn;
+        float gbHash3(vec3 p) {
+          p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+          p += dot(p, p.yxz + 33.33);
+          return fract((p.x + p.y) * p.z);
+        }
+        float gbNoise3(vec3 p) {
+          vec3 i = floor(p), f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(mix(gbHash3(i), gbHash3(i + vec3(1,0,0)), f.x), mix(gbHash3(i + vec3(0,1,0)), gbHash3(i + vec3(1,1,0)), f.x), f.y),
+            mix(mix(gbHash3(i + vec3(0,0,1)), gbHash3(i + vec3(1,0,1)), f.x), mix(gbHash3(i + vec3(0,1,1)), gbHash3(i + vec3(1,1,1)), f.x), f.y),
+            f.z
+          );
+        }`
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        float gbN1 = gbNoise3(vGbWp * 14.0 + vec3(2.3, 1.1, 4.7));
+        float gbN2 = gbNoise3(vGbWp * 42.0 + vec3(7.1, 3.8, 1.9));
+        float gbN3 = gbNoise3(vGbWp * 96.0 + vec3(13.2, 5.4, 9.1));
+        if (uGbGrain > 0.001) {
+          diffuseColor.rgb *= 1.0 + ((gbN2 - 0.5) + (gbN3 - 0.5) * 0.85) * uGbGrain;
+        }
+        vec2 gbUv = clamp(vGbWp.xz / 18.4 + 0.5, vec2(0.002), vec2(0.998));
+        vec4 gbData = texture2D(uGroundMap, gbUv);
+        float gbHAbove = vGbWp.y - gbData.a * 3.0;
+        if (uGbMoss > 0.005) {
+          vec3 gbWn = normalize(vGbWn);
+          float mossUp = smoothstep(0.30, 0.85, gbWn.y);
+          float mossH = smoothstep(-0.01, 0.03, gbHAbove) * (1.0 - smoothstep(0.14, 0.30, gbHAbove));
+          float mossM = smoothstep(0.46, 0.72, gbN1 * 0.68 + gbN2 * 0.32 + mossUp * 0.26) * mossH * uGbMoss;
+          vec3 mossCol = vec3(0.105, 0.155, 0.045) * (0.78 + gbN2 * 0.44);
+          diffuseColor.rgb = mix(diffuseColor.rgb, mossCol, mossM * 0.78);
+        }
+        float gbContact = 0.0;
+        if (uGbStrength > 0.005) {
+          float gbWarp = (gbN1 - 0.5) * 0.045 + (gbN2 - 0.5) * 0.018;
+          float gbSoft = (1.0 - smoothstep(-0.015, uGbHeight, gbHAbove + gbWarp)) * uGbStrength;
+          float gbTight = (1.0 - smoothstep(-0.01, uGbHeight * 0.44, gbHAbove + gbWarp * 0.42)) * uGbStrength;
+          gbContact = clamp(max(gbSoft * 0.88, gbTight), 0.0, 1.0);
+          if (gbContact > 0.005) {
+            float turfG = 1.0 + (gbN1 - 0.5) * 0.22 + (gbN2 - 0.5) * 0.18 + (gbN3 - 0.5) * 0.14;
+            vec3 groundC = gbData.rgb * turfG;
+            vec3 dampC = vec3(0.068, 0.050, 0.030) * turfG;
+            float rim = smoothstep(0.08, 0.50, gbContact) * (1.0 - smoothstep(0.56, 0.94, gbContact));
+            diffuseColor.rgb = mix(diffuseColor.rgb, mix(groundC, dampC, rim * 0.42), gbContact) * mix(1.0, 0.88, rim);
+          }
+        }`
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        if (uGbStrength > 0.005) {
+          vec2 gbUvR = clamp(vGbWp.xz / 18.4 + 0.5, vec2(0.002), vec2(0.998));
+          float gbHAboveR = vGbWp.y - texture2D(uGroundMap, gbUvR).a * 3.0;
+          float gbBlendR = (1.0 - smoothstep(-0.012, uGbHeight, gbHAboveR)) * uGbStrength;
+          roughnessFactor = clamp(mix(roughnessFactor, 0.95, gbBlendR * 0.85), 0.05, 0.99);
+        }`
+      );
+  };
+  mat.needsUpdate = true;
+  return mat;
+}
+
 /**
  * Welds coincident vertices on a non-indexed BufferGeometry (like IcosahedronGeometry)
  * so computeVertexNormals() produces smooth, continuous geological rock normals

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergedPartAt } from './scene/mergeParts';
+import { look } from './look/layer';
 
 // Debug report for bug reports: the ` key copies where the camera is and what it looks at,
 // so a reported problem can be seen again from the same place.
@@ -64,9 +65,14 @@ export function buildDebugInfo(src: DebugInfoSource): string {
     const ids = [...new Set(mats.map((m) => (m?.userData?.foliageKind || m?.userData?.lookUse || '') as string).filter(Boolean))];
     if (ids.length) lines.push(`look: ${ids.join(', ')}`);
   }
+  const rigId = src.scene === 'modern' ? 'light.modern' : src.scene === 'train' ? 'light.train' : 'light.classic';
+  const key = look(rigId).key;
+  const exp = look('light.exposure');
+  const sunHex = `#${key.color.toString(16).padStart(6, '0')}`;
   lines.push(
     `fov: ${cam.fov.toFixed(1)}`,
     `night: ${src.getNight().toFixed(2)}`,
+    `light: sun ${sunHex} @ ${key.intensity.toFixed(2)} from [${key.position.map((n) => n.toFixed(1)).join(', ')}], exp ${exp.toFixed(2)}`,
     `view: ${window.innerWidth}x${window.innerHeight} @${window.devicePixelRatio}x`,
     `url: ${window.location.href}`
   );

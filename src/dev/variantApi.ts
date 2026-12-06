@@ -18,6 +18,26 @@ import type * as THREE_NS from 'three';
 
 export type Vec3 = THREE_NS.Vector3 | [number, number, number];
 
+export interface PbrMapPixel {
+  r: number;
+  g: number;
+  b: number;
+  rough?: number;
+  height?: number;
+}
+
+export interface PbrMapsOptions {
+  normalStrength?: number;
+  wrapS?: 'repeat' | 'clamp';
+  wrapT?: 'repeat' | 'clamp';
+}
+
+export interface PbrMapsResult {
+  map: THREE_NS.CanvasTexture;
+  roughnessMap: THREE_NS.CanvasTexture;
+  normalMap: THREE_NS.CanvasTexture;
+}
+
 export interface VariantTarget {
   /** 'object': a picked object. 'point' | 'path' | 'area': a mark drawn on the ground. 'brush': a
    *  patch painted on one object (object, instanceId, faces). */
@@ -49,6 +69,42 @@ export interface VariantContext {
   targets: VariantTarget[];
   /** A point on the terrain (under plants and grass) at x, z, raised by `lift`. Use it as `at`. */
   groundAt(x: number, z: number, lift?: number): THREE_NS.Vector3;
+  /** Unit terrain surface normal at x, z (useful to align props to local slope). */
+  groundNormalAt(x: number, z: number): THREE_NS.Vector3;
+  /**
+   * Patches a MeshStandardMaterial with the scene's shared terrain contact blend (uGroundMap),
+   * upward olive moss and fine world-space grain so grounded/buried props fuse into dirt/grass
+   * without custom GLSL or skirt meshes.
+   */
+  applyGroundBlend(
+    material: THREE_NS.MeshStandardMaterial,
+    opts?: { height?: number; strength?: number; moss?: number; grain?: number }
+  ): THREE_NS.MeshStandardMaterial;
+  /**
+   * Clones an existing scene material by atlas use id (e.g. 'castle.stepRock'), atlas material id
+   * (e.g. 'stone.buriedFieldRock'), or material name, preserving triplanar/ground-blend shaders.
+   * Auto-disposed on undo.
+   */
+  material(id: string, opts?: { color?: THREE_NS.ColorRepresentation; roughness?: number }): THREE_NS.Material;
+  /**
+   * Generates albedo, roughness and Sobel tangent-space normal CanvasTextures from a pixel callback
+   * (r/g/b in 0..255, rough/height in 0..1). All textures are auto-disposed on undo.
+   */
+  makePbrMaps(
+    size: number,
+    sample: (u: number, v: number, x: number, y: number) => PbrMapPixel,
+    opts?: PbrMapsOptions
+  ): PbrMapsResult;
+  /** Registers geometries, materials, or textures for automatic .dispose() on undo. Returns the item. */
+  track<T extends { dispose(): void }>(resource: T): T;
+  /** Deterministic PRNG and 2D noise helpers from src/scene/noise.ts (no local boilerplate needed). */
+  noise: {
+    mulberry32(seed: number): () => number;
+    hash2(ix: number, iy: number, seed?: number): number;
+    valueNoise2D(x: number, y: number, seed?: number): number;
+    fbm2D(x: number, y: number, octaves?: number, seed?: number): number;
+    ridged2D(x: number, y: number, octaves?: number, seed?: number): number;
+  };
   /** Ground points for placing things: random inside an area (at least `spacing` apart, the same
    *  points every time for a `seed`), evenly along a path, the spot itself for a point. */
   pointsIn(target: VariantTarget, count: number, opts?: { spacing?: number; seed?: number }): THREE_NS.Vector3[];

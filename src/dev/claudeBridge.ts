@@ -38,7 +38,7 @@ const agentLabel = (s?: Session) => (s?.agent === 'antigravity' ? 'Antigravity' 
 
 const SESSION_KEY = 'claudeBridge.session';
 const OPTS_KEY = 'claudeBridge.opts';
-const SHOT_MAX_W = 1600;
+const SHOT_MAX_W = 1024;
 const LOG_KEEP = 20;
 const HEADERS = { 'Content-Type': 'application/json', 'X-Claude-Bridge': '1' };
 
@@ -119,8 +119,10 @@ const CSS = `
 .cb-panel .cb-send:hover{background:#b5682f}
 .cb-panel .cb-send:disabled{opacity:.4;cursor:default}
 
-.cb-foot{display:flex;justify-content:space-between;gap:12px;margin-top:8px;padding:0 4px;font-size:11.5px;color:#93897d}
-.cb-status{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.cb-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:8px;padding:0 4px;font-size:11.5px;color:#93897d}
+.cb-opt{display:inline-flex;align-items:center;gap:5px;flex:none;color:#5c5349;cursor:pointer;user-select:none}
+.cb-opt input{margin:0;accent-color:#5c5349;cursor:pointer}
+.cb-status{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:1}
 .cb-status.is-error{color:#c0503e}
 .cb-status.is-ok{color:#3f8f5a}
 .cb-hint{white-space:nowrap;flex:none}
@@ -166,6 +168,10 @@ const HTML = `
     <button class="cb-send" title="Send (Enter)">↑</button>
   </div>
   <div class="cb-foot">
+    <label class="cb-opt" title="When unchecked, tells the agent to skip screenshots and visual tests (you verify in-game)">
+      <input type="checkbox" class="cb-visual-tests" checked>
+      <span>Visual tests</span>
+    </label>
     <span class="cb-status"></span>
     <span class="cb-hint"><kbd>Enter</kbd> send · <kbd>⇧ Enter</kbd> new line · <kbd>Esc</kbd> close</span>
   </div>`;
@@ -236,7 +242,7 @@ function screenshot(src: ClaudeBridgeSource): { url: string; w: number; h: numbe
   c.width = Math.round(gl.width * scale);
   c.height = Math.round(gl.height * scale);
   c.getContext('2d')!.drawImage(gl, 0, 0, c.width, c.height);
-  return { url: c.toDataURL('image/png'), w: c.width, h: c.height };
+  return { url: c.toDataURL('image/jpeg', 0.85), w: c.width, h: c.height };
 }
 
 export function installClaudeBridge(src: ClaudeBridgeSource): void {
@@ -295,6 +301,7 @@ export function installClaudeBridge(src: ClaudeBridgeSource): void {
   const debugText = $<HTMLTextAreaElement>('.cb-debugtext');
   const toggleShot = $<HTMLButtonElement>('.cb-toggle-shot');
   const toggleDebug = $<HTMLButtonElement>('.cb-toggle-debug');
+  const visualTestsInput = $<HTMLInputElement>('.cb-visual-tests');
   const tagsRow = $<HTMLDivElement>('.cb-tags');
 
   // Targets: typing @ (or the target button) starts the marking tools (object, point, path, area); the mark puts
@@ -399,7 +406,7 @@ export function installClaudeBridge(src: ClaudeBridgeSource): void {
   });
 
   let sessions: Session[] = [];
-  const opts = load(OPTS_KEY, { shot: true, debug: true });
+  const opts = load(OPTS_KEY, { shot: true, debug: true, visualTests: true });
 
   // Typing here must not drive the game (WASD, M, T, `, digits): its key handlers are on window.
   for (const type of ['keydown', 'keyup', 'keypress'] as const) panel.addEventListener(type, (e) => e.stopPropagation());
@@ -423,8 +430,13 @@ export function installClaudeBridge(src: ClaudeBridgeSource): void {
     const lines = debugText.value.split('\n').length;
     debugMeta.textContent = opts.debug ? `${lines} lines · ${debugPane.hidden ? 'view' : 'hide'}` : 'not sent';
     if (!opts.shot) shotMeta.textContent = 'not sent';
+    visualTestsInput.checked = opts.visualTests;
     localStorage.setItem(OPTS_KEY, JSON.stringify(opts));
   }
+  visualTestsInput.addEventListener('change', () => {
+    opts.visualTests = visualTestsInput.checked;
+    localStorage.setItem(OPTS_KEY, JSON.stringify(opts));
+  });
   toggleShot.addEventListener('click', (e) => {
     e.stopPropagation();
     opts.shot = !opts.shot;
@@ -559,11 +571,14 @@ export function installClaudeBridge(src: ClaudeBridgeSource): void {
     try {
       // Only the targets still named in the text, in the order they appear.
       const named = targets.filter((t) => hasTag(t.tag)).sort((a, b) => text.value.indexOf(`@${a.tag}`) - text.value.indexOf(`@${b.tag}`));
+      const effect = new URLSearchParams(window.location.search).get('effect') || undefined;
       const body = {
         sessionId: select.value,
         message,
         screenshot: opts.shot && thumb.src ? thumb.src : undefined,
         debug: opts.debug && debugText.value.trim() ? debugText.value : undefined,
+        effect,
+        visualTests: opts.visualTests,
         target: named.length
           ? `${named.length > 1 ? 'targets' : 'target'}: ${named.map((t) => picker.summary(t.mark, t.tag)).join('; ')}`
           : undefined,

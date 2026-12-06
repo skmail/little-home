@@ -1,8 +1,11 @@
 import * as THREE from 'three';
 import { getTerrainHeight } from '../scene/terrain';
+import { applyGroundBlend } from '../scene/triplanarPBR';
 import { showEffects } from '../look/hot';
 import type { Variant, VariantContext, Vec3 } from './variantApi';
 import { insidePolygon, samplePoints } from './shapes';
+import { buildPbrMaps, cloneSceneLookMaterial } from './variantKit';
+import { fbm2D, hash2, mulberry32, ridged2D, valueNoise2D } from '../scene/noise';
 
 // Game side of the Claude push channel, dev only. Claude calls an MCP tool (tools/claude-bridge/mcp.mjs),
 // the dev server forwards it over Vite's socket as 'claude:push', and this module answers with
@@ -44,7 +47,7 @@ interface VariantSet {
 
 const SESSION_KEY = 'claudeBridge.session';
 const HEADERS = { 'Content-Type': 'application/json', 'X-Claude-Bridge': '1' };
-const SHOT_MAX_W = 1280;
+const SHOT_MAX_W = 1024;
 const NOTE_MS = 9000;
 
 const CSS = `
@@ -204,13 +207,21 @@ export function installGameChannel(src: GameChannelSource): void {
   }
 
   // ---- camera ----
-  function frame(box: THREE.Box3): boolean {
+  function frame(box: THREE.Box3, forceMove = false): boolean {
     if (box.isEmpty()) return false;
     const center = box.getCenter(new THREE.Vector3());
-    const radius = Math.max(box.getSize(new THREE.Vector3()).length() / 2, 0.25);
+    const radius = Math.max(box.getSize(new THREE.Vector3()).length() / 2, 0.14);
     const cam = src.camera;
-    // Room around it: the object about a third of the view, so its surroundings show too.
-    const dist = Math.max((radius / Math.sin(THREE.MathUtils.degToRad(cam.fov) / 2)) * 2.4, 2.5);
+    // Room around it without backing small close-up props into nearby bushes/walls.
+    const minDist = Math.max(radius * 3.0, 0.72);
+    const dist = Math.max((radius / Math.sin(THREE.MathUtils.degToRad(cam.fov) / 2)) * 2.1, minDist);
+    // Keep the user's framing when the object is already cleanly visible at a sensible distance.
+    if (!forceMove) {
+      const camDist = cam.position.distanceTo(center);
+      const ndc = center.clone().project(cam);
+      const inView = ndc.z > -1 && ndc.z < 1 && Math.abs(ndc.x) < 0.65 && Math.abs(ndc.y) < 0.65;
+      if (inView && camDist >= radius * 1.4 && camDist <= Math.max(dist * 1.8, 2.2)) return false;
+    }
     const dir = cam.getWorldDirection(new THREE.Vector3()).negate();
     if (dir.y < 0.3) dir.setY(0.3).normalize(); // keep looking a little down on it
     return src.flyTo(center.clone().addScaledVector(dir, dist), center);
@@ -234,6 +245,32 @@ export function installGameChannel(src: GameChannelSource): void {
       target: src.getTargets()[0] ?? null,
       targets: [...src.getTargets()],
       groundAt: (x, z, lift = 0) => new THREE.Vector3(x, getTerrainHeight(x, z) + lift, z),
+      groundNormalAt: (x, z) => {
+        const eps = 0.08;
+        const hx = getTerrainHeight(x - eps, z) - getTerrainHeight(x + eps, z);
+        const hz = getTerrainHeight(x, z - eps) - getTerrainHeight(x, z + eps);
+        return new THREE.Vector3(hx, 2 * eps, hz).normalize();
+      },
+      applyGroundBlend: (mat, opts) => applyGroundBlend(mat, opts),
+      material: (id, opts) => {
+        const m = cloneSceneLookMaterial(src.scene, id, opts);
+        undos.push(() => m.dispose());
+        return m;
+      },
+      makePbrMaps: (size, sample, opts) => {
+        const maps = buildPbrMaps(size, sample, opts);
+        undos.push(() => {
+          maps.map.dispose();
+          maps.roughnessMap.dispose();
+          maps.normalMap.dispose();
+        });
+        return maps;
+      },
+      track: <T extends { dispose(): void }>(resource: T): T => {
+        undos.push(() => resource.dispose());
+        return resource;
+      },
+      noise: { mulberry32, hash2, valueNoise2D, fbm2D, ridged2D },
       pointsIn: (t, count, o = {}) =>
         t.kind === 'brush'
           ? t.points.filter((_, i, all) => i % Math.max(1, Math.floor(all.length / count)) === 0).slice(0, count).map((p) => p.clone())
@@ -338,7 +375,7 @@ export function installGameChannel(src: GameChannelSource): void {
     set.active = null;
   }
 
-  async function view(set: VariantSet, v: LoadedVariant | null): Promise<string> {
+  async function view(set: VariantSet, v: LoadedVariant | null, moveCamera = true): Promise<string> {
     unapply(set);
     v && (v.seen = true);
     if (!v) {
@@ -360,8 +397,8 @@ export function installGameChannel(src: GameChannelSource): void {
       throw err;
     }
     renderBar();
-    const flew = frame(focusBox);
-    return `Showing "${v.label}" (set "${set.id}").${flew ? ' Camera moved to it.' : focusBox.isEmpty() ? ' Nothing to frame (use ctx.add/replace/focus).' : ' Camera not moved (first-person mode).'}`;
+    const flew = moveCamera ? frame(focusBox) : false;
+    return `Showing "${v.label}" (set "${set.id}").${flew ? ' Camera moved to it.' : focusBox.isEmpty() ? ' Nothing to frame (use ctx.add/replace/focus).' : ' Camera kept in place.'}`;
   }
 
   async function viewSafely(set: VariantSet, v: LoadedVariant | null): Promise<void> {
@@ -471,7 +508,7 @@ export function installGameChannel(src: GameChannelSource): void {
           // Shown now (or re-pushed while on screen): apply at once, errors go back to Claude.
           let result: string;
           try {
-            result = await view(set, entry);
+            result = await view(set, entry, !wasActive);
           } catch (err) {
             // A new variant that fails doesn't stay in the bar.
             if (!existing) set.variants.splice(set.variants.indexOf(entry), 1);
@@ -480,7 +517,7 @@ export function installGameChannel(src: GameChannelSource): void {
             throw err;
           }
           toast({ title: `${label}${wasActive ? ' updated' : ''}`, message: msg.message ? String(msg.message) : `${setId} · now on screen` });
-          return { result };
+          return msg.screenshot ? { result, image: screenshot() } : { result };
         }
         const n = set.variants.indexOf(entry) + 1;
         const theSet = set;
@@ -509,7 +546,7 @@ export function installGameChannel(src: GameChannelSource): void {
           box = new THREE.Box3().setFromCenterAndSize(t, new THREE.Vector3(1, 1, 1));
         }
         if (box.isEmpty()) throw new Error('Give object or look_at');
-        if (!frame(box)) throw new Error('Camera can’t fly in first-person mode');
+        if (!frame(box, true)) throw new Error('Camera can’t fly in first-person mode');
         return { result: 'Camera moved.' };
       }
 

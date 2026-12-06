@@ -251,6 +251,8 @@ export function claudeBridge(): Plugin {
               message?: string;
               screenshot?: string;
               debug?: string;
+              effect?: string;
+              visualTests?: boolean;
               target?: string;
               dryRun?: boolean;
             };
@@ -270,7 +272,13 @@ export function claudeBridge(): Plugin {
             // "target: @a at x, y, z" or "targets: @a at …; @b at …", formatted by the game.
             const picked = oneLine(body.target ?? '');
             if (picked) refs.push(/^targets?:/.test(picked) ? picked : `target: ${picked}`);
-            if (body.screenshot?.startsWith('data:image/png;base64,')) {
+            const effect = oneLine(body.effect ?? '');
+            if (effect) refs.push(`effect: ${effect}`);
+            if (body.screenshot?.startsWith('data:image/jpeg;base64,')) {
+              const file = path.join(dir, `${base}.jpg`);
+              fs.writeFileSync(file, Buffer.from(body.screenshot.slice('data:image/jpeg;base64,'.length), 'base64'));
+              refs.push(`screenshot: ${ref(file)}`);
+            } else if (body.screenshot?.startsWith('data:image/png;base64,')) {
               const file = path.join(dir, `${base}.png`);
               fs.writeFileSync(file, Buffer.from(body.screenshot.slice('data:image/png;base64,'.length), 'base64'));
               refs.push(`screenshot: ${ref(file)}`);
@@ -279,6 +287,11 @@ export function claudeBridge(): Plugin {
               const file = path.join(dir, `${base}.md`);
               fs.writeFileSync(file, `# Message from the game\n\n${body.message}\n\n## Debug\n\n\`\`\`\n${body.debug}\n\`\`\`\n`);
               refs.push(`debug: ${ref(file)}`);
+            }
+            if (body.visualTests === false) {
+              refs.push(
+                'NO visual tests: skip taking/requesting screenshots (pass screenshot: false to game_show_variant, do not call game_screenshot or cam_shot.mjs) — the user is visually testing in-game'
+              );
             }
             const line = `[from game] ${message}${refs.length ? ` [${refs.join(', ')}]` : ''}`;
             if (!body.dryRun) await run('osascript', ['-e', WRITE_SCRIPT, target.id, line]);

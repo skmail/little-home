@@ -30,6 +30,7 @@ const TOOLS = [
         label: { type: 'string', description: 'Short name shown to the user, e.g. "Mossy boulder". Defaults to the module label.' },
         message: { type: 'string', description: 'Optional one-line note shown in the notification.' },
         show_now: { type: 'boolean', description: 'Apply and fly the camera now instead of waiting for "See it". Default false.' },
+        screenshot: { type: 'boolean', description: 'When show_now is true (or updating an active variant), also return a screenshot in the same call.' },
       },
       required: ['set', 'module'],
     },
@@ -106,7 +107,19 @@ async function callTool(name, args = {}) {
       const module = String(args.module || '').replace(/^\.?\//, '');
       if (!module.startsWith('src/dev/variants/')) throw new Error('module must be under src/dev/variants/ (see docs/game-bridge.md)');
       if (!fs.existsSync(path.join(ROOT, module))) throw new Error(`No file ${module}`);
-      const r = await push({ type: 'variant', set: args.set, module, label: args.label, message: args.message, showNow: !!args.show_now });
+      const r = await push({
+        type: 'variant',
+        set: args.set,
+        module,
+        label: args.label,
+        message: args.message,
+        showNow: !!args.show_now,
+        screenshot: !!args.screenshot,
+      });
+      if (r.image) {
+        const [, mimeType, data] = /^data:([^;]+);base64,(.*)$/.exec(r.image) || [];
+        if (data) return { content: [{ type: 'image', data, mimeType }, { type: 'text', text: r.result || 'Shown.' }] };
+      }
       return text(r.result || 'Shown.');
     }
     case 'game_notify': {
