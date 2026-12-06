@@ -22,6 +22,7 @@
 
 ## Keep context lean
 
+- **Start with [`docs/codebase-map.md`](docs/codebase-map.md)** to jump directly to the right module (architecture structures live per-file in `src/scene/architecture/`, scenes live per-file in `src/scene/scenes/`).
 - **Batch independent reads/greps in one turn** instead of sequential 1-at-a-time chains (every extra turn re-reads the full cached prefix and pays turn overhead).
 - **Use word-bounded `grep -w`** for short terms (`urn`, `pot`, `sky`) to avoid noisy matches, then read narrow line ranges (±40 lines) instead of 300-line chunks or full files.
 - **Fast path for `[from game]` prop tasks**: Turn 1 reads only the screenshot + debug `.md` (which already includes `light:` sun/exposure; skip `docs/game-bridge.md`, `variantApi.ts`, MCP schema JSON, effect files, and `src/scene/`), Turn 2 writes a lean first-pass `src/dev/variants/<set>/v1.ts` (~120–180 lines, ≤1 `makePbrMaps` or reuse `ctx.material`; polish only after feedback), Turn 3 calls `game_show_variant` with `show_now: true, screenshot: true` (or `screenshot: false` when `NO visual tests` is specified). For look-change tasks, read the active `?effect=` file on Turn 1 as well.

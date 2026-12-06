@@ -422,7 +422,7 @@ function buildTunnelVaultLiner(
  * async build repaint before the portals (~40 ms), instead of one 133 ms freeze (measured 2026-12-04).
  */
 export function* buildTrainMountain(
-  scene: THREE.Scene,
+  scene: THREE.Object3D,
   textures: ProceduralTextureSet,
   track: <T extends { dispose: () => void }>(obj: T) => T,
   trackSys: TrainTrackSystem
@@ -623,4 +623,11 @@ export function* buildTrainMountain(
     group,
     getMountainSurfaceY,
   };
+}
+
+if (import.meta.hot) {
+  const hot = import.meta.hot;
+  import.meta.hot.accept((next) => {
+    void import('../dev/hotSection').then((s) => s.updateSection('trainMountain', next, true, (why) => hot.invalidate(why)));
+  });
 }

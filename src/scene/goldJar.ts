@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { fbm2D, mulberry32, ridged2D } from './noise';
 import { getTerrainHeight } from './terrain';
 import { applyGroundBlend } from './triplanarPBR';
+import { hotSection } from '../dev/hotSection';
 
 type TrackFn = <T extends { dispose(): void }>(res: T) => T;
 
@@ -170,6 +171,19 @@ function groundNormalAt(x: number, z: number): THREE.Vector3 {
 }
 
 export function buildGoldJar(scene: THREE.Scene, track: TrackFn): THREE.Group {
+  const section = import.meta.hot ? hotSection<typeof import('./goldJar')>('goldJar', track, false, false) : undefined;
+  const wrapper = buildGoldJarSection(section ? section.track : track);
+  scene.add(wrapper);
+  if (import.meta.hot && section) {
+    section.built(wrapper, async (mod, own) => ({
+      root: mod.buildGoldJarSection(own),
+      apply() {},
+    }));
+  }
+  return wrapper;
+}
+
+export function buildGoldJarSection(track: TrackFn): THREE.Group {
   const rng = mulberry32(5521);
   const pebbleRng = mulberry32(9104);
 
@@ -457,6 +471,12 @@ export function buildGoldJar(scene: THREE.Scene, track: TrackFn): THREE.Group {
     wrapper.add(p);
   }
 
-  scene.add(wrapper);
   return wrapper;
+}
+
+if (import.meta.hot) {
+  const hot = import.meta.hot;
+  import.meta.hot.accept((next) => {
+    void import('../dev/hotSection').then((s) => s.updateSection('goldJar', next, true, (why) => hot.invalidate(why)));
+  });
 }

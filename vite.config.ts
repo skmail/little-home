@@ -6,10 +6,6 @@ import { claudeBridge } from './tools/claude-bridge/vitePlugin.ts';
 // Hot swap of the look, dev only (docs/plan.md, step 2). An edit to an atlas area, an effect, or a
 // .glsl file one of them imports re-runs only that module, and src/look/hot.ts rebuilds what read
 // a changed entry, without a page reload. A build is untouched.
-//  - Each atlas area module accepts its own update.
-//  - layer.ts accepts its effect modules and gets the new ones. Vite needs those paths as literals,
-//    so they are written in here. Accepting them also keeps layer.ts off the HMR timestamp: else the
-//    next atlas module to re-run would import a second layer.ts with an empty atlas.
 const ATLAS_MODULE = /\/src\/look\/atlas\/[^/]+\.ts$/;
 const LAYER_MODULE = /\/src\/look\/layer\.ts$/;
 
@@ -31,4 +27,67 @@ const lookHot: Plugin = {
   },
 };
 
-export default defineConfig({ plugins: [lookHot, claudeBridge()] });
+/**
+ * Minifies GLSL source while keeping preprocessor directives (`#include`, `#ifdef`, `#endif`, etc.)
+ * on their own lines so WebGL2/Three.js shader chunk replacement stays 100% intact.
+ */
+function compactGlsl(src: string): string {
+  // Strip block comments and single-line comments (preserving URLs if any, though GLSL has none)
+  const noComments = src
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/[^\n]*/g, '');
+  const out: string[] = [];
+  for (const rawLine of noComments.split('\n')) {
+    const line = rawLine.trim().replace(/[ \t]+/g, ' ');
+    if (!line) continue;
+    out.push(line);
+  }
+  return out.join('\n');
+}
+
+/**
+ * Build-time GLSL minifier: compacts `.glsl?raw` files and `/* glsl *\/ \`...\`` template literals
+ * in production builds to shrink bundle size and reduce WebGL driver shader parse time.
+ */
+const minifyGlsl: Plugin = {
+  name: 'minify-glsl',
+  apply: 'build',
+  transform(code, id) {
+    if (id.includes('.glsl?raw')) {
+      const m = code.match(/^export default ("[\s\S]*");?\s*$/);
+      if (!m) return null;
+      try {
+        const raw = JSON.parse(m[1]) as string;
+        return { code: `export default ${JSON.stringify(compactGlsl(raw))};\n`, map: null };
+      } catch {
+        return null;
+      }
+    }
+    if (!id.endsWith('.ts') || !code.includes('/* glsl */')) return null;
+    const next = code.replace(/\/\*\s*glsl\s*\*\/\s*`([^`]*)`/g, (_m, body: string) => {
+      return '`' + compactGlsl(body) + '`';
+    });
+    return next === code ? null : { code: next, map: null };
+  },
+};
+
+export default defineConfig({
+  plugins: [lookHot, minifyGlsl, claudeBridge()],
+  build: {
+    target: 'es2023',
+    modulePreload: { polyfill: false },
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: 'three',
+              test: /node_modules\/three\//,
+              priority: 20,
+            },
+          ],
+        },
+      },
+    },
+  },
+});

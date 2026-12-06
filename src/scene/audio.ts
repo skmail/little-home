@@ -1,32 +1,14 @@
 import * as THREE from 'three';
+import { createTrainAudio } from './audio/trainAudio';
+import { createWalkerAudio } from './audio/walkerAudio';
+import { createVillageVoices } from './audio/villageVoices';
 import { LAYOUT } from './layout';
 import type { ControlMode, SceneVariant } from './params';
 import { WIND_UNIFORMS } from './wind';
 import type { FirstPersonWaterState } from '../firstPerson';
-import { FOLIAGE_SWINGS, clearSwingSum, emptyFamilySwings, type FamilySwings, type FoliageSwingSum } from '../foliageSprings';
 import { FOLIAGE_FAMILIES, FOLIAGE_VARIANTS, renderFoliageEvent, type FoliageFamily, type FoliagePhase } from './foliageFoley';
+import { TRAIN_SOUND } from './trainSoundEvents';
 import type { FoleyJob } from './foleyWorker';
-import {
-  CHUFF_VARIANTS,
-  CLACK_DECKS,
-  CLACK_VARIANTS,
-  CLANK_VARIANTS,
-  SQUEAK_VARIANTS,
-  WHISTLE_VARIANTS,
-  PEEP_VARIANTS,
-  BRAKE_VARIANTS,
-  renderChuff,
-  renderRailClack,
-  rollLoopSteps,
-  steamHissLoopSteps,
-  renderRodClank,
-  renderSqueak,
-  renderWhistle,
-  renderWhistlePeep,
-  renderBrakeHiss,
-} from './trainFoley';
-import { TRACK_DECK } from './trainTrack';
-import { TRAIN_EVENT, TRAIN_EVENT_STRIDE, TRAIN_SOUND } from './trainSoundEvents';
 import {
   float32ToMonoAudioBuffer,
   float32ToStereoAudioBuffer,
@@ -69,7 +51,7 @@ export interface SpatialAudioSystem {
   dispose: () => void;
 }
 
-interface SpatialSource {
+export interface SpatialSource {
   panner: PannerNode;
   clarityLP: BiquadFilterNode;
   gain: GainNode;
@@ -120,46 +102,6 @@ function hydrateAcousticBuffers(ctx: AudioContext, raw: PrebakedAudioRaw): Acous
 // a walk through dense grass lifts the master ~2 dB: just under the bed, never on top of it;
 // kinds differ in texture, so levels only even out their loudness. Gap: how often one family may
 // start a voice; a voice lasts ~0.6 s, so two or three overlap into one continuous sweep.
-const RUSTLE_GAIN: Record<FoliageFamily, number> = { grass: 0.04, fern: 0.05, bush: 0.05, broadleaf: 0.06, spruce: 0.05 };
-const RUSTLE_GAP: Record<FoliageFamily, number> = { grass: 0.24, fern: 0.28, bush: 0.26, broadleaf: 0.3, spruce: 0.28 };
-const RUSTLE_REF_SPEED = 3.8;
-const RUSTLE_MAX_VOICES = 12;
-// How far (m) a voice glides the way the leaves travel: pushed aside, then swinging home.
-const RUSTLE_PUSH_TRAVEL = 0.45;
-const RUSTLE_BACK_TRAVEL = 0.3;
-
-// Cozy Storybook / Ghibli Steam (?scene=train): pillowy slow steam breathing over a warm low
-// wooden/iron bridge rumble, nostalgic mellow A-major brass whistle, minimal percussion (zero ticking!).
-const CHUFF_GAIN = 0.36;
-const CHUFF_BEAT_LEVEL = [1.0, 0.78, 0.90, 0.74];
-const CLACK_GAIN = 0.042;
-// Steady warm beds under the soft steam breathing: deep bridge/carriage rumble + velvety boiler whisper.
-const ROLL_GAIN = 0.115;
-const ROLL_ROLLOFF = 0.65;
-const HISS_GAIN = 0.032;
-const WHISTLE_GAIN = 0.30;
-// A polite warm brass toot for a walker on the line.
-const PEEP_GAIN = 0.22;
-const BRAKE_GAIN = 0.085;
-// Silenced in Cozy Storybook direction (no metallic rod ticking or piercing curve squeals!).
-const CLANK_GAIN = 0.0;
-const SQUEAK_GAIN = 0.0;
-const SQUEAK_RATE = 0.0;
-// In the tunnel the chimney is heard through rock and out of the portals: the top closes to this
-// and the bore's air boom (a peak at the chuff's body) and its echo come up.
-const TUNNEL_TOP_HZ = 750;
-const TUNNEL_BOOM_DB = 7;
-const TUNNEL_BOOM_HZ = 180;
-const TUNNEL_WET = 0.6;
-// Events are scheduled this far ahead, minus how long ago in the frame they happened, so they
-// keep their spacing; the train's step is clamped to 50 ms, so this never clamps to "now".
-const TRAIN_LEAD_SEC = 0.06;
-// Sound travel: 1 unit is ~3.2 m, so a joint 20 m off is heard ~60 ms late.
-const SOUND_SEC_PER_UNIT = 3.2 / 343;
-const TRAIN_MAX_VOICES = 24;
-// Beyond this a clack is under the beds anyway; no voice is made.
-const CLACK_MAX_DIST = 30;
-
 export function createSpatialAudio(
   variant: SceneVariant = 'classic',
   controlMode: ControlMode = 'orbit'
@@ -219,52 +161,8 @@ export function createSpatialAudio(
   // First-person plant rustle: synthesised swing events (foliageFoley.ts), one bank baked at start.
   let foliageBus: GainNode | null = null;
   let rustleBank: Record<FoliageFamily, Record<FoliagePhase, AudioBuffer[]>> | null = null;
-  // Per family and side (left, right of the path): when a voice may next start, and the swings
-  // merged while it waits. Per family: the last variant played.
-  const rustleNext = Object.fromEntries(FOLIAGE_FAMILIES.map((f) => [f, [0, 0]])) as Record<FoliageFamily, [number, number]>;
-  const rustleLast = Object.fromEntries(FOLIAGE_FAMILIES.map((f) => [f, -1])) as Record<FoliageFamily, number>;
-  const rustlePending = Object.fromEntries(FOLIAGE_FAMILIES.map((f) => [f, emptyFamilySwings()])) as Record<
-    FoliageFamily,
-    FamilySwings
-  >;
-  let rustleVoices = 0;
-  let panSideToggle = 1;
-
-  // Steam train: one source rides the chimney (chuffs), clacks get a short-lived panner at the joint.
-  let trainBus: GainNode | null = null;
-  let locoSpatial: SpatialSource | null = null;
-  // Loco voices enter here, pass the tunnel colour, then the chimney source (air absorption, pan).
-  let locoIn: GainNode | null = null;
-  let locoTunnelLP: BiquadFilterNode | null = null;
-  let locoBoom: BiquadFilterNode | null = null;
-  let locoTunnelWet: GainNode | null = null;
-  // Clacks inside the bore share one boom and echo.
-  let tunnelClackBus: GainNode | null = null;
-  const chuffBank: AudioBuffer[] = [];
-  const clackBanks: AudioBuffer[][] = CLACK_DECKS.map(() => []);
-  const whistleBank: AudioBuffer[] = [];
-  const peepBank: AudioBuffer[] = [];
-  const brakeBank: AudioBuffer[] = [];
-  const clankBank: AudioBuffer[] = [];
-  const squeakBank: AudioBuffer[] = [];
-  let trainVoices = 0;
-  let lastChuff = -1;
-  let lastClack = -1;
-  let lastClank = -1;
-  let lastSqueak = -1;
-  let nextSqueakAt = 0;
-  // Rolling bed: one loop per deck (ground, timber, iron), mixed by the cars nearest the listener.
-  let rollSpatial: SpatialSource | null = null;
-  const rollDeckGains: GainNode[] = [];
-  // The rolling loops, slowed with the train so the rumble falls in pitch as well as level.
-  const rollSources: AudioBufferSourceNode[] = [];
-  let rollTunnelLP: BiquadFilterNode | null = null;
-  let rollBoom: BiquadFilterNode | null = null;
-  let rollTunnelWet: GainNode | null = null;
-  const rollBeds: Array<AudioBuffer | null> = CLACK_DECKS.map(() => null);
-  let hissBed: AudioBuffer | null = null;
-  let trainBedsStarted = false;
-  const trainAt: [number, number, number, number] = [0, 0, 0, 0];
+  let trainAudio: ReturnType<typeof createTrainAudio> | null = null;
+  let walkerAudio: ReturnType<typeof createWalkerAudio> | null = null;
 
   // Event timers (anchored cleanly to actual `time` on first active update frame!)
   let timersPrimed = false;
@@ -360,379 +258,34 @@ export function createSpatialAudio(
   }
 
   /** Synthesizes a liquid wooden waterwheel paddle dip (Minnaert bubble burst + soft splash + mellow oak creak). */
-  function triggerWheelPulse(audioCtx: AudioContext, dest: AudioNode, splashBuf: AudioBuffer, doCreak: boolean) {
-    const now = audioCtx.currentTime;
-
-    // 1. Soft hollow liquid paddle splash
-    const nSrc = audioCtx.createBufferSource();
-    nSrc.buffer = splashBuf;
-    const bp = audioCtx.createBiquadFilter();
-    bp.type = 'bandpass';
-    bp.frequency.setValueAtTime(440 + nextRand() * 180, now);
-    bp.frequency.exponentialRampToValueAtTime(210, now + 0.24);
-    bp.Q.value = 1.1;
-    const g = audioCtx.createGain();
-    g.gain.setValueAtTime(0.0001, now);
-    g.gain.linearRampToValueAtTime(0.18 + nextRand() * 0.06, now + 0.03);
-    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.30);
-    nSrc.connect(bp);
-    bp.connect(g);
-    g.connect(dest);
-    nSrc.start(now, nextRand() * 2.2);
-    nSrc.stop(now + 0.34);
-
-    // 2. Cluster of 3 crisp Minnaert water droplets dripping off the lifting paddle!
-    for (let d = 0; d < 3; d++) {
-      const t0 = now + 0.03 + d * (0.045 + nextRand() * 0.04);
-      const f0 = 620 + nextRand() * 1100;
-      const osc = audioCtx.createOscillator();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(f0, t0);
-      osc.frequency.exponentialRampToValueAtTime(f0 * 1.28, t0 + 0.038);
-      const dg = audioCtx.createGain();
-      dg.gain.setValueAtTime(0.0001, t0);
-      dg.gain.linearRampToValueAtTime(0.045 + nextRand() * 0.025, t0 + 0.003);
-      dg.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.045);
-      osc.connect(dg);
-      dg.connect(dest);
-      osc.start(t0);
-      osc.stop(t0 + 0.055);
-    }
-
-    // 3. Mellow damped wooden timber axle creak every few paddles
-    if (doCreak) {
-      const osc = audioCtx.createOscillator();
-      osc.type = 'triangle';
-      const baseF = 112 + nextRand() * 28;
-      osc.frequency.setValueAtTime(baseF, now);
-      osc.frequency.exponentialRampToValueAtTime(baseF * 0.80, now + 0.28);
-
-      const woodBody = audioCtx.createBiquadFilter();
-      woodBody.type = 'bandpass';
-      woodBody.frequency.value = 260 + nextRand() * 90;
-      woodBody.Q.value = 3.2;
-
-      const cg = audioCtx.createGain();
-      cg.gain.setValueAtTime(0.0001, now);
-      cg.gain.linearRampToValueAtTime(0.055, now + 0.07);
-      cg.gain.exponentialRampToValueAtTime(0.0001, now + 0.32);
-
-      osc.connect(woodBody);
-      woodBody.connect(cg);
-      cg.connect(dest);
-      osc.start(now);
-      osc.stop(now + 0.36);
-    }
-  }
-
-  /** Synthesizes a cozy, warm hearth wood-fire snap/crackle. */
-  function triggerHearthCrackle(audioCtx: AudioContext, dest: AudioNode, noiseBuf: AudioBuffer) {
-    const now = audioCtx.currentTime;
-    const nSrc = audioCtx.createBufferSource();
-    nSrc.buffer = noiseBuf;
-    const bp = audioCtx.createBiquadFilter();
-    bp.type = 'bandpass';
-    bp.frequency.value = 1500 + nextRand() * 2200;
-    bp.Q.value = 2.0;
-    const dur = 0.010 + nextRand() * 0.022;
-    const g = audioCtx.createGain();
-    g.gain.setValueAtTime(0.0001, now);
-    g.gain.linearRampToValueAtTime(0.11 + nextRand() * 0.12, now + 0.002);
-    g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
-    nSrc.connect(bp);
-    bp.connect(g);
-    g.connect(dest);
-    nSrc.start(now, nextRand() * 2.5);
-    nSrc.stop(now + dur + 0.01);
-  }
-
-  /**
-   * Synthesizes an authentic hand-forged alpine bronze/iron sheep bell (Treichel):
-   *   - Warm hollow bronze register (680–940 Hz — rich pastoral clang, NEVER a shrill phone ping!)
-   *   - 8 physical modal sine partials including hollow shell hum (0.58x), forged oval-bell beating
-   *     doublet (1.00x + 1.012x), soulful minor-third tierce (1.19x), fifth (1.56x), nominal (2.04x)
-   *     & fast-decaying metallic strike partials (3.18x, 4.32x)
-   *   - Crisp 8 ms iron clapper knock + natural grazing double-swing rhythm ("klong... klink")!
-   */
-  function triggerSheepBell(
-    audioCtx: AudioContext,
-    dest: AudioNode,
-    clapperBuf: AudioBuffer | null,
-    startDelay = 0,
-    doubleSwing = true,
-    pitchBias = 1.0
-  ) {
-    const t0 = audioCtx.currentTime + startDelay;
-    const baseF = (700 + nextRand() * 220) * pitchBias;
-    const strikes = doubleSwing && nextRand() < 0.72 ? 2 : 1;
-
-    // Warm hollow bell-chamber filter removes any brittle digital edge while keeping crisp bronze ring
-    const bellTone = audioCtx.createBiquadFilter();
-    bellTone.type = 'lowpass';
-    bellTone.frequency.value = 4400;
-    bellTone.Q.value = 0.7;
-    bellTone.connect(dest);
-
-    for (let s = 0; s < strikes; s++) {
-      const ts = t0 + (s === 0 ? 0 : 0.19 + nextRand() * 0.11);
-      const gainScale = s === 0 ? 1.0 : (0.52 + nextRand() * 0.22);
-      const decay = 0.58 + nextRand() * 0.24;
-
-      // Physical forged bronze sheep-bell modal series: [freqRatio, relAmp, decayMul]
-      const modes: Array<[number, number, number]> = [
-        [0.58, 0.042, 1.15], // warm hollow shell hum
-        [1.00, 0.088, 1.00], // prime mode A
-        [1.012, 0.068, 0.96], // prime mode B (oval forged-bell natural acoustic shimmer beat!)
-        [1.19, 0.048, 0.82], // pastoral minor-third tierce
-        [1.56, 0.032, 0.64], // hollow fifth
-        [2.04, 0.028, 0.48], // nominal ring
-        [3.18, 0.016, 0.22], // metallic clapper ring transient
-        [4.32, 0.010, 0.14], // bright bronze strike sparkle
-      ];
-
-      for (const [ratio, amp, dMul] of modes) {
-        const osc = audioCtx.createOscillator();
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(baseF * ratio * (0.996 + nextRand() * 0.008), ts);
-        const dur = decay * dMul;
-        const g = audioCtx.createGain();
-        g.gain.setValueAtTime(0.0001, ts);
-        g.gain.linearRampToValueAtTime(amp * gainScale, ts + 0.004);
-        g.gain.exponentialRampToValueAtTime(0.0001, ts + dur);
-        osc.connect(g);
-        g.connect(bellTone);
-        osc.start(ts);
-        osc.stop(ts + dur + 0.03);
-      }
-
-      // Physical iron clapper knock against the inside of the bronze bell wall
-      if (clapperBuf) {
-        const tap = audioCtx.createBufferSource();
-        tap.buffer = clapperBuf;
-        const bp = audioCtx.createBiquadFilter();
-        bp.type = 'bandpass';
-        bp.frequency.value = baseF * 2.55;
-        bp.Q.value = 3.8;
-        const tg = audioCtx.createGain();
-        tg.gain.setValueAtTime(0.0001, ts);
-        tg.gain.linearRampToValueAtTime(0.14 * gainScale, ts + 0.002);
-        tg.gain.exponentialRampToValueAtTime(0.0001, ts + 0.022);
-        tap.connect(bp);
-        bp.connect(tg);
-        tg.connect(bellTone);
-        tap.start(ts, nextRand() * 1.5);
-        tap.stop(ts + 0.03);
-      }
-    }
-  }
-
-  /**
-   * Synthesizes TWO distinct physical sheep voices:
-   *   - voice === 0 (Adult Ewe): Warm, deeper pastoral "Baaaa-aaah" (132–162 Hz), slow organic
-   *     pitch+amplitude tremor (12 Hz), mouth-opening formant sweep + warm chest resonance.
-   *   - voice === 1 (Young Sheep / Lamb): Brighter, nimble playful "Meeeh-eh!" (225–275 Hz),
-   *     livelier bleat quiver (16.5 Hz) & higher nasal vocal formants.
-   * Includes natural breath onset, synced AM/FM vocal-cord quiver & optional call-and-response!
-   */
-  function triggerSingleSheepVoice(
-    audioCtx: AudioContext,
-    dest: AudioNode,
-    breathBuf: AudioBuffer | null,
-    voice: 0 | 1,
-    startDelay = 0
-  ) {
-    const t0 = audioCtx.currentTime + startDelay;
-    const isYoung = voice === 1;
-    const dur = isYoung ? (0.44 + nextRand() * 0.20) : (0.68 + nextRand() * 0.34);
-    const pitch = isYoung ? (220 + nextRand() * 48) : (134 + nextRand() * 28);
-    const tremHz = isYoung ? (15.0 + nextRand() * 2.8) : (11.8 + nextRand() * 2.2);
-
-    // Glottal vocal-cord source (sawtooth + warm triangle body)
-    const osc = audioCtx.createOscillator();
-    osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(pitch * (isYoung ? 0.92 : 0.86), t0);
-    osc.frequency.linearRampToValueAtTime(pitch * (isYoung ? 1.09 : 1.06), t0 + 0.08);
-    osc.frequency.linearRampToValueAtTime(pitch * (isYoung ? 1.02 : 0.98), t0 + dur * 0.55);
-    osc.frequency.exponentialRampToValueAtTime(pitch * (isYoung ? 0.86 : 0.78), t0 + dur);
-
-    const sub = audioCtx.createOscillator();
-    sub.type = 'triangle';
-    sub.frequency.setValueAtTime(pitch * 0.88, t0);
-    sub.frequency.linearRampToValueAtTime(pitch * 1.05, t0 + 0.08);
-    sub.frequency.exponentialRampToValueAtTime(pitch * 0.80, t0 + dur);
-    const subG = audioCtx.createGain();
-    subG.gain.value = 0.38;
-
-    // Synced vocal-cord FM pitch quiver + AM loudness bleat tremor (the real acoustic signature of a sheep!)
-    const vib = audioCtx.createOscillator();
-    vib.type = 'sine';
-    vib.frequency.value = tremHz;
-    const vibFreqG = audioCtx.createGain();
-    vibFreqG.gain.value = isYoung ? 13.5 : 10.5;
-    vib.connect(vibFreqG);
-    vibFreqG.connect(osc.frequency);
-    vibFreqG.connect(sub.frequency);
-
-    // "B-" lip-opening plosive articulation filter (snaps open from 240 Hz -> 3400 Hz in 42 ms so it says "BAAA"!)
-    const lipOpen = audioCtx.createBiquadFilter();
-    lipOpen.type = 'lowpass';
-    lipOpen.frequency.setValueAtTime(240, t0);
-    lipOpen.frequency.exponentialRampToValueAtTime(isYoung ? 3600 : 3100, t0 + 0.045);
-    lipOpen.frequency.setValueAtTime(isYoung ? 3400 : 2800, t0 + dur * 0.72);
-    lipOpen.frequency.exponentialRampToValueAtTime(950, t0 + dur);
-    lipOpen.Q.value = 0.85;
-
-    // Dynamic mouth-opening vocal-tract formant filters ("b-AAAA-aaah" / "b-EEEH-eh")
-    const fChest = audioCtx.createBiquadFilter();
-    fChest.type = 'bandpass';
-    fChest.frequency.setValueAtTime(isYoung ? 410 : 285, t0);
-    fChest.Q.value = 2.5;
-
-    const f1 = audioCtx.createBiquadFilter();
-    f1.type = 'bandpass';
-    const f1Start = isYoung ? 640 : 460;
-    const f1Peak  = isYoung ? 880 : 710;
-    f1.frequency.setValueAtTime(f1Start, t0);
-    f1.frequency.linearRampToValueAtTime(f1Peak, t0 + 0.075);
-    f1.frequency.linearRampToValueAtTime(f1Peak * 0.86, t0 + dur);
-    f1.Q.value = isYoung ? 4.2 : 3.8;
-
-    const f2 = audioCtx.createBiquadFilter();
-    f2.type = 'bandpass';
-    const f2Start = isYoung ? 1520 : 1140;
-    const f2Peak  = isYoung ? 1880 : 1460;
-    f2.frequency.setValueAtTime(f2Start, t0);
-    f2.frequency.linearRampToValueAtTime(f2Peak, t0 + 0.085);
-    f2.frequency.linearRampToValueAtTime(f2Peak * 0.88, t0 + dur);
-    f2.Q.value = isYoung ? 5.0 : 4.6;
-
-    const f3 = audioCtx.createBiquadFilter();
-    f3.type = 'bandpass';
-    f3.frequency.setValueAtTime(isYoung ? 2760 : 2320, t0);
-    f3.Q.value = 5.2;
-    const f3G = audioCtx.createGain();
-    f3G.gain.value = isYoung ? 0.52 : 0.36;
-
-    // Natural bleat loudness envelope with synced AM tremor modulation
-    const amNode = audioCtx.createGain();
-    amNode.gain.value = 0.82;
-    const vibAmpG = audioCtx.createGain();
-    vibAmpG.gain.value = 0.26;
-    vib.connect(vibAmpG);
-    vibAmpG.connect(amNode.gain);
-
-    const env = audioCtx.createGain();
-    const peak = isYoung ? 0.25 : 0.28;
-    env.gain.setValueAtTime(0.0001, t0);
-    env.gain.linearRampToValueAtTime(peak, t0 + 0.042);
-    env.gain.setValueAtTime(peak * 0.88, t0 + dur * 0.66);
-    env.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-
-    const sourceMix = audioCtx.createGain();
-    sourceMix.gain.value = 1.0;
-    osc.connect(sourceMix);
-    sub.connect(subG); subG.connect(sourceMix);
-
-    // Subtle soft lung breath puff at bleat onset (eliminates synthetic "oscillator click"!)
-    if (breathBuf) {
-      const bSrc = audioCtx.createBufferSource();
-      bSrc.buffer = breathBuf;
-      const bLp = audioCtx.createBiquadFilter();
-      bLp.type = 'bandpass';
-      bLp.frequency.value = isYoung ? 1600 : 1100;
-      bLp.Q.value = 1.4;
-      const bG = audioCtx.createGain();
-      bG.gain.setValueAtTime(0.0001, t0);
-      bG.gain.linearRampToValueAtTime(0.09, t0 + 0.04);
-      bG.gain.exponentialRampToValueAtTime(0.0001, t0 + dur * 0.85);
-      bSrc.connect(bLp);
-      bLp.connect(bG);
-      bG.connect(sourceMix);
-      bSrc.start(t0, nextRand() * 1.8);
-      bSrc.stop(t0 + dur + 0.02);
-    }
-
-    sourceMix.connect(lipOpen);
-    lipOpen.connect(fChest);
-    lipOpen.connect(f1);
-    lipOpen.connect(f2);
-    lipOpen.connect(f3);
-    fChest.connect(amNode);
-    f1.connect(amNode);
-    f2.connect(amNode);
-    f3.connect(f3G); f3G.connect(amNode);
-    amNode.connect(env);
-    env.connect(dest);
-
-    osc.start(t0);
-    sub.start(t0);
-    vib.start(t0);
-    osc.stop(t0 + dur + 0.05);
-    sub.stop(t0 + dur + 0.05);
-    vib.stop(t0 + dur + 0.05);
-  }
-
-  /** Plays one of the 2 distinct sheep voices, often with a charming answering reply + bronze bell clang! */
-  function triggerSheepBleat(audioCtx: AudioContext, dest: AudioNode, clapperBuf: AudioBuffer | null) {
-    const firstVoice: 0 | 1 = nextRand() < 0.56 ? 0 : 1;
-    triggerSingleSheepVoice(audioCtx, dest, clapperBuf, firstVoice, 0);
-
-    // Subtle bronze bell head-lift ring alongside the first sheep
-    if (nextRand() < 0.82) {
-      triggerSheepBell(audioCtx, dest, clapperBuf, 0.14 + nextRand() * 0.24, false, firstVoice === 1 ? 1.14 : 0.94);
-    }
-
-    // 48% of the time, the OTHER sheep answers back in a charming pastoral call-and-response duet!
-    if (nextRand() < 0.48) {
-      const replyVoice: 0 | 1 = firstVoice === 0 ? 1 : 0;
-      const replyDelay = 0.72 + nextRand() * 0.55;
-      triggerSingleSheepVoice(audioCtx, dest, clapperBuf, replyVoice, replyDelay);
-      if (nextRand() < 0.65) {
-        triggerSheepBell(audioCtx, dest, clapperBuf, replyDelay + 0.18, false, replyVoice === 1 ? 1.14 : 0.94);
-      }
-    }
-  }
-
-  /** Synthesizes melodic woodland songbird phrases, thrush trills & agile swallow chirps! */
-  function triggerBirdSong(audioCtx: AudioContext, dest: AudioNode, isSwallow: boolean) {
-    const now = audioCtx.currentTime;
-    const notes = isSwallow ? (3 + Math.floor(nextRand() * 3)) : (2 + Math.floor(nextRand() * 3));
-    let cursor = now;
-
-    for (let n = 0; n < notes; n++) {
-      const noteDur = isSwallow ? (0.055 + nextRand() * 0.045) : (0.095 + nextRand() * 0.085);
-      const f0 = isSwallow ? (3100 + nextRand() * 1300) : (2250 + nextRand() * 1150);
-      const f1 = f0 * (nextRand() > 0.45 ? (1.18 + nextRand() * 0.24) : (0.76 + nextRand() * 0.14));
-
-      const osc = audioCtx.createOscillator();
-      osc.type = isSwallow ? 'triangle' : 'sine';
-      osc.frequency.setValueAtTime(f0, cursor);
-      osc.frequency.exponentialRampToValueAtTime(f1, cursor + noteDur * 0.68);
-      if (!isSwallow && nextRand() > 0.4) {
-        osc.frequency.exponentialRampToValueAtTime(f0 * 1.08, cursor + noteDur);
-      }
-
-      const g = audioCtx.createGain();
-      g.gain.setValueAtTime(0.0001, cursor);
-      g.gain.linearRampToValueAtTime(isSwallow ? 0.085 : 0.105, cursor + noteDur * 0.22);
-      g.gain.exponentialRampToValueAtTime(0.0001, cursor + noteDur);
-
-      osc.connect(g);
-      g.connect(dest);
-      osc.start(cursor);
-      osc.stop(cursor + noteDur + 0.02);
-
-      cursor += noteDur + (isSwallow ? 0.035 : 0.065) + nextRand() * 0.055;
-    }
-  }
-
+  const { triggerWheelPulse, triggerHearthCrackle, triggerSheepBell, triggerSheepBleat, triggerBirdSong } = createVillageVoices(nextRand);
   let buffers: AcousticBuffers | null = null;
   let underwaterLP: BiquadFilterNode | null = null;
-  let wadeStepDist = 0;
-  let nextWadeSplash = 0;
   let graphBuilt = false;
   let startPromise: Promise<void> | null = null;
-
+  walkerAudio = createWalkerAudio({
+    getCtx: () => ctx,
+    isStarted: () => started,
+    isMuted: () => muted,
+    getFoliageBus: () => foliageBus,
+    getRustleBank: () => rustleBank,
+    getWaterCascadeBuf: () => buffers?.waterCascadeA ?? null,
+    getUnderwaterLP: () => underwaterLP,
+    getNextRand: nextRand,
+  });
+  trainAudio = createTrainAudio({
+    getCtx: () => ctx,
+    isDisposed: () => disposed,
+    isWalker: () => isWalker,
+    getDryBus: () => dryBus,
+    getWetBus: () => wetBus,
+    getMasterGain: () => masterGain,
+    getCamPos: () => camPos,
+    getNextRand: nextRand,
+    makeSpatialSource,
+    pushRunningNode: (n) => runningNodes.push(n),
+    getRefDistanceScale: () => REF_DISTANCE_SCALE,
+  });
   function buildGraph(audioCtx: AudioContext, raw: PrebakedAudioRaw) {
     buffers = hydrateAcousticBuffers(audioCtx, raw);
 
@@ -1083,7 +636,7 @@ export function createSpatialAudio(
       bakeNext();
     }
 
-    if (variant === 'train' && dryBus && wetBus) buildTrainAudio(audioCtx);
+    if (variant === 'train' && dryBus && wetBus) trainAudio?.build(audioCtx);
 
     // --- 9. FIRST-PERSON FOLEY BUS (plant rustle, wading) ---
     if (isWalker && dryBus && wetBus) {
@@ -1108,355 +661,6 @@ export function createSpatialAudio(
     }
   }
 
-  function buildTrainAudio(audioCtx: AudioContext): void {
-    trainBus = audioCtx.createGain();
-    const dry = audioCtx.createGain();
-    dry.gain.value = 0.9;
-    const wet = audioCtx.createGain();
-    wet.gain.value = 0.22;
-    trainBus.connect(dry);
-    dry.connect(dryBus!);
-    trainBus.connect(wet);
-    wet.connect(wetBus!);
-    locoSpatial = makeSpatialSource(audioCtx, TRAIN_SOUND.stackX, TRAIN_SOUND.stackY, TRAIN_SOUND.stackZ, {
-      refDistance: 3.0,
-      rolloff: 1.0,
-      baseGain: 1.0,
-      minCutoff: 1800,
-      maxCutoff: 9000,
-      nearDist: 1.0,
-      farDist: 25.0,
-      reverbSend: 0.22,
-    });
-    // makeSpatialSource feeds the shared dry bus; the train's own bus carries the joint voices.
-    locoIn = audioCtx.createGain();
-    locoTunnelLP = audioCtx.createBiquadFilter();
-    locoTunnelLP.type = 'lowpass';
-    locoTunnelLP.Q.value = 0.5;
-    locoTunnelLP.frequency.value = 20000;
-    locoBoom = audioCtx.createBiquadFilter();
-    locoBoom.type = 'peaking';
-    locoBoom.frequency.value = TUNNEL_BOOM_HZ;
-    locoBoom.Q.value = 0.9;
-    locoBoom.gain.value = 0;
-    locoTunnelWet = audioCtx.createGain();
-    locoTunnelWet.gain.value = 0;
-    locoIn.connect(locoTunnelLP);
-    locoTunnelLP.connect(locoBoom);
-    locoBoom.connect(locoSpatial.clarityLP);
-    // The bore's echo is taken after the panner, so it fades with distance like the dry sound.
-    locoSpatial.panner.connect(locoTunnelWet);
-    locoTunnelWet.connect(wetBus!);
-
-    // Rolling source: deck loops -> tunnel colour -> air absorption and pan at the nearest car.
-    rollSpatial = makeSpatialSource(audioCtx, TRAIN_SOUND.stackX, TRAIN_SOUND.stackY, TRAIN_SOUND.stackZ, {
-      refDistance: 3.0,
-      rolloff: ROLL_ROLLOFF,
-      baseGain: 1.0,
-      minCutoff: 1500,
-      maxCutoff: 7000,
-      nearDist: 1.0,
-      farDist: 25.0,
-      reverbSend: 0.22,
-    });
-    rollTunnelLP = audioCtx.createBiquadFilter();
-    rollTunnelLP.type = 'lowpass';
-    rollTunnelLP.Q.value = 0.5;
-    rollTunnelLP.frequency.value = 20000;
-    rollBoom = audioCtx.createBiquadFilter();
-    rollBoom.type = 'peaking';
-    rollBoom.frequency.value = TUNNEL_BOOM_HZ;
-    rollBoom.Q.value = 0.9;
-    rollBoom.gain.value = 0;
-    rollTunnelWet = audioCtx.createGain();
-    rollTunnelWet.gain.value = 0;
-    for (let d = 0; d < CLACK_DECKS.length; d++) {
-      const g = audioCtx.createGain();
-      g.gain.value = 0;
-      g.connect(rollTunnelLP);
-      rollDeckGains.push(g);
-    }
-    rollTunnelLP.connect(rollBoom);
-    rollBoom.connect(rollSpatial.clarityLP);
-    rollSpatial.panner.connect(rollTunnelWet);
-    rollTunnelWet.connect(wetBus!);
-
-    tunnelClackBus = audioCtx.createGain();
-    const clackBoom = audioCtx.createBiquadFilter();
-    clackBoom.type = 'peaking';
-    clackBoom.frequency.value = TUNNEL_BOOM_HZ;
-    clackBoom.Q.value = 0.9;
-    clackBoom.gain.value = TUNNEL_BOOM_DB;
-    const clackTunnelWet = audioCtx.createGain();
-    clackTunnelWet.gain.value = TUNNEL_WET;
-    tunnelClackBus.connect(clackBoom);
-    clackBoom.connect(trainBus);
-    clackBoom.connect(clackTunnelWet);
-    clackTunnelWet.connect(wetBus!);
-
-    // ~1-5 ms a sound: one per task so the first frames after start stay smooth. What plays most
-    // often bakes first; the whistle is ~25 s away at the earliest.
-    const sr = audioCtx.sampleRate;
-    // A job returns true when done; the beds take ~10 steps of ~5 ms each.
-    const jobs: Array<() => boolean> = [];
-    const once = (f: () => void) => () => (f(), true);
-    const stepped = (g: Generator<void, Float32Array>, done: (x: Float32Array) => void) => () => {
-      const r = g.next();
-      if (r.done) done(r.value);
-      return r.done === true;
-    };
-    for (let v = 0; v < CHUFF_VARIANTS; v++) jobs.push(once(() => chuffBank.push(float32ToMonoAudioBuffer(audioCtx, renderChuff(v + 1, sr), sr))));
-    for (let v = 0; v < CLACK_VARIANTS; v++) {
-      CLACK_DECKS.forEach((deck, d) => jobs.push(once(() => clackBanks[d].push(float32ToMonoAudioBuffer(audioCtx, renderRailClack(v + 1, deck, sr), sr)))));
-    }
-    for (let v = 0; v < CLANK_VARIANTS; v++) jobs.push(once(() => clankBank.push(float32ToMonoAudioBuffer(audioCtx, renderRodClank(v + 1, sr), sr))));
-    CLACK_DECKS.forEach((deck, d) => jobs.push(stepped(rollLoopSteps(deck, sr), (x) => (rollBeds[d] = float32ToMonoAudioBuffer(audioCtx, x, sr)))));
-    jobs.push(stepped(steamHissLoopSteps(sr), (x) => (hissBed = float32ToMonoAudioBuffer(audioCtx, x, sr))));
-    for (let v = 0; v < SQUEAK_VARIANTS; v++) jobs.push(once(() => squeakBank.push(float32ToMonoAudioBuffer(audioCtx, renderSqueak(v + 1, sr), sr))));
-    for (let v = 0; v < PEEP_VARIANTS; v++) jobs.push(once(() => peepBank.push(float32ToMonoAudioBuffer(audioCtx, renderWhistlePeep(v + 1, sr), sr))));
-    for (let v = 0; v < BRAKE_VARIANTS; v++) jobs.push(once(() => brakeBank.push(float32ToMonoAudioBuffer(audioCtx, renderBrakeHiss(v + 1, sr), sr))));
-    let job = 0;
-    let baking = false;
-    const bakeNext = () => {
-      baking = !disposed && job < jobs.length;
-      if (!baking) return;
-      if (jobs[job]()) job++;
-      setTimeout(bakeNext, 0);
-    };
-    // The whistle renders in a worker: on the main thread each variant was one ~100 ms task on a 4x
-    // throttled CPU (measured 2026-12-04). If the worker fails, the variants not yet received bake here.
-    const whistleOnMain = () => {
-      for (let v = whistleBank.length; v < WHISTLE_VARIANTS; v++) jobs.push(once(() => whistleBank.push(float32ToMonoAudioBuffer(audioCtx, renderWhistle(v + 1, sr), sr))));
-      if (!baking) bakeNext();
-    };
-    let whistleWorker: Worker | null = null;
-    try {
-      whistleWorker = new Worker(new URL('./trainWhistleWorker.ts', import.meta.url), { type: 'module' });
-    } catch {
-      whistleWorker = null;
-    }
-    if (whistleWorker) {
-      const w = whistleWorker;
-      const fallBack = () => {
-        w.terminate();
-        if (!disposed) whistleOnMain();
-      };
-      w.onmessage = (e: MessageEvent<{ variant: number; samples: Float32Array }>) => {
-        if (disposed) {
-          w.terminate();
-          return;
-        }
-        if (e.data.variant !== whistleBank.length) return;
-        whistleBank.push(float32ToMonoAudioBuffer(audioCtx, e.data.samples, sr));
-        if (whistleBank.length >= WHISTLE_VARIANTS) w.terminate();
-      };
-      w.onerror = fallBack;
-      w.onmessageerror = fallBack;
-      w.postMessage({ sampleRate: sr, count: WHISTLE_VARIANTS });
-      bakeNext();
-    } else {
-      whistleOnMain();
-    }
-  }
-
-  function pickVariant(n: number, last: number): number {
-    let v = Math.floor(nextRand() * n);
-    if (v === last) v = (v + 1) % n;
-    return v;
-  }
-
-  /** Plays the train's events of this frame: loco voices into the chimney source, clacks at their joint. */
-  function drainTrain(now: number, time: number): void {
-    const n = TRAIN_SOUND.n;
-    TRAIN_SOUND.n = 0;
-    if (!ctx || !trainBus || !locoSpatial || !locoIn || !tunnelClackBus) return;
-    const loco = locoSpatial;
-    loco.pos.set(TRAIN_SOUND.stackX, TRAIN_SOUND.stackY, TRAIN_SOUND.stackZ);
-    loco.panner.positionX.setTargetAtTime(loco.pos.x, now, 0.03);
-    loco.panner.positionY.setTargetAtTime(loco.pos.y, now, 0.03);
-    loco.panner.positionZ.setTargetAtTime(loco.pos.z, now, 0.03);
-    const tun = TRAIN_SOUND.tunnel;
-    locoTunnelLP!.frequency.setTargetAtTime(20000 * Math.pow(TUNNEL_TOP_HZ / 20000, tun), now, 0.05);
-    locoBoom!.gain.setTargetAtTime(TUNNEL_BOOM_DB * tun, now, 0.05);
-    locoTunnelWet!.gain.setTargetAtTime(TUNNEL_WET * tun, now, 0.05);
-    updateTrainBeds(now);
-
-    const ev = TRAIN_SOUND.ev;
-    for (let i = 0; i < n; i++) {
-      const o = i * TRAIN_EVENT_STRIDE;
-      const kind = ev[o];
-      // A warning peep or the brakes always sound; the busy rolling voices give way at the cap.
-      if (trainVoices >= TRAIN_MAX_VOICES && kind !== TRAIN_EVENT.peep && kind !== TRAIN_EVENT.brake) continue;
-      const x = ev[o + 2], y = ev[o + 3], z = ev[o + 4];
-      const d = Math.hypot(x - camPos.x, y - camPos.y, z - camPos.z);
-      const when = now + Math.max(0, TRAIN_LEAD_SEC - ev[o + 1] + d * SOUND_SEC_PER_UNIT);
-      if (kind === TRAIN_EVENT.chuff) {
-        if (chuffBank.length === 0) continue;
-        lastChuff = pickVariant(chuffBank.length, lastChuff);
-        playTrainVoice(chuffBank[lastChuff], CHUFF_GAIN * CHUFF_BEAT_LEVEL[ev[o + 5] & 3], when, locoIn, null, false);
-      } else if (kind === TRAIN_EVENT.clank) {
-        if (CLANK_GAIN <= 0 || clankBank.length === 0) continue;
-        lastClank = pickVariant(clankBank.length, lastClank);
-        playTrainVoice(clankBank[lastClank], CLANK_GAIN, when, locoIn, null, false);
-      } else if (kind === TRAIN_EVENT.whistle) {
-        if (whistleBank.length === 0) continue;
-        playTrainVoice(whistleBank[Math.floor(nextRand() * whistleBank.length)], WHISTLE_GAIN, when, locoIn, null, false);
-      } else if (kind === TRAIN_EVENT.peep) {
-        if (peepBank.length === 0) continue;
-        playTrainVoice(peepBank[Math.floor(nextRand() * peepBank.length)], PEEP_GAIN, when, locoIn, null, false);
-      } else if (kind === TRAIN_EVENT.brake) {
-        if (brakeBank.length === 0) continue;
-        playTrainVoice(brakeBank[Math.floor(nextRand() * brakeBank.length)], BRAKE_GAIN, when, locoIn, null, false);
-      } else if (kind === TRAIN_EVENT.clack) {
-        if (d > CLACK_MAX_DIST) continue;
-        const deck = ev[o + 5];
-        const inBore = deck === TRACK_DECK.tunnel;
-        const bank = clackBanks[deck === TRACK_DECK.timber ? 1 : deck === TRACK_DECK.iron ? 2 : 0];
-        if (bank.length === 0) continue;
-        lastClack = pickVariant(bank.length, lastClack);
-        trainAt[0] = x; trainAt[1] = y; trainAt[2] = z; trainAt[3] = d;
-        playTrainVoice(bank[lastClack], CLACK_GAIN, when, inBore ? tunnelClackBus : trainBus, trainAt, inBore);
-      }
-    }
-
-    // Flange squeaks: silenced when SQUEAK_GAIN <= 0 or SQUEAK_RATE <= 0.
-    const sq = TRAIN_SOUND.squeal;
-    if (sq <= 0 || SQUEAK_GAIN <= 0 || SQUEAK_RATE <= 0 || squeakBank.length === 0) {
-      nextSqueakAt = 0;
-    } else if (nextSqueakAt === 0) {
-      nextSqueakAt = time + 0.3 + nextRand() / (SQUEAK_RATE * sq);
-    } else if (time >= nextSqueakAt && trainVoices < TRAIN_MAX_VOICES) {
-      trainAt[0] = TRAIN_SOUND.squealX; trainAt[1] = TRAIN_SOUND.squealY; trainAt[2] = TRAIN_SOUND.squealZ;
-      trainAt[3] = Math.hypot(trainAt[0] - camPos.x, trainAt[1] - camPos.y, trainAt[2] - camPos.z);
-      lastSqueak = pickVariant(squeakBank.length, lastSqueak);
-      playTrainVoice(squeakBank[lastSqueak], SQUEAK_GAIN * (0.6 + 0.4 * sq), now + trainAt[3] * SOUND_SEC_PER_UNIT, trainBus, trainAt, false);
-      nextSqueakAt = time + (-Math.log(1 - nextRand()) + 0.25) / (SQUEAK_RATE * sq);
-    }
-  }
-  /** Starts the bed loops once baked; then moves the rolling source to the part of the train
-   *  nearest the listener and mixes the deck loops by what carries the rails there. */
-  function updateTrainBeds(now: number): void {
-    if (!ctx || !rollSpatial || !locoIn) return;
-    if (!trainBedsStarted) {
-      if (!hissBed || rollBeds.some((b) => !b)) return;
-      trainBedsStarted = true;
-      const loop = (buf: AudioBuffer, dest: AudioNode, gain: number) => {
-        const src = ctx!.createBufferSource();
-        src.buffer = buf;
-        src.loop = true;
-        const g = ctx!.createGain();
-        g.gain.value = gain;
-        src.connect(g);
-        g.connect(dest);
-        src.start(now, nextRand() * buf.duration);
-        runningNodes.push(src);
-        return src;
-      };
-      rollBeds.forEach((b, d) => rollSources.push(loop(b!, rollDeckGains[d], ROLL_GAIN)));
-      loop(hissBed, locoIn, HISS_GAIN);
-    }
-    // Nearest point on the line through the car centres.
-    const nc = TRAIN_SOUND.carCount;
-    const cp = TRAIN_SOUND.carPos;
-    let best = Infinity, bi = 0, bt = 0;
-    for (let i = 0; i + 1 < nc; i++) {
-      const ax = cp[i * 3], ay = cp[i * 3 + 1], az = cp[i * 3 + 2];
-      const dx = cp[i * 3 + 3] - ax, dy = cp[i * 3 + 4] - ay, dz = cp[i * 3 + 5] - az;
-      const len2 = dx * dx + dy * dy + dz * dz;
-      const t = len2 > 1e-9 ? Math.max(0, Math.min(1, ((camPos.x - ax) * dx + (camPos.y - ay) * dy + (camPos.z - az) * dz) / len2)) : 0;
-      const px = ax + dx * t - camPos.x, py = ay + dy * t - camPos.y, pz = az + dz * t - camPos.z;
-      const d2 = px * px + py * py + pz * pz;
-      if (d2 < best) { best = d2; bi = i; bt = t; }
-    }
-    if (nc < 2) return;
-    const o = bi * 3;
-    const x = cp[o] + (cp[o + 3] - cp[o]) * bt, y = cp[o + 1] + (cp[o + 4] - cp[o + 1]) * bt, z = cp[o + 2] + (cp[o + 5] - cp[o + 2]) * bt;
-    rollSpatial.pos.set(x, y, z);
-    rollSpatial.panner.positionX.setTargetAtTime(x, now, 0.05);
-    rollSpatial.panner.positionY.setTargetAtTime(y, now, 0.05);
-    rollSpatial.panner.positionZ.setTargetAtTime(z, now, 0.05);
-    // Deck weights from the two cars either side of that point; the tunnel rolls on ground, muffled.
-    let wGround = 0, wTimber = 0, wIron = 0, wTunnel = 0;
-    for (let k = 0; k < 2; k++) {
-      const w = k === 0 ? 1 - bt : bt;
-      const deck = TRAIN_SOUND.carDeck[bi + k];
-      if (deck === TRACK_DECK.timber) wTimber += w;
-      else if (deck === TRACK_DECK.iron) wIron += w;
-      else {
-        wGround += w;
-        if (deck === TRACK_DECK.tunnel) wTunnel += w;
-      }
-    }
-    // Power-balanced so a crossing from one deck to the next does not dip; the rumble follows the
-    // speed down to silence at rest and back up.
-    const roll = TRAIN_SOUND.roll;
-    rollDeckGains[0].gain.setTargetAtTime(Math.sqrt(wGround) * roll, now, 0.25);
-    rollDeckGains[1].gain.setTargetAtTime(Math.sqrt(wTimber) * roll, now, 0.25);
-    rollDeckGains[2].gain.setTargetAtTime(Math.sqrt(wIron) * roll, now, 0.25);
-    for (const src of rollSources) src.playbackRate.setTargetAtTime(0.7 + 0.3 * roll, now, 0.25);
-    rollTunnelLP!.frequency.setTargetAtTime(20000 * Math.pow(TUNNEL_TOP_HZ / 20000, wTunnel), now, 0.25);
-    rollBoom!.gain.setTargetAtTime(TUNNEL_BOOM_DB * wTunnel, now, 0.25);
-    rollTunnelWet!.gain.setTargetAtTime(TUNNEL_WET * wTunnel, now, 0.25);
-  }
-
-  /**
-   * One train voice. `at` = [x, y, z, distance] gives it its own panner and air absorption (read at
-   * once, so a shared array is fine); `inBore` closes its top as in the tunnel.
-   */
-  function playTrainVoice(
-    buf: AudioBuffer,
-    gain: number,
-    when: number,
-    dest: AudioNode,
-    at: [number, number, number, number] | null,
-    inBore: boolean,
-  ): void {
-    const audioCtx = ctx!;
-    const src = audioCtx.createBufferSource();
-    src.buffer = buf;
-    src.playbackRate.value = 0.97 + nextRand() * 0.06;
-    const g = audioCtx.createGain();
-    g.gain.value = gain;
-    src.connect(g);
-    let lp: BiquadFilterNode | null = null;
-    let panner: PannerNode | null = null;
-    if (at) {
-      lp = audioCtx.createBiquadFilter();
-      lp.type = 'lowpass';
-      lp.Q.value = 0.5;
-      // Same air absorption curve as the loco source: 9 kHz close, 1.8 kHz at 25 units.
-      const t = Math.max(0, Math.min(1, (at[3] - 1) / 24));
-      lp.frequency.value = Math.min(9000 / Math.pow(5, t * 0.92), inBore ? TUNNEL_TOP_HZ : 20000);
-      // Orbit only: zoomed right in, the camera is inside every reference distance at once; taper
-      // like the fixed sources do, so the joints under the lens are not the loudest thing.
-      if (!isWalker) {
-        const close = Math.max(0, Math.min(1, (6.0 - at[3]) / 4.8));
-        g.gain.value = gain * (1 - close * close * (3 - 2 * close) * 0.66);
-      }
-      panner = audioCtx.createPanner();
-      panner.panningModel = 'HRTF';
-      panner.distanceModel = 'inverse';
-      panner.refDistance = 3.0 * REF_DISTANCE_SCALE;
-      panner.rolloffFactor = 1.0;
-      panner.positionX.value = at[0];
-      panner.positionY.value = at[1];
-      panner.positionZ.value = at[2];
-      g.connect(lp);
-      lp.connect(panner);
-      panner.connect(dest);
-    } else {
-      g.connect(dest);
-    }
-    trainVoices++;
-    src.onended = () => {
-      trainVoices--;
-      src.disconnect();
-      g.disconnect();
-      lp?.disconnect();
-      panner?.disconnect();
-    };
-    src.start(when);
-  }
 
   let preparePromise: Promise<void> | null = null;
 
@@ -1575,7 +779,7 @@ export function createSpatialAudio(
         listener.setOrientation(camFwd.x, camFwd.y, camFwd.z, camUp.x, camUp.y, camUp.z);
       }
     }
-    drainTrain(now, time);
+    trainAudio?.drain(now, time);
 
     // 2. Move soaring sky-bird audio source along the exact flock orbit
     if (birdSkySpatial) {
@@ -1667,7 +871,7 @@ export function createSpatialAudio(
       }
       if (bestD < 14.0) {
         const fam: FoliageFamily = nearest.pineMix >= nearest.leafMix ? 'spruce' : 'broadleaf';
-        playRustle(fam, 'back', 0.03 + 0.06 * peakGust, nearest.spatial.clarityLP, null);
+        walkerAudio?.playRustle(fam, 'back', 0.03 + 0.06 * peakGust, nearest.spatial.clarityLP, null);
       }
       nextTreeCreak = time + 2.4 + nextRand() * 3.8;
     }
@@ -1741,183 +945,6 @@ export function createSpatialAudio(
     }
   }
 
-  /**
-   * Starts one rustle voice: a random variant (never the last one twice), pitched ±7 % for leaf size.
-   * `at` places it at the plant with an HRTF panner that glides the way the leaves travel, so the
-   * swish moves past the listener as the plant gives way; null plays it into `dest` as it is (grove chain).
-   */
-  function playRustle(fam: FoliageFamily, phase: FoliagePhase, gain: number, dest: AudioNode, at: FoliageSwingSum | null): void {
-    if (!ctx || !rustleBank || rustleVoices >= RUSTLE_MAX_VOICES) return;
-    const bank = rustleBank[fam][phase];
-    if (bank.length === 0) return;
-    let v = Math.floor(nextRand() * bank.length);
-    if (v === rustleLast[fam]) v = (v + 1) % bank.length;
-    rustleLast[fam] = v;
-    const t0 = ctx.currentTime;
-    const src = ctx.createBufferSource();
-    src.buffer = bank[v];
-    const rate = 0.93 + nextRand() * 0.14;
-    src.playbackRate.value = rate;
-    const g = ctx.createGain();
-    g.gain.value = gain;
-    src.connect(g);
-    let panner: PannerNode | null = null;
-    if (at) {
-      panner = ctx.createPanner();
-      panner.panningModel = 'HRTF';
-      panner.distanceModel = 'inverse';
-      panner.refDistance = 1;
-      panner.rolloffFactor = 1;
-      const x = at.x / at.e;
-      const z = at.z / at.e;
-      panner.positionX.value = x;
-      panner.positionY.value = at.y / at.e;
-      panner.positionZ.value = z;
-      const dl = Math.hypot(at.dx, at.dz);
-      if (dl > 1e-6) {
-        // Leaves sweep up to ~0.45 m over the push (less on the way home); the glide ends at the
-        // swing's fastest point plus a little, then the tail rings where the leaves came to rest.
-        const travel = (phase === 'push' ? RUSTLE_PUSH_TRAVEL : RUSTLE_BACK_TRAVEL) / dl;
-        const tEnd = t0 + (bank[v].duration / rate) * 0.55;
-        panner.positionX.setValueAtTime(x, t0);
-        panner.positionZ.setValueAtTime(z, t0);
-        panner.positionX.linearRampToValueAtTime(x + at.dx * travel, tEnd);
-        panner.positionZ.linearRampToValueAtTime(z + at.dz * travel, tEnd);
-      }
-      g.connect(panner);
-      panner.connect(dest);
-    } else {
-      g.connect(dest);
-    }
-    rustleVoices++;
-    src.onended = () => {
-      rustleVoices--;
-      src.disconnect();
-      g.disconnect();
-      panner?.disconnect();
-    };
-    src.start(t0);
-  }
-
-  /**
-   * Drains the plants' swing events. Each family speaks at most once per RUSTLE_GAP on each side of
-   * the path; swings that land while it waits are merged (energy summed, position and direction
-   * energy-weighted) into the next voice, so a bush of many sprigs is one rustle, louder, not a
-   * burst of copies, and plants parted to both sides are two voices moving apart.
-   */
-  function updateFoliageBrush(time: number): void {
-    const live = started && ctx && ctx.state === 'running' && !muted && foliageBus && rustleBank;
-    for (const fam of FOLIAGE_FAMILIES) {
-      const src = FOLIAGE_SWINGS[fam];
-      const pend = rustlePending[fam];
-      for (let side = 0; side < 2; side++) {
-        for (const ph of ['push', 'back'] as const) {
-          const a = src[ph][side];
-          if (live && a.n > 0) {
-            const b = pend[ph][side];
-            b.n += a.n; b.e += a.e; b.x += a.x; b.y += a.y; b.z += a.z; b.dx += a.dx; b.dz += a.dz;
-            if (a.max > b.max) b.max = a.max;
-          }
-          clearSwingSum(a);
-        }
-        if (!live || time < rustleNext[fam][side]) continue;
-        // A push and a return in the same window: the push speaks (it is the louder, driven swing).
-        const ph: FoliagePhase = pend.push[side].n > 0 ? 'push' : 'back';
-        const p = pend[ph][side];
-        if (p.n === 0) continue;
-        // Loudness from the merged swing energy, soft-saturating: one grass blade at full swing
-        // (~4.5 rad/s) is ~0.7, a crowd of them approaches 1. A return swing is half of that.
-        const level = (1 - Math.exp(-Math.sqrt(p.e) / RUSTLE_REF_SPEED)) * (ph === 'push' ? 1 : 0.5);
-        playRustle(fam, ph, RUSTLE_GAIN[fam] * level, foliageBus!, p);
-        rustleNext[fam][side] = time + RUSTLE_GAP[fam] * (0.85 + 0.3 * nextRand());
-        clearSwingSum(pend.push[side]);
-        clearSwingSum(pend.back[side]);
-      }
-    }
-  }
-
-  /** Synthesizes a tactile wading slosh + Minnaert water-droplet splash when stepping/landing in water. */
-  function triggerWadeSplash(strength: number, isHeavyEntry: boolean): void {
-    if (!ctx || !foliageBus || !buffers) return;
-    const t0 = ctx.currentTime;
-    panSideToggle = -panSideToggle;
-    const pan = ctx.createStereoPanner();
-    pan.pan.value = isHeavyEntry ? 0 : panSideToggle * (0.14 + nextRand() * 0.20);
-    pan.connect(foliageBus);
-
-    // 1. Filtered liquid slosh burst from existing prebaked cascade buffer
-    const src = ctx.createBufferSource();
-    src.buffer = buffers.waterCascadeA;
-    src.playbackRate.value = (isHeavyEntry ? 0.84 : 1.05) + nextRand() * 0.26;
-    const bp = ctx.createBiquadFilter();
-    bp.type = 'bandpass';
-    bp.frequency.setValueAtTime(isHeavyEntry ? 520 : 880, t0);
-    bp.frequency.exponentialRampToValueAtTime(isHeavyEntry ? 260 : 420, t0 + (isHeavyEntry ? 0.34 : 0.20));
-    bp.Q.value = 1.1;
-
-    const g = ctx.createGain();
-    const dur = isHeavyEntry ? 0.38 : 0.22;
-    const peak = Math.min(0.45, (isHeavyEntry ? 0.32 : 0.17) * strength);
-    g.gain.setValueAtTime(0.0001, t0);
-    g.gain.linearRampToValueAtTime(peak, t0 + 0.022);
-    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-
-    src.connect(bp);
-    bp.connect(g);
-    g.connect(pan);
-    src.start(t0, nextRand() * Math.max(0.1, buffers.waterCascadeA.duration - 0.5), dur + 0.04);
-
-    // 2. Crisp rising Minnaert water-droplet plops
-    const dropCount = isHeavyEntry ? 4 : 2;
-    for (let i = 0; i < dropCount; i++) {
-      const dtOff = 0.025 + i * (0.042 + nextRand() * 0.035);
-      const f0 = 540 + nextRand() * 680;
-      const osc = ctx.createOscillator();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(f0, t0 + dtOff);
-      osc.frequency.exponentialRampToValueAtTime(f0 * (1.55 + nextRand() * 0.35), t0 + dtOff + 0.055);
-      const dg = ctx.createGain();
-      dg.gain.setValueAtTime(0.0001, t0 + dtOff);
-      dg.gain.linearRampToValueAtTime(0.038 * strength, t0 + dtOff + 0.008);
-      dg.gain.exponentialRampToValueAtTime(0.0001, t0 + dtOff + 0.068);
-      osc.connect(dg);
-      dg.connect(pan);
-      osc.start(t0 + dtOff);
-      osc.stop(t0 + dtOff + 0.08);
-    }
-  }
-
-  function updateWaterWading(water: FirstPersonWaterState, time: number, dt: number): void {
-    if (!started || !ctx || ctx.state !== 'running' || muted) return;
-    const now = ctx.currentTime;
-    // Smoothly muffle all world audio into deep aquatic warmth when eyes go underwater!
-    if (underwaterLP) {
-      const subT = Math.max(0, Math.min(1, (water.eyeSubmerge + 0.015) / 0.065));
-      const cutoff = 18000 * Math.pow(420 / 18000, subT);
-      underwaterLP.frequency.setTargetAtTime(cutoff, now, 0.06);
-    }
-    if (!water.inWater) {
-      wadeStepDist = 0;
-      return;
-    }
-    if (water.splashImpulse > 0.18) {
-      triggerWadeSplash(water.splashImpulse, true);
-      nextWadeSplash = time + 0.24;
-      wadeStepDist = 0;
-      return;
-    }
-    const safeDt = Math.min(0.05, Math.max(0, dt));
-    if (water.speed > 0.18) {
-      wadeStepDist += water.speed * safeDt;
-      if (wadeStepDist >= 0.42 && time >= nextWadeSplash) {
-        wadeStepDist = 0;
-        nextWadeSplash = time + 0.24 + nextRand() * 0.08;
-        const depthBoost = 0.55 + 0.45 * Math.min(1, water.wadeDepth / 0.35);
-        const speedBoost = Math.min(1.2, water.speed / 1.1);
-        triggerWadeSplash(depthBoost * speedBoost, false);
-      }
-    }
-  }
 
   function dispose(): void {
     disposed = true;
@@ -1930,11 +957,8 @@ export function createSpatialAudio(
     sheepPastures.length = 0;
     rustleBank = null;
     foliageBus = null;
-    trainBus = null;
-    locoSpatial = null;
-    locoIn = null;
-    tunnelClackBus = null;
-    rollSpatial = null;
+    trainAudio = null;
+    walkerAudio = null;
     if (ctx) {
       void ctx.close();
       ctx = null;
@@ -1949,8 +973,8 @@ export function createSpatialAudio(
     isStarted: () => started,
     getContext: () => ctx,
     update,
-    updateFoliageBrush,
-    updateWaterWading,
+    updateFoliageBrush: (t: number) => walkerAudio?.updateFoliageBrush(t),
+    updateWaterWading: (w: FirstPersonWaterState, t: number, dt: number) => walkerAudio?.updateWaterWading(w, t, dt),
     dispose,
   };
 }

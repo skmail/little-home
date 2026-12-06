@@ -31,9 +31,17 @@ export type SoundState = 'on' | 'muted' | 'idle';
 
 export interface ReloadState {
   camera: { position: Vec3; quaternion: [number, number, number, number]; fov: number };
+  /** Active control mode (may differ from URL query when toggled live). */
+  controlMode?: 'orbit' | 'first';
   orbit?: { target: Vec3; autoOrbit: boolean };
   walker?: { x: number; y: number; z: number; yaw: number; pitch: number };
   night: { blend: number; toNight: boolean };
+  /** Simulation clock time in seconds, so wind/water/clouds/flames don't jump back to t=0. */
+  simTime?: number;
+  /** Whether the dev pause toggle was active. */
+  paused?: boolean;
+  /** Classic watermill wheel rotation (radians). */
+  wheelRotX?: number;
   train?: TrainDrive;
   sound: { audio: SoundState; music: SoundState };
 }
@@ -70,4 +78,82 @@ export function reloadState(): ReloadState | null {
     // A state from an older shape of this file: start fresh.
   }
   return taken;
+}
+
+export interface ReloadHost {
+  camera: { position: { x: number; y: number; z: number; set: (x: number, y: number, z: number) => void }; quaternion: { x: number; y: number; z: number; w: number }; fov: number };
+  scene: { getObjectByName: (name: string) => { rotation: { x: number }; userData: Record<string, unknown> } | undefined };
+  getNightBlend: () => number;
+  isNightTarget: () => boolean;
+  getControlMode: () => 'orbit' | 'first';
+  setControlModeLive: (mode: 'orbit' | 'first') => void;
+  getControls: () => { target: { x: number; y: number; z: number; set: (x: number, y: number, z: number) => void }; autoRotate: boolean; enableDamping: boolean; update: () => void } | null;
+  getAutoOrbit: () => boolean;
+  setAutoOrbit: (v: boolean) => void;
+  getFirstPerson: () => { getState: () => { x: number; y: number; z: number; yaw: number; pitch: number }; setPose: (x: number, y: number, z: number, yaw: number, pitch: number) => void } | null;
+  getSimTime: () => number;
+  setSimTime: (t: number) => void;
+  isPaused: () => boolean;
+  setPaused: (p: boolean) => void;
+  getAudioState: () => SoundState;
+  getMusicState: () => SoundState;
+  setUserExplicitMute: (m: boolean) => void;
+  setUserExplicitMusicMute: (m: boolean) => void;
+  resumeSound: () => void;
+}
+
+/** Wires `vite:beforeFullReload` saving and restores the saved state into the live controls/sound. */
+export function wireDevReloadState(hot: { on: (event: string, cb: () => void) => void }, host: ReloadHost): void {
+  const train = host.scene.getObjectByName('steamTrain')?.userData.reload as TrainReload | undefined;
+  hot.on('vite:beforeFullReload', () => {
+    const cam = host.camera;
+    const controls = host.getControls();
+    const w = host.getFirstPerson()?.getState();
+    const wheel = host.scene.getObjectByName('millWaterwheel');
+    saveReloadState({
+      camera: {
+        position: [cam.position.x, cam.position.y, cam.position.z],
+        quaternion: [cam.quaternion.x, cam.quaternion.y, cam.quaternion.z, cam.quaternion.w],
+        fov: cam.fov,
+      },
+      controlMode: host.getControlMode(),
+      orbit: controls ? { target: [controls.target.x, controls.target.y, controls.target.z], autoOrbit: host.getAutoOrbit() } : undefined,
+      walker: w && { x: w.x, y: w.y, z: w.z, yaw: w.yaw, pitch: w.pitch },
+      night: { blend: host.getNightBlend(), toNight: host.isNightTarget() },
+      simTime: host.getSimTime(),
+      paused: host.isPaused(),
+      wheelRotX: wheel ? wheel.rotation.x : undefined,
+      train: train?.read(),
+      sound: { audio: host.getAudioState(), music: host.getMusicState() },
+    });
+  });
+
+  const saved = reloadState();
+  if (!saved) return;
+  if (saved.simTime !== undefined) host.setSimTime(saved.simTime);
+  if (saved.paused !== undefined) host.setPaused(saved.paused);
+  if (saved.controlMode && saved.controlMode !== host.getControlMode()) {
+    host.setControlModeLive(saved.controlMode);
+  }
+  const controls = host.getControls();
+  if (controls && saved.orbit) {
+    host.setAutoOrbit(saved.orbit.autoOrbit);
+    controls.autoRotate = saved.orbit.autoOrbit;
+    controls.enableDamping = false;
+    controls.update();
+    controls.enableDamping = true;
+    host.camera.position.set(...saved.camera.position);
+    controls.target.set(...saved.orbit.target);
+    controls.update();
+  }
+  const fp = host.getFirstPerson();
+  if (fp && saved.walker) {
+    const p = saved.walker;
+    fp.setPose(p.x, p.y, p.z, p.yaw, p.pitch);
+  }
+  host.setUserExplicitMute(saved.sound.audio === 'muted');
+  host.setUserExplicitMusicMute(saved.sound.music === 'muted');
+  if (saved.sound.audio === 'on' || saved.sound.music === 'on') {
+    host.resumeSound();
+  }
 }

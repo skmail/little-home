@@ -69,8 +69,24 @@ export function takeSculpt(job: SculptJob): THREE.BufferGeometry {
   const key = sculptJobKey(job);
   const geo = baked.get(key);
   if (geo) {
+    if (import.meta.hot) return geo.clone();
     baked.delete(key);
     return geo;
   }
-  return runSculptJob(job);
+  const fresh = runSculptJob(job);
+  if (import.meta.hot) baked.set(key, fresh.clone());
+  return fresh;
+}
+
+/** Dev HMR helper: caches cloned sculpt geometries taken at load so hot-reloaded sections reuse them instantly. */
+export function keepSculpts(): { take: typeof takeSculpt; again: typeof takeSculpt } {
+  const kept = new Map<string, THREE.BufferGeometry>();
+  return {
+    take: (job) => {
+      const geo = takeSculpt(job);
+      kept.set(sculptJobKey(job), geo.clone());
+      return geo;
+    },
+    again: (job) => kept.get(sculptJobKey(job))?.clone() ?? takeSculpt(job),
+  };
 }

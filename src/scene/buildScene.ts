@@ -17,12 +17,12 @@ import { buildPlate } from './plate';
 import { buildTerrain, getTerrainHeight, setTerrainVariant } from './terrain';
 import { buildRiverAsync, type RiverSystem } from './river';
 import { buildArchitectureAsync, type ArchitectureRefs } from './architecture';
+import { loadSceneDefinition } from './scenes';
 import { buildVegetationAsync } from './vegetation';
 import { createWaterMaterial } from './water';
 import { createParticleField } from './particles';
 import { buildLifeAndAtmosphere, type LifeSystem } from './life';
-import { buildFarmyardAnimals, FARMYARD_GROUP_NAME } from './farmyard';
-import { buildGoldJar } from './goldJar';
+import type { FarmyardSystem } from './farmyard';
 import { buildWalkGridAsync } from './walkGrid';
 import { buildSky, SKY_NAME, type Sky } from './sky';
 import { setWalkGridFollow } from '../dev/hotSection';
@@ -184,9 +184,7 @@ async function assembleBuiltScene(
   const sliceYield = async () => {
     if (performance.now() - sliceStart >= 8) await maybeYield();
   };
-  const isModern = variant === 'modern';
-  const isTrain = variant === 'train';
-  const isNonClassic = isModern || isTrain;
+  const sceneDef = await loadSceneDefinition(variant);
   setTerrainVariant(variant);
   const disposables: Array<{ dispose: () => void }> = [];
   const track = <T extends { dispose: () => void }>(obj: T): T => {
@@ -260,7 +258,7 @@ async function assembleBuiltScene(
   const warmBounce = new THREE.DirectionalLight(L.bounce.color, L.bounce.intensity);
   warmBounce.position.set(...L.bounce.position);
   // On train scene, warm bounce is folded into studio PMREM HDRI + warm hemisphere ground bounce (-33% direct BRDF cost!)
-  if (!isTrain) scene.add(warmBounce);
+  if (sceneDef.hasWarmBounce) scene.add(warmBounce);
 
   // The village's practical lights (classic scene): colour and strength are atlas entries (light.*Lantern, light.castleBrazier).
   const lampLight = (id: LampId) => {
@@ -269,19 +267,19 @@ async function assembleBuiltScene(
   };
   const villageLantern = lampLight('light.villageLantern');
   villageLantern.position.set(-3.22, 1.84, 0.42);
-  if (!isNonClassic) scene.add(villageLantern);
+  if (sceneDef.hasVillageLamps) scene.add(villageLantern);
 
   const castleBrazier = lampLight('light.castleBrazier');
   castleBrazier.position.set(6.32, 3.05, -1.02);
-  if (!isNonClassic) scene.add(castleBrazier);
+  if (sceneDef.hasVillageLamps) scene.add(castleBrazier);
 
   const frontLantern = lampLight('light.frontLantern');
   frontLantern.position.set(-3.82, 1.88, 2.76);
-  if (!isNonClassic) scene.add(frontLantern);
+  if (sceneDef.hasVillageLamps) scene.add(frontLantern);
 
   const millLantern = lampLight('light.millLantern');
   millLantern.position.set(-1.56, 1.82, 0.34);
-  if (!isNonClassic) scene.add(millLantern);
+  if (sceneDef.hasVillageLamps) scene.add(millLantern);
 
   onProgress?.(60, 'Shaping porcelain plate & hills…');
   await maybeYield();
@@ -299,14 +297,7 @@ async function assembleBuiltScene(
   );
   const groundObjects = scene.children.slice(groundStart);
 
-  onProgress?.(
-    68,
-    isTrain
-      ? 'Carving river, mountain tunnel & elevated railway…'
-      : isModern
-        ? 'Carving river, bridge & modern structures…'
-        : 'Carving river, bridge & village…'
-  );
+  onProgress?.(68, sceneDef.progressLabels.structures);
   await maybeYield();
 
   const water = createWaterMaterial(SCENE_PARAMS.island.radius - 0.02);
@@ -318,7 +309,7 @@ async function assembleBuiltScene(
     ? await buildRiverAsync(sliceYield, scene, textures, track, water, particles)
     : { update: () => {} };
   await maybeYield();
-  const arch = await buildArchitectureAsync(sliceYield, scene, textures, track, water, particles, variant);
+  const arch = await buildArchitectureAsync(sliceYield, scene, textures, track, water, particles, variant, sceneDef);
   // Motes, leaves and fireflies belong to the village and forest: a solo load has none of them.
   if (!isSolo) {
     particles.addMotes(180, SCENE_PARAMS.island.radius - 0.8, getTerrainHeight);
@@ -340,7 +331,7 @@ async function assembleBuiltScene(
 
   if (wants('vegetation')) await buildVegetationAsync(sliceYield, scene, textures, track, variant);
 
-  onProgress?.(84, isModern ? 'Sculpting sheep, birds & atmosphere…' : 'Sculpting sheep, birds & cottage life…');
+  onProgress?.(84, sceneDef.progressLabels.life);
   await maybeYield();
 
   // The flock is part of life: a solo load of the flock builds life, then leaves only the flock in the scene.
@@ -363,12 +354,9 @@ async function assembleBuiltScene(
     const root = scene.getObjectByName('life')!;
     for (const c of [...root.children]) if (c.name !== 'sheepFlock') root.remove(c);
   }
-  const farmyard = isNonClassic || !wants('farmyard')
-    ? { update: () => {}, setNight: () => {}, attachWalkGrid: () => {} }
-    : buildFarmyardAnimals(scene, track);
-  if (!isNonClassic && wants('architecture')) {
-    buildGoldJar(scene, track);
-  }
+  const farmyard: FarmyardSystem = sceneDef.buildExtras
+    ? sceneDef.buildExtras(scene, track)
+    : { update: () => {}, setNight: () => {}, attachWalkGrid: () => {} };
 
   onProgress?.(92, 'Mapping meadows & warming shaders…');
   await maybeYield();
@@ -376,7 +364,7 @@ async function assembleBuiltScene(
   const walkGridOptions = {
     terrainMeshes: groundObjects,
     waterMaterial: water.material,
-    ignoreSubtrees: ['sheepFlock', FARMYARD_GROUP_NAME, SKY_NAME],
+    ignoreSubtrees: ['sheepFlock', 'farmyard', SKY_NAME],
   };
   const walkGrid = await buildWalkGridAsync(renderer, scene, walkGridOptions, sliceYield);
   life.attachWalkGrid(walkGrid);
@@ -445,7 +433,7 @@ function createLightingController(parts: {
   river: RiverSystem;
   arch: ArchitectureRefs;
   life: LifeSystem;
-  farmyard: ReturnType<typeof buildFarmyardAnimals>;
+  farmyard: FarmyardSystem;
   disposables: Array<{ dispose: () => void }>;
   variant: SceneVariant;
 }): BuiltScene {

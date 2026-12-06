@@ -2,8 +2,9 @@ import * as THREE from 'three';
 import { getTerrainHeight } from './terrain';
 import { LAYOUT } from './layout';
 import { HEN_RIG, HEN_SEED, RABBIT_RIG, RABBIT_SEED } from './farmyardSculpt';
-import { takeSculpt } from './sculptBake';
+import { keepSculpts, takeSculpt } from './sculptBake';
 import type { WalkGrid } from './walkGrid';
+import { hotSection } from '../dev/hotSection';
 
 /**
  * Two hens and a wild rabbit in the mill yard.
@@ -201,9 +202,40 @@ export function buildFarmyardAnimals(
   scene: THREE.Scene,
   track: <T extends { dispose: () => void }>(obj: T) => T
 ): FarmyardSystem {
+  const section = import.meta.hot ? hotSection<typeof import('./farmyard')>('farmyard', track, true) : undefined;
+  const sculpts = import.meta.hot ? keepSculpts() : undefined;
+  let own = buildFarmyardSection(section ? section.track : track, sculpts ? sculpts.take : takeSculpt);
+  scene.add(own.root);
+  if (!import.meta.hot || !section) return own;
+
+  let night = 0;
+  const system: FarmyardSystem = {
+    update: (time, dt) => own.update(time, dt),
+    setNight: (e) => {
+      night = e;
+      own.setNight(e);
+    },
+    attachWalkGrid: (grid) => own.attachWalkGrid(grid),
+  };
+  section.built(own.root, async (mod, t) => {
+    const next = mod.buildFarmyardSection(t, sculpts!.again);
+    return {
+      root: next.root,
+      apply() {
+        next.setNight(night);
+        own = next;
+      },
+    };
+  });
+  return system;
+}
+
+export function buildFarmyardSection(
+  track: <T extends { dispose: () => void }>(obj: T) => T,
+  take: typeof takeSculpt
+): FarmyardSystem & { root: THREE.Group } {
   const root = new THREE.Group();
   root.name = FARMYARD_GROUP_NAME;
-  scene.add(root);
 
   const makeHen = (kind: 'russet' | 'cream', seed: number, homeX: number, homeZ: number, yaw: number, roam: number): Hen => {
     const rig = HEN_RIG[kind];
@@ -214,7 +246,7 @@ export function buildFarmyardAnimals(
       uPose2: { value: pose2 },
       uRig: { value: new THREE.Vector4(rig.neckX, rig.neckY, rig.legTop, 0) },
     }));
-    const geo = track(takeSculpt({ type: 'hen', spec: { kind, seed } }));
+    const geo = track(take({ type: 'hen', spec: { kind, seed } }));
     const mesh = new THREE.Mesh(geo, mat);
     mesh.name = `hen_${kind}`;
     mesh.castShadow = true;
@@ -243,7 +275,7 @@ export function buildFarmyardAnimals(
     uPose: { value: rabbitPose },
     uPose2: { value: rabbitPose2 },
   }));
-  const rabbitMesh = new THREE.Mesh(track(takeSculpt({ type: 'rabbit', seed: RABBIT_SEED })), rabbitMat);
+  const rabbitMesh = new THREE.Mesh(track(take({ type: 'rabbit', seed: RABBIT_SEED })), rabbitMat);
   rabbitMesh.name = 'wildRabbit';
   rabbitMesh.castShadow = true;
   rabbitMesh.receiveShadow = true;
@@ -509,6 +541,7 @@ export function buildFarmyardAnimals(
   placeMesh(rabbit.mesh, rabbit.x, getTerrainHeight(rabbit.x, rabbit.z), rabbit.z, rabbit.yaw, 0);
 
   return {
+    root,
     attachWalkGrid: (grid: WalkGrid) => {
       // A later grid (dev: a section rebuilt in place, dev/hotSection.ts) leaves each animal where it
       // is; only a home that the new scene covers moves.
@@ -538,4 +571,14 @@ export function buildFarmyardAnimals(
       updateRabbit(rabbit, time, d);
     },
   };
+}
+
+if (import.meta.hot) {
+  const loadReads = JSON.stringify([FARMYARD_GROUP_NAME]);
+  const hot = import.meta.hot;
+  hot.data.loadReads = loadReads;
+  import.meta.hot.accept((next) => {
+    const same = hot.data.loadReads === loadReads;
+    void import('../dev/hotSection').then((s) => s.updateSection('farmyard', next, same, (why) => hot.invalidate(why)));
+  });
 }

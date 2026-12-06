@@ -3,12 +3,11 @@ import { loadLog } from './loadLog';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { buildSceneAsync } from './scene/buildScene';
 import { createSpatialAudio, type SpatialAudioSystem } from './scene/audio';
 import { createCozyMusic, type CozyMusicSystem } from './scene/music';
 import { prewarmAudioBuffersAsync } from './scene/audioPrebake';
-import { LENS_VERT, LensBlurPass } from './lens';
+import { LensBlurPass } from './lens';
 import { UnrealDepthLightingPass } from './unrealDepthLight';
 import { VolumetricAndLocalExposurePass } from './volumetricPass';
 import { WaterBackdropRenderPass } from './waterPass';
@@ -17,15 +16,29 @@ import { createSliceYield, nextPaintFrame } from './frameYield';
 import { compileAhead, firstUse, passWarmJobs, sceneWarmJobs, warmProgramsAsync, type WarmProgram } from './shaderWarmup';
 import { HybridShadowSystem, installHybridPCSSShadowChunk } from './scene/hybridShadows';
 import { installLightRangeSkip } from './scene/lightLoop';
-import { getControlMode, getSceneVariant, SCENE_PARAMS, SCENE_VARIANTS } from './scene/params';
+import { getControlMode, getSceneVariant, SCENE_PARAMS } from './scene/params';
 import { createFirstPersonController, type FirstPersonHandle } from './firstPerson';
 import { installDebugCopy } from './debugInfo';
 import { updateProceduralFavicon } from './favicon';
 import './look/atlas';
-import { EFFECT_NAMES, effectNamesFromQuery, glsl, loadLayers, look, setLookCommit, watchLook, watchProgram } from './look/layer';
-import { effectUrl, installLookHotSwap, showEffects } from './look/hot';
-import { addedPasses, readAddedPasses } from './look/post';
-import { reloadState, saveReloadState, type SoundState, type TrainReload } from './dev/reloadState';
+import { effectNamesFromQuery, loadLayers, setLookCommit } from './look/layer';
+import { installLookHotSwap } from './look/hot';
+import { installGradePass } from './post/gradePass';
+import { getCameraPresets } from './ui/cameraPresets';
+import { createConfiguredOrbitControls } from './ui/orbitSetup';
+import {
+  ICON_AUDIO_OFF,
+  ICON_AUDIO_ON,
+  ICON_MOON,
+  ICON_MUSIC_OFF,
+  ICON_MUSIC_ON,
+  ICON_ORBIT,
+  ICON_SUN,
+  ICON_WALK,
+} from './ui/hudIcons';
+import { attachSceneAndEffectPickers } from './ui/hudPickers';
+import { reloadState, wireDevReloadState, type SoundState, type TrainReload } from './dev/reloadState';
+import { installProbeGlobals } from './dev/probeGlobals';
 import { setSectionCommit } from './dev/hotSection';
 
 // Effect layers resolve before anything is built; with no ?effect this fetches nothing.
@@ -235,70 +248,19 @@ const HERO_FOCUS_POOL =
       ? new THREE.Vector4(-0.95, 0.65, 5.5, 1.0)  // cantilevered glass/timber villa, arched bridge & turquoise bend
       : new THREE.Vector4(-1.35, 0.95, 5.3, 1.0); // cozy village cottages, grandfather, mill wheel & stone bridge
 
-// The grade shader lives in the look atlas (src/look/glsl/grade/), stage by stage; effects replace stages.
-const gradeLook = look('post.grade');
-const CinematicGradeShader = new THREE.ShaderMaterial({
-  uniforms: {
-    ...gradeLook.uniforms,
-    ...lensPass.uniforms,
-    ...unrealDepthPass.uniforms,
-    ...volumetricPass.uniforms,
-    tDiffuse: { value: null },
-    tDof: { value: lensPass.texture },
-    uExposure: { value: look('light.exposure') },
-    uVignette: { value: isCapture ? 0.09 : isFirstPerson ? 0.11 : 0.17 },
-    uLiveOptics: { value: isCapture ? 0.0 : 1.0 },
-    uModernLook: sharedModernLookUniform,
-    uHeroFocus: { value: HERO_FOCUS_POOL },
-    uDofScale: { value: isFirstPerson ? 0.0 : 1.0 },
-    uTime: { value: 0.0 },
-    uNight: sharedNightUniform,
-    // First-person water optics: x = waterY, y = eyeSubmerge (>0 underwater), z = wetLens (0..1), w = inWater (0/1)
-    uWaterOptics: { value: new THREE.Vector4(-10, -10, 0, 0) },
-    // Size of one render-target pixel in uv.
-    uTexelSize: { value: new THREE.Vector2(1 / rtW, 1 / rtH) },
-  },
-  vertexShader: LENS_VERT,
-  fragmentShader: glsl(gradeLook.fragmentShader),
+const gradePass = installGradePass({
+  composer,
+  lensPass,
+  unrealDepthPass,
+  volumetricPass,
+  heroFocusPool: HERO_FOCUS_POOL,
+  sharedNightUniform,
+  sharedModernLookUniform,
+  isCapture,
+  isFirstPerson,
+  rtW,
+  rtH,
 });
-if (import.meta.hot) {
-  // Hot swap: new uniform values go on the live uniforms; new text is a new program, kept beside the old one.
-  const readGrade = () => {
-    const g = look('post.grade');
-    return { uniforms: g.uniforms, fragmentShader: glsl(g.fragmentShader) };
-  };
-  watchProgram(readGrade, ({ uniforms, fragmentShader }) => {
-    // A new wrapper each time, never `.value =` on the old one: the build spread the entry's own
-    // uniform objects in, so a set would write into the effect.
-    for (const [name, u] of Object.entries(uniforms)) CinematicGradeShader.uniforms[name] = { value: u.value };
-    if (fragmentShader !== CinematicGradeShader.fragmentShader) {
-      CinematicGradeShader.fragmentShader = fragmentShader;
-      CinematicGradeShader.needsUpdate = true;
-    }
-  });
-  watchLook(() => look('light.exposure'), (e) => (CinematicGradeShader.uniforms.uExposure.value = e));
-}
-const gradePass = new ShaderPass(CinematicGradeShader);
-// Passes an effect adds (post.added), each at its place around the grade.
-let added = addedPasses();
-for (const p of added.beforeGrade) composer.addPass(p);
-composer.addPass(gradePass);
-for (const p of added.afterGrade) composer.addPass(p);
-if (import.meta.hot) {
-  // Hot swap: the added passes of a stack are built once and kept (with their programs), so going
-  // back to a stack is only a pass change; they go back at their places around the grade.
-  const stacks = new Map<string, typeof added>([[JSON.stringify(readAddedPasses()), added]]);
-  watchProgram(readAddedPasses, (list) => {
-    for (const p of [...added.beforeGrade, ...added.afterGrade]) composer.removePass(p);
-    const key = JSON.stringify(list);
-    added = stacks.get(key) ?? addedPasses(list);
-    stacks.set(key, added);
-    let at = composer.passes.indexOf(gradePass);
-    for (const p of added.beforeGrade) composer.insertPass(p, at++);
-    at = composer.passes.indexOf(gradePass) + 1;
-    for (const p of added.afterGrade) composer.insertPass(p, at++);
-  });
-}
 
 
 // Custom Hybrid Static+Dynamic Contact-Hardening PCSS Shadow System:
@@ -355,6 +317,10 @@ if (import.meta.hot && !isCapture) {
     gradePass.uniforms.uNight.value = built.getNightBlend();
     const train = built.scene.getObjectByName('steamTrain')?.userData.reload as TrainReload | undefined;
     if (train && saved.train) train.write(saved.train);
+    if (saved.wheelRotX !== undefined) {
+      const wheel = built.scene.getObjectByName('millWaterwheel');
+      if (wheel) wheel.rotation.x = saved.wheelRotX;
+    }
   }
 }
 if (!isCapture) await nextPaintFrame();
@@ -372,39 +338,11 @@ if (isCapture) {
 // =========================================================================
 let controls: OrbitControls | null = null;
 let firstPerson: FirstPersonHandle | null = null;
+let devPaused = false;
+let simTimeOffset = 0;
 let spatialAudio: SpatialAudioSystem | null = null;
 let cozyMusic: CozyMusicSystem | null = null;
-interface CameraPreset {
-  pos: THREE.Vector3;
-  target: THREE.Vector3;
-}
-const CAMERA_PRESETS: CameraPreset[] =
-  sceneVariant === 'modern'
-    ? [
-        { pos: new THREE.Vector3(...SCENE_PARAMS.camera.position), target: new THREE.Vector3(...SCENE_PARAMS.camera.target) }, // 1: Hero Overview
-        { pos: new THREE.Vector3(2.2, 6.4, 10.6),                  target: new THREE.Vector3(-2.7, 2.2, -0.1) },                // 2: Modern Green-Roof House
-        { pos: new THREE.Vector3(4.8, 20.6, 33.5),                 target: new THREE.Vector3(0.3, 1.0, 1.2) },                  // 3: Whole Plate
-        { pos: new THREE.Vector3(2.8, 6.2, 12.2),                  target: new THREE.Vector3(6.4, 3.6, 0.2) },                  // 4: Retro Rocket Tower
-        { pos: new THREE.Vector3(1.8, 2.8, 6.2),                   target: new THREE.Vector3(1.6, 1.1, 1.5) },                  // 5: Macro River & Bridge
-      ]
-    : sceneVariant === 'train'
-      ? [
-          { pos: new THREE.Vector3(...SCENE_PARAMS.camera.position), target: new THREE.Vector3(...SCENE_PARAMS.camera.target) }, // 1: Hero Overview
-          { pos: new THREE.Vector3(-2.8, 6.4, 9.8),                  target: new THREE.Vector3(1.1, 3.4, 1.1) },                  // 2: Steam Train & Viaduct
-          { pos: new THREE.Vector3(0.4, 18.5, 31.0),                 target: new THREE.Vector3(0.0, 1.0, 0.0) },                  // 3: Whole Plate Elevated
-          { pos: new THREE.Vector3(10.8, 5.2, 8.8),                  target: new THREE.Vector3(6.4, 2.4, -0.7) },                 // 4: Mountain & Stone Tunnel
-          { pos: new THREE.Vector3(1.5, 3.4, 11.4),                  target: new THREE.Vector3(0.8, 1.6, 3.6) },                  // 5: River Trestle & Bridge
-        ]
-      : [
-        { pos: new THREE.Vector3(...SCENE_PARAMS.camera.position), target: new THREE.Vector3(...SCENE_PARAMS.camera.target) }, // 1: Hero Overview
-        { pos: new THREE.Vector3(-0.2, 4.4, 2.8),                  target: new THREE.Vector3(-2.4, 1.8, -1.8) },                // 2: Village & Watermill
-        // 3: Whole plate, three-quarter view from above (~31 deg elevation, 8 deg right of front): village
-        //    left, castle right, bridge and river toward the viewer. 38 units fits the plate in the 23 deg
-        //    FOV and stays inside the 44-unit autofocus range.
-        { pos: new THREE.Vector3(4.8, 20.6, 33.5),                 target: new THREE.Vector3(0.3, 1.0, 1.2) },
-        { pos: new THREE.Vector3(2.8, 5.2, 2.2),                   target: new THREE.Vector3(6.2, 2.3, -2.0) },                 // 4: Ruined Castle
-        { pos: new THREE.Vector3(1.8, 2.8, 6.2),                   target: new THREE.Vector3(1.6, 1.1, 1.5) },                  // 5: Macro River & Bridge
-      ];
+const CAMERA_PRESETS = getCameraPresets(sceneVariant);
 
 // Zero-alloc fly-to interpolation state
 const flyStartPos = new THREE.Vector3();
@@ -468,148 +406,31 @@ if (import.meta.hot && !isCapture) {
 if (!isCapture) {
   const ensureOrbitControls = () => {
     if (controls) return controls;
-    controls = new OrbitControls(built.camera, renderer.domElement);
-    controls.enableDamping = true;
-    controls.dampingFactor = 0.042;
-    controls.rotateSpeed = isTouchDevice ? 0.64 : 0.56;
-    controls.panSpeed = isTouchDevice ? 0.62 : 0.54;
-    controls.zoomSpeed = isTouchDevice ? 0.92 : 0.85;
-    // Keep enableZoom = true so iPad 2-finger pinch-to-zoom works natively via DOLLY_PAN;
-    // desktop wheel events are intercepted in capture phase below for silky exponential dolly!
-    controls.enableZoom = true;
-    controls.touches = {
-      ONE: THREE.TOUCH.ROTATE,
-      TWO: THREE.TOUCH.DOLLY_PAN,
-    };
-    controls.minDistance = 2.8;
-    controls.maxDistance = 40.0; // room for preset 3's whole-plate view
-    controls.minPolarAngle = 0.14;
-    controls.maxPolarAngle = Math.PI * 0.468;
-    controls.autoRotate = autoOrbit;
-    controls.autoRotateSpeed = 0.10;
-    controls.target.copy(savedOrbit.target);
-    controls.update();
-    lensPass.setOrbitAnchor(controls.target);
-
-    const stopAutoOrbit = () => {
-      autoOrbit = false;
-      if (controls) controls.autoRotate = false;
-    };
-
-    // Prevent Safari pinch-to-zoom page hijacking on iPadOS
-    const preventGesture = (e: Event) => e.preventDefault();
-    renderer.domElement.addEventListener('gesturestart', preventGesture, { passive: false });
-    renderer.domElement.addEventListener('gesturechange', preventGesture, { passive: false });
-
-    // Stop showcase auto-rotation the instant the user interacts, handing over full control!
-    const activeTouchPointers = new Set<number>();
-    let tapDownX = 0;
-    let tapDownY = 0;
-    let tapDownTime = 0;
-    let tapMoved = false;
-    let lastTapTime = 0;
-    let lastTapX = 0;
-    let lastTapY = 0;
-
-    renderer.domElement.addEventListener(
-      'pointerdown',
-      (e: PointerEvent) => {
-        if (isFirstPerson) return;
-        stopAutoOrbit();
+    controls = createConfiguredOrbitControls({
+      camera: built.camera,
+      domElement: renderer.domElement,
+      lensPass,
+      isTouchDevice,
+      cameraPresets: CAMERA_PRESETS,
+      savedTarget: savedOrbit.target,
+      isFirstPerson: () => isFirstPerson,
+      getAutoOrbit: () => autoOrbit,
+      setAutoOrbit: (v) => { autoOrbit = v; },
+      getTargetZoomDist: () => targetZoomDist,
+      setTargetZoomDist: (v) => { targetZoomDist = v; },
+      cancelFly: () => { flyT = 1.0; },
+      startFlyTo: (pos, target) => {
+        if (!controls) return;
+        flyStartPos.copy(built.camera.position);
+        flyStartTgt.copy(controls.target);
+        flyEndPos.copy(pos);
+        flyEndTgt.copy(target);
+        flyT = 0.0;
+        targetZoomDist = null;
         lastInteractTime = performance.now();
-        if (e.pointerType === 'touch') {
-          activeTouchPointers.add(e.pointerId);
-          if (activeTouchPointers.size === 1) {
-            tapDownX = e.clientX;
-            tapDownY = e.clientY;
-            tapDownTime = performance.now();
-            tapMoved = false;
-          } else {
-            // Multi-touch (pinch/pan): cancel any single-finger tap detection & clear wheel dolly target
-            tapMoved = true;
-            targetZoomDist = null;
-          }
-        }
       },
-      { passive: true }
-    );
-
-    renderer.domElement.addEventListener(
-      'pointermove',
-      (e: PointerEvent) => {
-        if (isFirstPerson) return;
-        if (e.pointerType === 'touch' && activeTouchPointers.size === 1 && !tapMoved) {
-          if (Math.hypot(e.clientX - tapDownX, e.clientY - tapDownY) > 16) {
-            tapMoved = true;
-          }
-        }
-      },
-      { passive: true }
-    );
-
-    // Smooth exponential dolly zoom on desktop wheel / trackpad (capture phase overrides OrbitControls wheel handler cleanly
-    // while leaving iPad 2-finger pinch-to-zoom intact!)
-    renderer.domElement.addEventListener(
-      'wheel',
-      (e: WheelEvent) => {
-        if (isFirstPerson || !controls) return;
-        e.preventDefault();
-        e.stopPropagation();
-        flyT = 1.0; // Cancel any active fly-to gracefully
-        stopAutoOrbit();
-        lastInteractTime = performance.now();
-        const curDist = targetZoomDist ?? built.camera.position.distanceTo(controls.target);
-        const delta = Math.max(-180, Math.min(180, e.deltaY));
-        const factor = Math.exp(delta * 0.00125);
-        targetZoomDist = Math.max(controls.minDistance, Math.min(controls.maxDistance, curDist * factor));
-      },
-      { capture: true, passive: false }
-    );
-
-    controls.addEventListener('start', () => {
-      if (isFirstPerson) return;
-      flyT = 1.0;
-      stopAutoOrbit();
-      lastInteractTime = performance.now();
-      // Release desktop wheel dolly easing so touch 2-finger pinch-to-zoom never gets fought!
-      targetZoomDist = null;
+      touchInteract: () => { lastInteractTime = performance.now(); },
     });
-
-    const flyToPresetLocal = (idx: number) => {
-      const p = CAMERA_PRESETS[idx];
-      if (!p || !controls || isFirstPerson) return;
-      stopAutoOrbit();
-      flyStartPos.copy(built.camera.position);
-      flyStartTgt.copy(controls.target);
-      flyEndPos.copy(p.pos);
-      flyEndTgt.copy(p.target);
-      flyT = 0.0;
-      targetZoomDist = null;
-      lastInteractTime = performance.now();
-    };
-
-    // Double-tap anywhere on the canvas on iPad/touch to smoothly fly back to Hero Overview!
-    const onTouchPointerEnd = (e: PointerEvent) => {
-      if (isFirstPerson || e.pointerType !== 'touch') return;
-      const wasSingle = activeTouchPointers.size === 1;
-      activeTouchPointers.delete(e.pointerId);
-      if (!wasSingle || tapMoved) return;
-      const nowMs = performance.now();
-      if (nowMs - tapDownTime > 280) return;
-      if (nowMs - lastTapTime < 340 && Math.hypot(e.clientX - lastTapX, e.clientY - lastTapY) < 34) {
-        lastTapTime = 0;
-        flyToPresetLocal(0);
-      } else {
-        lastTapTime = nowMs;
-        lastTapX = e.clientX;
-        lastTapY = e.clientY;
-      }
-    };
-    renderer.domElement.addEventListener('pointerup', onTouchPointerEnd, { passive: true });
-    renderer.domElement.addEventListener('pointercancel', (e: PointerEvent) => {
-      activeTouchPointers.delete(e.pointerId);
-      tapMoved = true;
-    }, { passive: true });
     return controls;
   };
 
@@ -646,35 +467,6 @@ if (!isCapture) {
 
   const soundBar = document.createElement('div');
   soundBar.className = 'scene-bar';
-
-  const ICON_AUDIO_ON =
-    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-    '<path d="M2.5 6.2h2.4l3.3-2.7v9L4.9 9.8H2.5a.8.8 0 0 1-.8-.8V7a.8.8 0 0 1 .8-.8z"/>' +
-    '<path d="M11 5.6a3.4 3.4 0 0 1 0 4.8"/><path d="M13 3.7a6 6 0 0 1 0 8.6"/></svg>';
-  const ICON_AUDIO_OFF =
-    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-    '<path d="M2.5 6.2h2.4l3.3-2.7v9L4.9 9.8H2.5a.8.8 0 0 1-.8-.8V7a.8.8 0 0 1 .8-.8z"/>' +
-    '<path d="M11 6l3.2 4"/><path d="M14.2 6L11 10"/></svg>';
-  const ICON_MUSIC_ON =
-    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-    '<path d="M6.2 12.2V4.3l7-1.5v7.9"/><circle cx="4.5" cy="12.2" r="1.7"/><circle cx="11.5" cy="10.7" r="1.7"/></svg>';
-  const ICON_MUSIC_OFF =
-    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-    '<path d="M6.2 12.2V4.3l7-1.5v5.1"/><circle cx="4.5" cy="12.2" r="1.7"/><path d="M2.2 2.2l11.6 11.6"/></svg>';
-  const ICON_SUN =
-    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-    '<circle cx="8" cy="8" r="2.9"/><path d="M8 1.6v1.5M8 12.9v1.5M1.6 8h1.5M12.9 8h1.5M3.5 3.5l1.1 1.1M11.4 11.4l1.1 1.1M12.5 3.5l-1.1 1.1M4.6 11.4l-1.1 1.1"/></svg>';
-  const ICON_MOON =
-    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-    '<path d="M13.2 9.8A5.4 5.4 0 0 1 6.2 2.8a5.6 5.6 0 1 0 7 7z"/></svg>';
-  const ICON_WALK =
-    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-    '<circle cx="9.2" cy="2.9" r="1.3"/><path d="M6.2 6.8l2-1.4 1.8.8 1.6 1.7"/><path d="M8.4 5.8l-1 3.7 2.4 2 .7 2.8"/><path d="M7.4 9.5L5.2 14"/></svg>';
-  const ICON_ORBIT =
-    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-    '<circle cx="8" cy="5.4" r="2.3"/>' +
-    '<path d="M12.5 7.4c1.3.5 2 1.2 2 1.9 0 1.5-2.9 2.7-6.5 2.7S1.5 10.8 1.5 9.3c0-.7.7-1.4 2-1.9"/>' +
-    '<path d="M6.8 10.4l2 1.6-2 1.6"/></svg>';
 
   const audioBtn = document.createElement('button');
   audioBtn.type = 'button';
@@ -738,67 +530,7 @@ if (!isCapture) {
   soundBar.appendChild(dayNightBtn);
   soundBar.appendChild(controlBtn);
 
-  // Pickers: native dropdowns (phones get the system picker). Picking reloads the page with the
-  // new query parameter; the others, such as ?control=first, are kept. In dev an effect swaps live.
-  const makePicker = (label: string, param: string, options: Array<{ value: string; name: string }>, current: string) => {
-    const picker = document.createElement('label');
-    picker.className = 'scene-select';
-    const select = document.createElement('select');
-    select.setAttribute('aria-label', label);
-    for (const o of options) {
-      const opt = document.createElement('option');
-      opt.value = o.value;
-      opt.textContent = o.name;
-      select.appendChild(opt);
-    }
-    select.value = current;
-    select.addEventListener('change', () => {
-      // In dev an effect swaps in place; a reload only when the swap cannot apply it.
-      if (import.meta.hot && param === 'effect') {
-        const names = select.value.split(',').filter(Boolean);
-        void showEffects(names).then(({ unwatched }) => {
-          if (unwatched.length === 0) return;
-          console.info(`[look] no live swap for ${unwatched.join(', ')}: reloading`);
-          window.location.assign(effectUrl(names));
-        });
-        return;
-      }
-      const params = new URLSearchParams(window.location.search);
-      // The first option is the default, which needs no parameter.
-      if (select.value === options[0].value) params.delete(param);
-      else params.set(param, select.value);
-      const query = params.toString();
-      window.location.assign(`${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash}`);
-    });
-    // Dev: a live swap from elsewhere (a variant Claude pushed) shows its stack here.
-    if (import.meta.hot && param === 'effect') {
-      window.addEventListener('look:effects', (e) => {
-        const value = (e as CustomEvent<string[]>).detail.join(',');
-        if (![...select.options].some((o) => o.value === value)) {
-          const opt = document.createElement('option');
-          opt.value = value;
-          opt.textContent = value.split(',').join(' + ');
-          select.appendChild(opt);
-        }
-        select.value = value;
-      });
-    }
-    picker.appendChild(select);
-    picker.insertAdjacentHTML(
-      'beforeend',
-      '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 6.5L8 10l3.5-3.5"/></svg>'
-    );
-    soundBar.appendChild(picker);
-  };
-  const SCENES = SCENE_VARIANTS.map((value) => ({ value, name: value[0].toUpperCase() + value.slice(1) }));
-  makePicker('Scene', 'scene', SCENES, sceneVariant);
-  // Effects are the files in src/look/effects/; a stack typed in the URL (?effect=a,b) shows as its own entry.
-  if (EFFECT_NAMES.length > 0) {
-    const current = effectNames.join(',');
-    const effects = [{ value: '', name: 'Default look' }, ...EFFECT_NAMES.map((n) => ({ value: n, name: n }))];
-    if (current && !EFFECT_NAMES.includes(current)) effects.push({ value: current, name: effectNames.join(' + ') });
-    makePicker('Effect', 'effect', effects, current);
-  }
+  attachSceneAndEffectPickers(soundBar, sceneVariant, effectNames);
   document.body.appendChild(soundBar);
 
   let userExplicitMute = false;
@@ -1013,103 +745,51 @@ if (!isCapture) {
   }
 
   if (import.meta.hot) {
-    // Dev: a full reload comes back where the user was (src/dev/reloadState.ts). The scene took
-    // its part before the first frame; the controls and the sound take theirs here.
-    const train = built.scene.getObjectByName('steamTrain')?.userData.reload as TrainReload | undefined;
     const soundOf = (s: SpatialAudioSystem | CozyMusicSystem | null, userMuted: boolean): SoundState =>
       userMuted ? 'muted' : s?.isStarted() && !s.isMuted() ? 'on' : 'idle';
-    import.meta.hot.on('vite:beforeFullReload', () => {
-      const cam = built.camera;
-      const w = firstPerson?.getState();
-      saveReloadState({
-        camera: {
-          position: [cam.position.x, cam.position.y, cam.position.z],
-          quaternion: [cam.quaternion.x, cam.quaternion.y, cam.quaternion.z, cam.quaternion.w],
-          fov: cam.fov,
-        },
-        orbit: controls ? { target: [controls.target.x, controls.target.y, controls.target.z], autoOrbit } : undefined,
-        walker: w && { x: w.x, y: w.y, z: w.z, yaw: w.yaw, pitch: w.pitch },
-        night: { blend: built.getNightBlend(), toNight: built.isNightTarget() },
-        train: train?.read(),
-        sound: { audio: soundOf(spatialAudio, userExplicitMute), music: soundOf(cozyMusic, userExplicitMusicMute) },
-      });
-    });
-
-    const saved = reloadState();
-    if (saved) {
-      if (controls && saved.orbit) {
-        autoOrbit = saved.orbit.autoOrbit;
-        controls.autoRotate = autoOrbit;
-        // The controls' first update queued a damped step of auto orbit, which would drift the
-        // restored view for a second; one undamped update spends it.
-        controls.enableDamping = false;
-        controls.update();
-        controls.enableDamping = true;
-        // That update and the first one moved the camera (and clamped it against the default target).
-        built.camera.position.set(...saved.camera.position);
-        controls.target.set(...saved.orbit.target);
-        controls.update();
-      }
-      if (firstPerson && saved.walker) {
-        const p = saved.walker;
-        firstPerson.setPose(p.x, p.y, p.z, p.yaw, p.pitch);
-      }
-      userExplicitMute = saved.sound.audio === 'muted';
-      userExplicitMusicMute = saved.sound.music === 'muted';
-      if (saved.sound.audio === 'on' || saved.sound.music === 'on') {
-        // A reload drops the page's user activation: the sound comes back now where the browser
-        // lets a page start it by itself, elsewhere at the first input, as on any load. A resume
-        // the browser refuses stays pending, hence the time limit.
+    wireDevReloadState(import.meta.hot, {
+      camera: built.camera,
+      scene: built.scene,
+      getNightBlend: () => built.getNightBlend(),
+      isNightTarget: () => built.isNightTarget(),
+      getControlMode: () => controlMode,
+      setControlModeLive,
+      getControls: () => controls,
+      getAutoOrbit: () => autoOrbit,
+      setAutoOrbit: (v) => { autoOrbit = v; },
+      getFirstPerson: () => firstPerson,
+      getSimTime: () => performance.now() * 0.001 - simTimeOffset,
+      setSimTime: (t) => { simTimeOffset = performance.now() * 0.001 - t; },
+      isPaused: () => devPaused,
+      setPaused: (p) => { devPaused = p; },
+      getAudioState: () => soundOf(spatialAudio, userExplicitMute),
+      getMusicState: () => soundOf(cozyMusic, userExplicitMusicMute),
+      setUserExplicitMute: (m) => { userExplicitMute = m; },
+      setUserExplicitMusicMute: (m) => { userExplicitMusicMute = m; },
+      resumeSound: () => {
         void sa.prepare().then(async () => {
           const ctx = sa.getContext();
           if (!ctx) return;
           await Promise.race([ctx.resume(), new Promise((r) => setTimeout(r, 500))]);
           if (ctx.state === 'running') ensureAudioStarted();
         });
-      }
-    }
+      },
+    });
   }
 }
 
 if (isCapture || isProbe) {
-  window.__SCENE__ = built.scene;
-  window.__CAMERA__ = built.camera;
-  window.__RENDERER__ = renderer;
-  window.__LENS__ = lensPass.uniforms;
-  window.__LENS_BAND__ = () => lensPass.readBand(renderer);
-  if (firstPerson) window.__FP__ = firstPerson;
-  window.__SET_NIGHT__ = (e: number) => {
-    built.setNightBlend(e);
-    gradePass.uniforms.uNight.value = built.getNightBlend();
-    hybridShadows.update(renderer, true);
-  };
-  window.__SET_CAMERA__ = (px, py, pz, tx, ty, tz, fov) => {
-    built.camera.position.set(px, py, pz);
-    if (typeof fov === 'number' && Number.isFinite(fov)) {
-      built.camera.fov = fov;
-      built.camera.updateProjectionMatrix();
-    }
-    built.camera.lookAt(tx, ty, tz);
-    built.camera.updateMatrixWorld(true);
-    if (controls) {
-      controls.target.set(tx, ty, tz);
-      controls.update();
-    }
-    lensPass.setOrbitAnchor(new THREE.Vector3(tx, ty, tz));
-    renderer.info.reset();
-    composer.render();
-  };
-  window.__RENDER_FRAME__ = () => {
-    renderer.info.reset();
-    composer.render();
-  };
-  // One whole live frame (update, shadows, render) for a serial perf probe; the pass list lets it
-  // switch single passes off for a removal A/B.
-  window.__STEP_FRAME__ = (now: number) => frame(now);
-  window.__COMPOSER__ = composer;
-  // Probes build their own counter materials and targets with the page's three.js.
-  window.__THREE__ = THREE;
-  window.__HYBRID_SHADOWS__ = hybridShadows;
+  installProbeGlobals({
+    built,
+    renderer,
+    composer,
+    lensPass,
+    gradePass,
+    hybridShadows,
+    getControls: () => controls,
+    getFirstPerson: () => firstPerson,
+    stepFrame: frame,
+  });
 }
 window.__GEN_TIME_MS__ = +genTimeMs.toFixed(1);
 window.__CPU_FRAME_MS__ = [];
@@ -1143,8 +823,6 @@ function applyPixelRatio(nextDpr: number) {
 }
 
 const liveSunDir = new THREE.Vector3();
-let devPaused = false;
-let simTimeOffset = 0;
 
 function animate(now: number) {
   requestAnimationFrame(animate);

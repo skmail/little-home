@@ -65,8 +65,11 @@ export function paintsReady(): Promise<void> {
 export function takePaint(job: PaintJob): PaintCanvas[] {
   const pixels = baked.get(job.type);
   if (pixels) {
-    baked.delete(job.type);
+    // Dev: keep baked canvases cached so hot-reloaded sections don't re-paint on the main thread.
+    if (!import.meta.hot) baked.delete(job.type);
     return pixels;
   }
-  return runPaintJob(job);
+  const fresh = runPaintJob(job);
+  if (import.meta.hot) baked.set(job.type, fresh);
+  return fresh;
 }
